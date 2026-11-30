@@ -1,0 +1,22 @@
+{
+  "name": "antigravity-lift",
+  "version": "0.1.0",
+  "description": "Unified CLI, TUI, and Web Dashboard manager for Antigravity Skills, Plugins, and MCP servers",
+  "type": "module",
+  "bin": {
+    "lift": "./dist/cli/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@clack/prompts": "^0.10.1",
+    "commander": "^13.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

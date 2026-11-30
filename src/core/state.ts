@@ -1,0 +1,164 @@
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import type { LiftProfile, LiftRegistry } from './types.js';
+
+const REGISTRY_FILE = 'registry.json';
+const PROFILES_DIR = 'profiles';
+const SECRETS_FILE = 'secrets.local.json';
+
+export function getLiftHome(override?: string): string {
+  if (override && override.trim().length > 0) {
+    return override;
+  }
+  const envHome = process.env.LIFT_HOME;
+  if (envHome && envHome.trim().length > 0) {
+    return envHome;
+  }
+  return join(homedir(), '.lift');
+}
+
+function isEnoent(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as NodeJS.ErrnoException).code === 'ENOENT'
+  );
+}
+
+async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
+  let raw: string;
+  try {
+    raw = await readFile(filePath, 'utf8');
+  } catch (err) {
+    if (isEnoent(err)) {
+      return fallback;
+    }
+    throw err;
+  }
+
+  try {
+    return JSON.parse(raw) as T;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`Malformed JSON in ${filePath}: ${message}`);
+  }
+}
+
+async function atomicWriteJson(
+  filePath: string,
+  data: unknown,
+  mode?: number,
+): Promise<void> {
+  const dir = dirname(filePath);
+  await mkdir(dir, { recursive: true });
+  const tmpPath = join(
+    dir,
+    `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  );
+  const content = `${JSON.stringify(data, null, 2)}\n`;
+  try {
+    await writeFile(tmpPath, content, { encoding: 'utf8', mode });
+    if (mode !== undefined) {
+      await chmod(tmpPath, mode);
+    }
+    await rename(tmpPath, filePath);
+  } catch (err) {
+    await unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
+function validateProfileName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(trimmed)) {
+    throw new Error(
+      `Invalid profile name "${name}": must start with alphanumeric and contain only letters, numbers, ".", "_", or "-"`,
+    );
+  }
+  return trimmed;
+}
+
+export async function readRegistry(liftHome: string): Promise<LiftRegistry> {
+  const filePath = join(liftHome, REGISTRY_FILE);
+  const data = await readJsonFile<Partial<LiftRegistry>>(filePath, { projects: [] });
+  return {
+    projects: Array.isArray(data.projects) ? data.projects : [],
+  };
+}
+
+export async function registerProject(
+  liftHome: string,
+  projectPath: string,
+): Promise<LiftRegistry> {
+  const normalized = resolve(projectPath);
+  const registry = await readRegistry(liftHome);
+  if (!registry.projects.includes(normalized)) {
+    registry.projects.push(normalized);
+  }
+  await atomicWriteJson(join(liftHome, REGISTRY_FILE), registry);
+  return registry;
+}
+
+export async function saveProfile(
+  liftHome: string,
+  profile: LiftProfile,
+): Promise<void> {
+  const safeName = validateProfileName(profile.name);
+  const filePath = join(liftHome, PROFILES_DIR, `${safeName}.json`);
+  await atomicWriteJson(filePath, { ...profile, name: safeName });
+}
+
+export async function loadProfile(
+  liftHome: string,
+  name: string,
+): Promise<LiftProfile> {
+  const safeName = validateProfileName(name);
+  const filePath = join(liftHome, PROFILES_DIR, `${safeName}.json`);
+  let raw: string;
+  try {
+    raw = await readFile(filePath, 'utf8');
+  } catch (err) {
+    if (isEnoent(err)) {
+      throw new Error(`Profile "${safeName}" not found at ${filePath}`);
+    }
+    throw err;
+  }
+
+  try {
+    return JSON.parse(raw) as LiftProfile;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`Malformed JSON in profile "${safeName}" (${filePath}): ${message}`);
+  }
+}
+
+export async function readLocalSecrets(
+  liftHome: string,
+): Promise<Record<string, Record<string, string>>> {
+  const filePath = join(liftHome, SECRETS_FILE);
+  const data = await readJsonFile<Record<string, Record<string, string>>>(
+    filePath,
+    {},
+  );
+  return data && typeof data === 'object' ? data : {};
+}
+
+export async function writeLocalSecrets(
+  liftHome: string,
+  projectKey: string,
+  env: Record<string, string>,
+): Promise<void> {
+  const filePath = join(liftHome, SECRETS_FILE);
+  const current = await readLocalSecrets(liftHome);
+  const existingForProject = current[projectKey] ?? {};
+  const next: Record<string, Record<string, string>> = {
+    ...current,
+    [projectKey]: {
+      ...existingForProject,
+      ...env,
+    },
+  };
+  await atomicWriteJson(filePath, next, 0o600);
+}

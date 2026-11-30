@@ -1,0 +1,57 @@
+export type ResourceScope = 'project' | 'global';
+
+export interface SkillEntry {
+  name: string;
+  source: string;
+  scope: ResourceScope;
+  ref?: string;
+}
+
+export interface PluginEntry {
+  name: string;
+  required: boolean;
+}
+
+export type McpTransport = 'stdio' | 'sse' | 'http' | 'streamable-http';
+
+export interface McpEntry {
+  name: string;
+  scope: ResourceScope;
+  transport: McpTransport;
+  command?: string;
+  args?: string[];
+  url?: string;
+  envKeys?: string[];
+}
+
+export interface BundleManifest {
+  version?: number;
+  name?: string;
+  skills: SkillEntry[];
+  plugins: PluginEntry[];
+  mcps: McpEntry[];
+}
+
+export interface LiftRegistry {
+  projects: string[];
+}
+
+export interface LiftProfile {
+  name: string;
+  description?: string;
+  skills: SkillEntry[];
+  plugins: PluginEntry[];
+  mcps: McpEntry[];
+}
+
+export interface SyncReport {
+  ok: boolean;
+  installedSkills: string[];
+  stashedSkills: string[];
+  installedMcps: string[];
+  stashedMcps: string[];
+  missingPlugins: string[];
+  missingEnvKeys: Array<{ mcp: string; keys: string[] }>;
+  conflicts: string[];
+  errors: string[];
+}
