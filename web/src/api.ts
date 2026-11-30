@@ -8,18 +8,38 @@ import type {
   SyncReport,
 } from './types';
 
+type SidecarGlobal = {
+  sidecar?: {
+    fetch?: (url: string, init?: RequestInit) => Promise<Response | Record<string, unknown>>;
+    getWorkspaceUris?: () => Promise<string[]> | string[];
+  };
+};
+
 async function postApi<T>(
   path: string,
   body: Record<string, unknown> = {},
 ): Promise<T> {
-  const res = await fetch(`.${path}`, {
+  const sidecarFetch = (window as unknown as SidecarGlobal).sidecar?.fetch;
+  const init: RequestInit = {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
-  });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error ?? `Request failed (${res.status})`);
+  };
+  const res = sidecarFetch ? await sidecarFetch(path, init) : await fetch(`.${path}`, init);
+
+  let data: T & { error?: string };
+  if (res && typeof (res as Response).json === 'function') {
+    const httpRes = res as Response;
+    data = (await httpRes.json().catch(() => ({}))) as T & { error?: string };
+    if (!httpRes.ok) {
+      throw new Error(data.error ?? `Request failed (${httpRes.status})`);
+    }
+  } else {
+    data = (res ?? {}) as T & { error?: string };
+  }
+
+  if (data && typeof data === 'object' && 'error' in data && data.error) {
+    throw new Error(String(data.error));
   }
   return data;
 }
