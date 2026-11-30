@@ -287,7 +287,7 @@ export async function toggleMcpServer(
       }
     }
 
-    await atomicWriteJson(stashPath, { name, server: activeServer });
+    await atomicWriteJson(stashPath, { name, configPath, server: activeServer });
     delete parsed.servers[name];
     await writeMcpFile(configPath, parsed, parsed.servers);
     return;
@@ -324,11 +324,55 @@ export async function toggleMcpServer(
   const serverToRestore = (
     isPlainObject(stashed.server) ? stashed.server : stashed
   ) as RawMcpServer;
+  const targetConfigPath =
+    typeof stashed.configPath === 'string' && stashed.configPath.trim().length > 0
+      ? stashed.configPath
+      : configPath;
+
+  const parsed = await readParsedMcpFile(targetConfigPath);
+  parsed.servers[name] = serverToRestore;
+  await writeMcpFile(targetConfigPath, parsed, parsed.servers);
+  await unlink(stashPath);
+}
+
+export async function removeMcpServer(
+  configPath: string,
+  liftHome: string,
+  name: string,
+): Promise<void> {
+  const safeName = validateServerName(name);
+  const stashPath = join(liftHome, DISABLED_MCPS_SUBDIR, `${safeName}.json`);
+
+  let removed = false;
+
+  try {
+    const stashRaw = await readFile(stashPath, 'utf8');
+    const stashed = JSON.parse(stashRaw) as { configPath?: string };
+    if (typeof stashed?.configPath === 'string' && stashed.configPath.trim()) {
+      configPath = stashed.configPath.trim();
+    }
+    await unlink(stashPath);
+    removed = true;
+  } catch (err) {
+    if (!isEnoent(err)) {
+      throw err;
+    }
+  }
 
   const parsed = await readParsedMcpFile(configPath);
-  parsed.servers[name] = serverToRestore;
-  await writeMcpFile(configPath, parsed, parsed.servers);
-  await unlink(stashPath);
+  if (name in parsed.servers) {
+    delete parsed.servers[name];
+    await writeMcpFile(configPath, parsed, parsed.servers);
+    removed = true;
+  } else if (safeName !== name && safeName in parsed.servers) {
+    delete parsed.servers[safeName];
+    await writeMcpFile(configPath, parsed, parsed.servers);
+    removed = true;
+  }
+
+  if (!removed) {
+    throw new Error(`MCP server "${name}" not found`);
+  }
 }
 
 export function resolveMcpConfigPaths(
@@ -356,6 +400,23 @@ export async function readMergedMcpConfig(
     try {
       const entries = await readMcpConfig(configPath);
       Object.assign(merged, entries);
+    } catch {
+      // Skip malformed/unreadable optional config paths
+    }
+  }
+  return merged;
+}
+
+export async function readMergedMcpConfigWithSource(
+  paths: string[],
+): Promise<Record<string, { server: RawMcpServer; configPath: string }>> {
+  const merged: Record<string, { server: RawMcpServer; configPath: string }> = {};
+  for (const configPath of [...paths].reverse()) {
+    try {
+      const entries = await readMcpConfig(configPath);
+      for (const [name, server] of Object.entries(entries)) {
+        merged[name] = { server, configPath };
+      }
     } catch {
       // Skip malformed/unreadable optional config paths
     }

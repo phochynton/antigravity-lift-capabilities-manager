@@ -1,5 +1,6 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { PluginEntry } from './types.js';
 
 export const DEFAULT_PLUGINS_ROOT = '/opt/antigravity/plugins';
@@ -11,6 +12,8 @@ export interface InstalledPlugin {
   displayName?: string;
   version?: string;
   description?: string;
+  writable?: boolean;
+  enabled?: boolean;
 }
 
 function isEnoent(err: unknown): boolean {
@@ -155,15 +158,237 @@ export async function scanPluginsFromRoots(roots: string[]): Promise<InstalledPl
   const seen = new Set<string>();
   const all: InstalledPlugin[] = [];
   for (const root of roots) {
+    const resolvedRoot = resolve(root);
+    const writable = !resolvedRoot.startsWith('/opt/antigravity/');
     const found = await scanPlugins(root);
     for (const plugin of found) {
       if (!seen.has(plugin.name)) {
         seen.add(plugin.name);
-        all.push(plugin);
+        all.push({ ...plugin, writable, enabled: true });
       }
     }
   }
   return all.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function validatePluginName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(trimmed)) {
+    throw new Error(`Invalid plugin name "${name}"`);
+  }
+  return trimmed;
+}
+
+async function movePluginDir(src: string, dest: string): Promise<void> {
+  await mkdir(dirname(dest), { recursive: true });
+  try {
+    await rename(src, dest);
+  } catch (err) {
+    const code = typeof err === 'object' && err !== null && 'code' in err ? (err as { code?: string }).code : '';
+    if (code !== 'EXDEV') throw err;
+    await cp(src, dest, { recursive: true, force: true });
+    await rm(src, { recursive: true, force: true });
+  }
+}
+
+export async function listDisabledPlugins(liftHome: string): Promise<InstalledPlugin[]> {
+  const stashRoot = join(liftHome, 'disabled', 'plugins');
+  let entries: string[];
+  try {
+    entries = await readdir(stashRoot);
+  } catch {
+    return [];
+  }
+  const results: InstalledPlugin[] = [];
+  for (const entry of entries.sort()) {
+    if (entry.startsWith('.')) continue;
+    const pluginDir = join(stashRoot, entry);
+    if (!(await isDirectory(pluginDir))) continue;
+    const [meta, skills] = await Promise.all([
+      readPluginMetadata(pluginDir),
+      readBundledSkills(pluginDir),
+    ]);
+    let originalPath = pluginDir;
+    try {
+      const originMeta = JSON.parse(await readFile(join(stashRoot, `.${entry}.origin.json`), 'utf8')) as {
+        path?: string;
+      };
+      if (typeof originMeta.path === 'string' && originMeta.path.trim()) {
+        originalPath = originMeta.path;
+      }
+    } catch {
+      // Optional metadata
+    }
+    results.push({
+      name: entry,
+      path: originalPath,
+      skills,
+      ...meta,
+      writable: true,
+      enabled: false,
+    });
+  }
+  return results;
+}
+
+export async function togglePlugin(opts: {
+  name: string;
+  pluginPath: string;
+  liftHome: string;
+  enable: boolean;
+  defaultTargetRoot: string;
+}): Promise<void> {
+  const safeName = validatePluginName(opts.name);
+  const resolvedPath = resolve(opts.pluginPath);
+  if (resolvedPath.startsWith('/opt/antigravity/')) {
+    throw new Error('Cannot disable read-only system plugin');
+  }
+
+  const stashRoot = join(opts.liftHome, 'disabled', 'plugins');
+  const stashPath = join(stashRoot, safeName);
+  const originFile = join(stashRoot, `.${safeName}.origin.json`);
+
+  if (!opts.enable) {
+    if (!(await isDirectory(resolvedPath))) {
+      if (await isDirectory(stashPath)) return;
+      throw new Error(`Plugin "${safeName}" not found at ${resolvedPath}`);
+    }
+    await mkdir(stashRoot, { recursive: true });
+    await writeFile(originFile, `${JSON.stringify({ path: resolvedPath }, null, 2)}\n`, 'utf8');
+    await movePluginDir(resolvedPath, stashPath);
+    return;
+  }
+
+  if (!(await isDirectory(stashPath))) {
+    if (await isDirectory(resolvedPath)) return;
+    throw new Error(`Disabled plugin "${safeName}" not found in ${stashPath}`);
+  }
+
+  let restorePath = join(opts.defaultTargetRoot, safeName);
+  try {
+    const originMeta = JSON.parse(await readFile(originFile, 'utf8')) as { path?: string };
+    if (typeof originMeta.path === 'string' && originMeta.path.trim()) {
+      restorePath = originMeta.path;
+    }
+  } catch {
+    // Fallback to defaultTargetRoot
+  }
+
+  await movePluginDir(stashPath, restorePath);
+  await rm(originFile, { force: true }).catch(() => {});
+}
+
+function runGitClone(url: string, dest: string): Promise<void> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    execFile(
+      'git',
+      ['clone', '--filter=blob:none', '--single-branch', '--depth=1', url, dest],
+      { encoding: 'utf8' },
+      (err, _stdout, stderr) => {
+        if (!err) {
+          resolvePromise();
+          return;
+        }
+        rejectPromise(new Error(stderr?.trim() || err.message || `git clone failed for ${url}`));
+      },
+    );
+  });
+}
+
+function parsePluginSource(source: string): { kind: 'github'; url: string; defaultName: string } | { kind: 'local'; path: string; defaultName: string } {
+  const trimmed = source.trim();
+  if (!trimmed) {
+    throw new Error('Plugin source cannot be empty');
+  }
+  if (/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(trimmed)) {
+    const repo = trimmed.split('/')[1];
+    return {
+      kind: 'github',
+      url: `https://github.com/${trimmed}.git`,
+      defaultName: repo.replace(/\.git$/, ''),
+    };
+  }
+  if (/^https?:\/\//i.test(trimmed) || /^git@/i.test(trimmed)) {
+    const cleaned = trimmed.replace(/\/+$/, '').replace(/\.git$/, '');
+    const parts = cleaned.split(/[/:]/);
+    const defaultName = parts[parts.length - 1] || 'plugin';
+    return { kind: 'github', url: trimmed, defaultName };
+  }
+  const resolved = resolve(trimmed);
+  return { kind: 'local', path: resolved, defaultName: basename(resolved) };
+}
+
+export async function installPluginFromSource(opts: {
+  source: string;
+  targetRoot: string;
+  name?: string;
+}): Promise<InstalledPlugin> {
+  const parsed = parsePluginSource(opts.source);
+  const safeName = validatePluginName(opts.name ?? parsed.defaultName);
+  const destDir = join(opts.targetRoot, safeName);
+
+  await mkdir(opts.targetRoot, { recursive: true });
+  await rm(destDir, { recursive: true, force: true });
+
+  if (parsed.kind === 'github') {
+    await runGitClone(parsed.url, destDir);
+  } else {
+    if (!(await isDirectory(parsed.path))) {
+      throw new Error(`Plugin source directory not found: ${parsed.path}`);
+    }
+    await cp(parsed.path, destDir, {
+      recursive: true,
+      force: true,
+      filter: (src) => basename(src) !== '.git' && basename(src) !== 'node_modules',
+    });
+  }
+
+  const [meta, skills] = await Promise.all([
+    readPluginMetadata(destDir),
+    readBundledSkills(destDir),
+  ]);
+
+  return {
+    name: safeName,
+    path: destDir,
+    skills,
+    ...meta,
+    writable: !resolve(destDir).startsWith('/opt/antigravity/'),
+    enabled: true,
+  };
+}
+
+export async function removePlugin(opts: {
+  name: string;
+  pluginPath?: string;
+  liftHome: string;
+}): Promise<void> {
+  const safeName = validatePluginName(opts.name);
+  const stashRoot = join(opts.liftHome, 'disabled', 'plugins');
+  const stashPath = join(stashRoot, safeName);
+  const originFile = join(stashRoot, `.${safeName}.origin.json`);
+
+  let removed = false;
+  if (opts.pluginPath) {
+    const resolvedPath = resolve(opts.pluginPath);
+    if (resolvedPath.startsWith('/opt/antigravity/')) {
+      throw new Error('Cannot remove read-only system plugin');
+    }
+    if (await isDirectory(resolvedPath)) {
+      await rm(resolvedPath, { recursive: true, force: true });
+      removed = true;
+    }
+  }
+
+  if (await isDirectory(stashPath)) {
+    await rm(stashPath, { recursive: true, force: true });
+    removed = true;
+  }
+  await rm(originFile, { force: true }).catch(() => {});
+
+  if (!removed) {
+    throw new Error(`Plugin "${safeName}" not found`);
+  }
 }
 
 export function verifyRequiredPlugins(

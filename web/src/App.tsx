@@ -1,4 +1,4 @@
-import { Globe, Layers, Puzzle, RefreshCw, Server } from 'lucide-react';
+import { Globe, Layers, Puzzle, RefreshCw, Server, Store, Terminal } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
   applyProfile,
@@ -6,6 +6,8 @@ import {
   fetchInitState,
   fetchResources,
   registerProject,
+  removeMcp,
+  removePlugin,
   rescanProjects,
   saveMcpSecrets,
   saveProfile,
@@ -14,8 +16,11 @@ import {
   subscribeExtensionEvents,
   syncBundle,
   toggleMcp,
+  togglePlugin,
   toggleSkill,
 } from './api';
+import { CommandsTab } from './components/CommandsTab';
+import { MarketplaceTab } from './components/MarketplaceTab';
 import { McpServersTab } from './components/McpServersTab';
 import { PluginsTab } from './components/PluginsTab';
 import { Sidebar } from './components/Sidebar';
@@ -25,12 +30,13 @@ import { detectBrowserLocale, MESSAGES, type SupportedLocale } from './i18n';
 import type {
   LiftProfile,
   McpResource,
+  PluginResource,
   ProjectInfo,
   ResourcesResponse,
   SkillResource,
 } from './types';
 
-type TabKey = 'skills' | 'plugins' | 'mcps' | 'sync';
+type TabKey = 'skills' | 'plugins' | 'mcps' | 'marketplace' | 'commands' | 'sync';
 
 export function App() {
   const [locale, setLocale] = useState<SupportedLocale>(() => detectBrowserLocale());
@@ -188,12 +194,49 @@ export function App() {
     }
   };
 
+  const handleTogglePlugin = async (plugin: PluginResource) => {
+    try {
+      await togglePlugin({
+        name: plugin.name,
+        path: plugin.path,
+        enable: plugin.enabled === false,
+      });
+      await loadResources(selectedProject);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to toggle plugin', true);
+    }
+  };
+
+  const handleRemovePlugin = async (plugin: PluginResource) => {
+    try {
+      await removePlugin({ name: plugin.name, path: plugin.path });
+      await loadResources(selectedProject);
+      showToast(`${t.toastPluginRemoved}: ${plugin.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to remove plugin', true);
+    }
+  };
+
   const handleToggleMcp = async (mcp: McpResource) => {
     try {
-      await toggleMcp({ name: mcp.name, enable: !mcp.enabled });
+      await toggleMcp({
+        name: mcp.name,
+        enable: !mcp.enabled,
+        configPath: mcp.configPath,
+      });
       await loadResources(selectedProject);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to toggle MCP', true);
+    }
+  };
+
+  const handleRemoveMcp = async (mcp: McpResource) => {
+    try {
+      await removeMcp({ name: mcp.name, configPath: mcp.configPath });
+      await loadResources(selectedProject);
+      showToast(`${t.toastMcpRemoved}: ${mcp.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to remove MCP', true);
     }
   };
 
@@ -292,6 +335,22 @@ export function App() {
           </button>
           <button
             type="button"
+            className={`tab-btn ${activeTab === 'marketplace' ? 'active' : ''}`}
+            onClick={() => setActiveTab('marketplace')}
+          >
+            <Store size={13} />
+            {t.tabMarketplace}
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === 'commands' ? 'active' : ''}`}
+            onClick={() => setActiveTab('commands')}
+          >
+            <Terminal size={13} />
+            {t.tabCommands}
+          </button>
+          <button
+            type="button"
             className={`tab-btn ${activeTab === 'sync' ? 'active' : ''}`}
             onClick={() => setActiveTab('sync')}
           >
@@ -316,13 +375,36 @@ export function App() {
               onChangeInvocationMode={handleChangeInvocationMode}
             />
           ) : activeTab === 'plugins' ? (
-            <PluginsTab plugins={resources.plugins} t={t} />
+            <PluginsTab
+              plugins={resources.plugins}
+              t={t}
+              onToggle={handleTogglePlugin}
+              onRemove={handleRemovePlugin}
+            />
           ) : activeTab === 'mcps' ? (
             <McpServersTab
               mcps={resources.mcps}
               t={t}
               onToggle={handleToggleMcp}
               onSaveSecrets={handleSaveSecrets}
+              onRemove={handleRemoveMcp}
+            />
+          ) : activeTab === 'marketplace' ? (
+            <MarketplaceTab
+              selectedProject={selectedProject}
+              installedPluginNames={new Set(resources.plugins.map((p) => p.name))}
+              installedSkillNames={new Set(resources.skills.map((s) => s.name))}
+              installedMcpNames={new Set(resources.mcps.map((m) => m.name))}
+              t={t}
+              onInstalled={() => loadResources(selectedProject)}
+              onNotify={showToast}
+            />
+          ) : activeTab === 'commands' ? (
+            <CommandsTab
+              selectedProject={selectedProject}
+              t={t}
+              onRefresh={() => loadResources(selectedProject)}
+              onNotify={showToast}
             />
           ) : (
             <SyncRemoteTab

@@ -34,6 +34,8 @@ export interface PluginResource {
   displayName?: string;
   version?: string;
   description?: string;
+  writable?: boolean;
+  enabled?: boolean;
 }
 
 export interface McpResource {
@@ -43,6 +45,7 @@ export interface McpResource {
   command?: string;
   args?: string[];
   url?: string;
+  configPath?: string;
   envKeys: string[];
   maskedEnv: Record<string, string>;
   enabled: boolean;
@@ -91,4 +94,21 @@ export interface SyncReport {
   missingEnvKeys: Array<{ mcp: string; keys: string[] }>;
   conflicts: string[];
   errors: string[];
+}
+
+export type MarketplaceCategory = 'all' | 'plugin' | 'skill' | 'mcp';
+
+export interface MarketplaceItem {
+  id: string;
+  kind: 'plugin' | 'skill' | 'mcp';
+  name: string;
+  title: string;
+  description: string;
+  source: string;
+  tags: string[];
+  stars?: number;
+  mcpCommand?: string;
+  mcpArgs?: string[];
+  mcpUrl?: string;
+  mcpTransport?: McpTransport;
 }

@@ -11,15 +11,21 @@ import {
 } from '../../../src/core/bundle.js';
 import { resolveLocale, type SupportedLocale } from '../../../src/core/i18n.js';
 import {
-  readMergedMcpConfig,
+  readMergedMcpConfigWithSource,
+  removeMcpServer,
   resolveMcpConfigPaths,
   toggleMcpServer,
+  upsertMcpServer,
   type RawMcpServer,
 } from '../../../src/core/mcp.js';
 import {
   DEFAULT_PLUGINS_ROOT,
+  installPluginFromSource,
+  listDisabledPlugins,
+  removePlugin,
   resolvePluginRoots,
   scanPluginsFromRoots,
+  togglePlugin,
 } from '../../../src/core/plugins.js';
 import {
   getDefaultScanRoots,
@@ -29,6 +35,7 @@ import {
 import {
   DEFAULT_BUILTIN_SKILLS_ROOT,
   getSkillStashRoot,
+  installSkillFromGitHub,
   listAllCallableSkills,
   setSkillInvocationMode,
   toggleSkill,
@@ -49,6 +56,11 @@ import type {
   McpTransport,
   ResourceScope,
 } from '../../../src/core/types.js';
+import {
+  executeLiftCommand,
+  searchMarketplace,
+  type MarketplaceCategory,
+} from './marketplace-and-commands.js';
 
 function maskSecret(value: string): string {
   if (!value) return '';
@@ -154,7 +166,7 @@ async function listDisabledSkills(liftHome: string, projectDir?: string) {
 
 async function listDisabledMcps(
   liftHome: string,
-): Promise<Array<{ name: string; server: RawMcpServer }>> {
+): Promise<Array<{ name: string; configPath?: string; server: RawMcpServer }>> {
   const stashRoot = join(liftHome, 'disabled', 'mcps');
   let entries: string[];
   try {
@@ -162,15 +174,15 @@ async function listDisabledMcps(
   } catch {
     return [];
   }
-  const results: Array<{ name: string; server: RawMcpServer }> = [];
+  const results: Array<{ name: string; configPath?: string; server: RawMcpServer }> = [];
   for (const entry of entries.sort()) {
     if (!entry.endsWith('.json')) continue;
     try {
       const raw = await readFile(join(stashRoot, entry), 'utf8');
-      const parsed = JSON.parse(raw) as { name?: string; server?: RawMcpServer };
+      const parsed = JSON.parse(raw) as { name?: string; configPath?: string; server?: RawMcpServer };
       const name = parsed.name ?? entry.slice(0, -'.json'.length);
       const server = parsed.server ?? (parsed as RawMcpServer);
-      results.push({ name, server });
+      results.push({ name, configPath: parsed.configPath, server });
     } catch {
       // Ignore malformed stash file
     }
@@ -323,13 +335,19 @@ export async function dispatchApi(
           projectDir,
           envPluginsRoot: process.env.LIFT_PLUGINS_ROOT,
         });
-        const plugins = await scanPluginsFromRoots(pluginRoots);
+        const activePlugins = await scanPluginsFromRoots(pluginRoots);
+        const disabledPlugins = await listDisabledPlugins(paths.liftHome);
+        const activePluginNames = new Set(activePlugins.map((p) => p.name));
+        const plugins = [
+          ...activePlugins,
+          ...disabledPlugins.filter((p) => !activePluginNames.has(p.name)),
+        ].sort((a, b) => a.name.localeCompare(b.name));
 
         const mcpPaths = resolveMcpConfigPaths(paths.geminiHome, projectDir);
         if (!mcpPaths.includes(paths.mcpConfigPath)) {
           mcpPaths.push(paths.mcpConfigPath);
         }
-        for (const plugin of plugins) {
+        for (const plugin of activePlugins) {
           mcpPaths.push(join(plugin.path, 'mcp_config.json'));
         }
 
@@ -349,7 +367,7 @@ export async function dispatchApi(
             pluginsRoots: pluginRoots,
           }),
           listDisabledSkills(paths.liftHome, projectDir),
-          readMergedMcpConfig(mcpPaths),
+          readMergedMcpConfigWithSource(mcpPaths),
           listDisabledMcps(paths.liftHome),
           readLocalSecrets(paths.liftHome),
           projectDir ? inspectProjectConfig(projectDir, 'workspace') : Promise.resolve(null),
@@ -378,7 +396,12 @@ export async function dispatchApi(
           bundleMcpMap.set(m.name, m);
         }
 
-        const formatMcp = (name: string, raw: RawMcpServer, enabled: boolean) => {
+        const formatMcp = (
+          name: string,
+          raw: RawMcpServer,
+          enabled: boolean,
+          configPath?: string,
+        ) => {
           const bundleEntry = bundleMcpMap.get(name);
           const rawEnv = raw.env && typeof raw.env === 'object' ? raw.env : {};
           const keySet = new Set<string>([
@@ -397,6 +420,7 @@ export async function dispatchApi(
             command: raw.command,
             args: raw.args,
             url: raw.url ?? raw.serverUrl,
+            configPath,
             envKeys: Array.from(keySet).sort(),
             maskedEnv,
             enabled,
@@ -404,10 +428,12 @@ export async function dispatchApi(
         };
 
         const mcps = [
-          ...Object.entries(activeMcps).map(([name, raw]) => formatMcp(name, raw, true)),
+          ...Object.entries(activeMcps).map(([name, entry]) =>
+            formatMcp(name, entry.server, true, entry.configPath),
+          ),
           ...disabledMcps
             .filter(({ name }) => !(name in activeMcps))
-            .map(({ name, server }) => formatMcp(name, server, false)),
+            .map(({ name, configPath, server }) => formatMcp(name, server, false, configPath)),
         ].sort((a, b) => a.name.localeCompare(b.name));
 
         return {
@@ -493,12 +519,147 @@ export async function dispatchApi(
         return { status: 200, body: { ok: true } };
       }
 
+      case '/api/plugins/toggle': {
+        const name = String(payload.name ?? '');
+        const pluginPath = String(payload.path ?? '');
+        const enable = Boolean(payload.enable);
+        if (!name || !pluginPath) {
+          return { status: 400, body: { error: 'Missing plugin name or path' } };
+        }
+        await togglePlugin({
+          name,
+          pluginPath,
+          liftHome: paths.liftHome,
+          enable,
+          defaultTargetRoot: join(paths.geminiHome, 'config', 'plugins'),
+        });
+        return { status: 200, body: { ok: true } };
+      }
+
+      case '/api/plugins/install': {
+        const source = String(payload.source ?? '').trim();
+        if (!source) {
+          return { status: 400, body: { error: 'Missing plugin source' } };
+        }
+        const projectParam = typeof payload.project === 'string' ? payload.project : null;
+        const hasProject = Boolean(projectParam && projectParam !== 'global');
+        const targetRoot =
+          payload.scope === 'project' && hasProject
+            ? join(resolve(projectParam!), '.agents', 'plugins')
+            : join(paths.geminiHome, 'config', 'plugins');
+        const plugin = await installPluginFromSource({
+          source,
+          targetRoot,
+          name: typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : undefined,
+        });
+        return { status: 200, body: { ok: true, plugin } };
+      }
+
+      case '/api/plugins/remove': {
+        const name = String(payload.name ?? '').trim();
+        const pluginPath = typeof payload.path === 'string' ? payload.path : undefined;
+        if (!name) {
+          return { status: 400, body: { error: 'Missing plugin name' } };
+        }
+        await removePlugin({
+          name,
+          pluginPath,
+          liftHome: paths.liftHome,
+        });
+        return { status: 200, body: { ok: true } };
+      }
+
+      case '/api/skills/install': {
+        const source = String(payload.source ?? '').trim();
+        if (!source) return { status: 400, body: { error: 'Missing skill repository' } };
+        const projectParam = typeof payload.project === 'string' ? payload.project : null;
+        const hasProject = Boolean(projectParam && projectParam !== 'global');
+        const scope: ResourceScope =
+          payload.scope === 'project' && hasProject ? 'project' : 'global';
+        const targetRoot =
+          scope === 'project'
+            ? join(resolve(projectParam!), '.agents', 'skills')
+            : join(paths.geminiHome, 'skills');
+        const installed = await installSkillFromGitHub({
+          source,
+          targetRoot,
+          scope,
+        });
+        return { status: 200, body: { ok: true, skill: installed } };
+      }
+
       case '/api/mcps/toggle': {
         const name = String(payload.name ?? '');
         const enable = Boolean(payload.enable);
+        const configPath =
+          typeof payload.configPath === 'string' && payload.configPath.trim().length > 0
+            ? payload.configPath.trim()
+            : paths.mcpConfigPath;
         if (!name) return { status: 400, body: { error: 'Missing MCP name' } };
-        await toggleMcpServer(paths.mcpConfigPath, paths.liftHome, name, enable);
+        await toggleMcpServer(configPath, paths.liftHome, name, enable);
         return { status: 200, body: { ok: true } };
+      }
+
+      case '/api/mcps/add': {
+        const name = String(payload.name ?? '').trim();
+        if (!name) return { status: 400, body: { error: 'Missing MCP name' } };
+        const projectParam = typeof payload.project === 'string' ? payload.project : null;
+        const hasProject = Boolean(projectParam && projectParam !== 'global');
+        const scope: ResourceScope =
+          payload.scope === 'project' && hasProject ? 'project' : 'global';
+        const configPath =
+          scope === 'project'
+            ? join(resolve(projectParam!), '.agents', 'mcp_config.json')
+            : paths.mcpConfigPath;
+        const transport = (payload.transport as McpTransport) ?? (payload.url ? 'http' : 'stdio');
+        const entry: McpEntry = {
+          name,
+          scope,
+          transport,
+          command: typeof payload.command === 'string' && payload.command.trim() ? payload.command.trim() : undefined,
+          args: Array.isArray(payload.args) ? payload.args.map(String) : undefined,
+          url: typeof payload.url === 'string' && payload.url.trim() ? payload.url.trim() : undefined,
+        };
+        const env =
+          payload.env && typeof payload.env === 'object'
+            ? (payload.env as Record<string, string>)
+            : undefined;
+        const result = await upsertMcpServer(configPath, entry, env);
+        if (result.conflict) {
+          return { status: 409, body: { error: `MCP "${name}" already exists with a different definition` } };
+        }
+        return { status: 200, body: { ok: true } };
+      }
+
+      case '/api/mcps/remove': {
+        const name = String(payload.name ?? '').trim();
+        const configPath =
+          typeof payload.configPath === 'string' && payload.configPath.trim().length > 0
+            ? payload.configPath.trim()
+            : paths.mcpConfigPath;
+        if (!name) return { status: 400, body: { error: 'Missing MCP name' } };
+        await removeMcpServer(configPath, paths.liftHome, name);
+        return { status: 200, body: { ok: true } };
+      }
+
+      case '/api/marketplace/search': {
+        const result = await searchMarketplace({
+          query: typeof payload.query === 'string' ? payload.query : '',
+          category: (payload.category as MarketplaceCategory) ?? 'all',
+          registryUrl: typeof payload.registryUrl === 'string' ? payload.registryUrl : undefined,
+        });
+        return { status: 200, body: result };
+      }
+
+      case '/api/command/run': {
+        const command = String(payload.command ?? '');
+        const project = typeof payload.project === 'string' ? payload.project : null;
+        const result = await executeLiftCommand({
+          command,
+          project,
+          dispatch: (nextPath, nextPayload) => dispatchApi(nextPath, nextPayload ?? {}, acceptLanguage),
+        });
+        return { status: 200, body: result };
       }
 
       case '/api/mcps/secrets': {

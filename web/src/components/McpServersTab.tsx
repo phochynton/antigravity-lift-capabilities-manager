@@ -1,4 +1,4 @@
-import { KeyRound, Save, Server } from 'lucide-react';
+import { KeyRound, Save, Server, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { Messages } from '../i18n';
 import type { McpResource } from '../types';
@@ -8,6 +8,7 @@ interface McpServersTabProps {
   t: Messages;
   onToggle: (mcp: McpResource) => Promise<void>;
   onSaveSecrets: (env: Record<string, string>) => Promise<void>;
+  onRemove: (mcp: McpResource) => Promise<void>;
 }
 
 export function McpServersTab({
@@ -15,12 +16,14 @@ export function McpServersTab({
   t,
   onToggle,
   onSaveSecrets,
+  onRemove,
 }: McpServersTabProps) {
   const [editingMcp, setEditingMcp] = useState<string | null>(null);
   const [draftEnv, setDraftEnv] = useState<Record<string, string>>({});
   const [newKey, setNewKey] = useState('');
   const [newVal, setNewVal] = useState('');
   const [busyName, setBusyName] = useState<string | null>(null);
+  const [confirmName, setConfirmName] = useState<string | null>(null);
 
   const openEditor = (mcp: McpResource) => {
     if (editingMcp === mcp.name) {
@@ -111,7 +114,34 @@ export function McpServersTab({
               ))}
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={
+                  confirmName === mcp.name
+                    ? { borderColor: 'var(--danger)', color: 'var(--danger)' }
+                    : undefined
+                }
+                disabled={busyName === mcp.name}
+                onClick={async () => {
+                  if (confirmName !== mcp.name) {
+                    setConfirmName(mcp.name);
+                    setTimeout(() => setConfirmName((cur) => (cur === mcp.name ? null : cur)), 3500);
+                    return;
+                  }
+                  setConfirmName(null);
+                  setBusyName(mcp.name);
+                  try {
+                    await onRemove(mcp);
+                  } finally {
+                    setBusyName(null);
+                  }
+                }}
+              >
+                <Trash2 size={12} />
+                {confirmName === mcp.name ? t.confirmDeleteBtn : t.deleteBtn}
+              </button>
               <button
                 type="button"
                 className="btn btn-sm"

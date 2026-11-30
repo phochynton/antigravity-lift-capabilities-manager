@@ -12,6 +12,9 @@ type SidecarGlobal = {
   sidecar?: {
     fetch?: (url: string, init?: RequestInit) => Promise<Response | Record<string, unknown>>;
     getWorkspaceUris?: () => Promise<string[]> | string[];
+    agent?: {
+      sendMessage?: (message: string) => Promise<unknown> | void;
+    };
   };
 };
 
@@ -141,9 +144,18 @@ export async function setSkillInvocationMode(params: {
   return postApi('/api/skills/invocation-mode', params);
 }
 
+export async function togglePlugin(params: {
+  name: string;
+  path: string;
+  enable: boolean;
+}): Promise<{ ok: boolean }> {
+  return postApi('/api/plugins/toggle', params);
+}
+
 export async function toggleMcp(params: {
   name: string;
   enable: boolean;
+  configPath?: string;
 }): Promise<{ ok: boolean }> {
   return postApi('/api/mcps/toggle', params);
 }
@@ -183,4 +195,75 @@ export async function applyProfile(params: {
   project: string;
 }): Promise<{ ok: boolean; bundle: BundleManifest }> {
   return postApi('/api/profiles/apply', params);
+}
+
+export async function installPlugin(params: {
+  source: string;
+  scope: ResourceScope;
+  project: string | null;
+  name?: string;
+}): Promise<{ ok: boolean }> {
+  return postApi('/api/plugins/install', params);
+}
+
+export async function removePlugin(params: {
+  name: string;
+  path?: string;
+}): Promise<{ ok: boolean }> {
+  return postApi('/api/plugins/remove', params);
+}
+
+export async function installSkill(params: {
+  source: string;
+  scope: ResourceScope;
+  project: string | null;
+  name?: string;
+}): Promise<{ ok: boolean }> {
+  return postApi('/api/skills/install', params);
+}
+
+export async function addMcp(params: {
+  name: string;
+  transport: 'stdio' | 'sse' | 'http' | 'streamable-http';
+  command?: string;
+  args?: string[];
+  url?: string;
+  scope: ResourceScope;
+  project: string | null;
+}): Promise<{ ok: boolean }> {
+  return postApi('/api/mcps/add', params);
+}
+
+export async function removeMcp(params: {
+  name: string;
+  configPath?: string;
+}): Promise<{ ok: boolean }> {
+  return postApi('/api/mcps/remove', params);
+}
+
+export async function searchMarketplace(params: {
+  query?: string;
+  category?: 'all' | 'plugin' | 'skill' | 'mcp';
+  registryUrl?: string;
+}): Promise<{ items: import('./types').MarketplaceItem[]; githubCount: number }> {
+  return postApi('/api/marketplace/search', params);
+}
+
+export async function runLiftCommand(params: {
+  command: string;
+  project: string | null;
+}): Promise<{ ok: boolean; output: string; refresh: boolean }> {
+  return postApi('/api/command/run', params);
+}
+
+export function isAgentBridgeAvailable(): boolean {
+  return typeof (window as unknown as SidecarGlobal).sidecar?.agent?.sendMessage === 'function';
+}
+
+export async function sendToAgentChat(message: string): Promise<void> {
+  const send = (window as unknown as SidecarGlobal).sidecar?.agent?.sendMessage;
+  if (typeof send !== 'function') {
+    throw new Error('window.sidecar.agent.sendMessage is only available inside Antigravity side pane');
+  }
+  await send(message);
 }

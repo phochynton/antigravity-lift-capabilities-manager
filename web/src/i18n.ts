@@ -25,6 +25,14 @@ export interface Messages {
   tabPlugins: string;
   tabMcps: string;
   tabSync: string;
+  tabMarketplace: string;
+  tabCommands: string;
+  deleteBtn: string;
+  confirmDeleteBtn: string;
+  toastPluginRemoved: string;
+  toastMcpRemoved: string;
+  toastInstalled: string;
+  toastSentToChat: string;
   loading: string;
   skillFilterAll: string;
   skillFilterAuto: string;
@@ -100,6 +108,14 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     tabPlugins: 'Plugins',
     tabMcps: 'MCP',
     tabSync: '同步',
+    tabMarketplace: '市集',
+    tabCommands: '指令',
+    deleteBtn: '刪除',
+    confirmDeleteBtn: '確認刪除？',
+    toastPluginRemoved: '已刪除 Plugin',
+    toastMcpRemoved: '已刪除 MCP',
+    toastInstalled: '安裝完成',
+    toastSentToChat: '已送出指令到對話',
     loading: '正在載入 Lift 面板…',
     skillFilterAll: '全部',
     skillFilterAuto: '進入 Token（Agent 自動呼叫）',
@@ -173,6 +189,14 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     tabPlugins: 'Plugins',
     tabMcps: 'MCP',
     tabSync: 'Sync',
+    tabMarketplace: 'Market',
+    tabCommands: 'Command',
+    deleteBtn: 'Delete',
+    confirmDeleteBtn: 'Confirm?',
+    toastPluginRemoved: 'Plugin removed',
+    toastMcpRemoved: 'MCP removed',
+    toastInstalled: 'Installed successfully',
+    toastSentToChat: 'Sent to Agent chat',
     loading: 'Loading Lift panel…',
     skillFilterAll: 'All',
     skillFilterAuto: 'In Token (Agent Auto)',
