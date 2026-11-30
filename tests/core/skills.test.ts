@@ -1,0 +1,262 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  listSkills,
+  installSkillFromLocal,
+  installSkillFromGitHub,
+  vendorSkill,
+  toggleSkill,
+  type CommandRunner,
+} from '../../src/core/skills.js';
+
+describe('Skill Manager', () => {
+  const createdDirs: string[] = [];
+
+  function makeTempDir(prefix = 'lift-skills-'): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    createdDirs.push(dir);
+    return dir;
+  }
+
+  function createSkillDir(baseDir: string, name: string, withSkillMd = true): string {
+    const dir = join(baseDir, name);
+    mkdirSync(dir, { recursive: true });
+    if (withSkillMd) {
+      writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\n---\n# ${name}\n`, 'utf8');
+    }
+    writeFileSync(join(dir, 'helper.txt'), `helper for ${name}`, 'utf8');
+    return dir;
+  }
+
+  afterEach(() => {
+    while (createdDirs.length > 0) {
+      const dir = createdDirs.pop()!;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('listSkills scans <project>/.gemini/skills, <project>/.agent/skills, and <geminiHome>/skills', async () => {
+    const root = makeTempDir();
+    const projectDir = join(root, 'project');
+    const geminiHome = join(root, 'gemini-home');
+
+    createSkillDir(join(projectDir, '.gemini', 'skills'), 'proj-gemini-skill', true);
+    createSkillDir(join(projectDir, '.agent', 'skills'), 'proj-agent-skill', true);
+    createSkillDir(join(geminiHome, 'skills'), 'global-skill', true);
+    createSkillDir(join(geminiHome, 'skills'), 'incomplete-skill', false);
+
+    const skills = await listSkills({ projectDir, geminiHome });
+    expect(skills).toHaveLength(4);
+
+    const byName = new Map(skills.map((s) => [s.name, s]));
+    expect(byName.get('proj-gemini-skill')).toMatchObject({
+      name: 'proj-gemini-skill',
+      scope: 'project',
+      hasSkillMd: true,
+      path: join(projectDir, '.gemini', 'skills', 'proj-gemini-skill'),
+    });
+    expect(byName.get('proj-agent-skill')).toMatchObject({
+      name: 'proj-agent-skill',
+      scope: 'project',
+      hasSkillMd: true,
+      path: join(projectDir, '.agent', 'skills', 'proj-agent-skill'),
+    });
+    expect(byName.get('global-skill')).toMatchObject({
+      name: 'global-skill',
+      scope: 'global',
+      hasSkillMd: true,
+      path: join(geminiHome, 'skills', 'global-skill'),
+    });
+    expect(byName.get('incomplete-skill')).toMatchObject({
+      name: 'incomplete-skill',
+      scope: 'global',
+      hasSkillMd: false,
+    });
+  });
+
+  it('listSkills returns empty array when skill directories do not exist', async () => {
+    const root = makeTempDir();
+    const skills = await listSkills({
+      projectDir: join(root, 'missing-proj'),
+      geminiHome: join(root, 'missing-home'),
+    });
+    expect(skills).toEqual([]);
+  });
+
+  it('vendorSkill copies a local skill into <project>/.gemini/skills/<name> and rejects missing SKILL.md', async () => {
+    const root = makeTempDir();
+    const sourceRoot = join(root, 'sources');
+    const projectDir = join(root, 'my-project');
+
+    const validSource = createSkillDir(sourceRoot, 'my-skill', true);
+    const vendored = await vendorSkill({ sourceDir: validSource, projectDir });
+
+    expect(vendored).toMatchObject({
+      name: 'my-skill',
+      scope: 'project',
+      hasSkillMd: true,
+      path: join(projectDir, '.gemini', 'skills', 'my-skill'),
+    });
+    expect(existsSync(join(vendored.path, 'SKILL.md'))).toBe(true);
+    expect(readFileSync(join(vendored.path, 'helper.txt'), 'utf8')).toBe('helper for my-skill');
+
+    const invalidSource = createSkillDir(sourceRoot, 'no-md-skill', false);
+    await expect(
+      vendorSkill({ sourceDir: invalidSource, projectDir }),
+    ).rejects.toThrow(/SKILL\.md/);
+  });
+
+  it('installSkillFromLocal supports custom target name and rejects missing SKILL.md', async () => {
+    const root = makeTempDir();
+    const sourceRoot = join(root, 'sources');
+    const targetRoot = join(root, 'target-skills');
+
+    const validSource = createSkillDir(sourceRoot, 'orig-name', true);
+    const installed = await installSkillFromLocal({
+      sourceDir: validSource,
+      targetRoot,
+      name: 'custom-name',
+    });
+
+    expect(installed.name).toBe('custom-name');
+    expect(installed.path).toBe(join(targetRoot, 'custom-name'));
+    expect(existsSync(join(targetRoot, 'custom-name', 'SKILL.md'))).toBe(true);
+
+    await expect(
+      installSkillFromLocal({
+        sourceDir: validSource,
+        targetRoot,
+        name: '../evil',
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('toggleSkill(false) moves skill to <liftHome>/disabled/skills/<name> and toggleSkill(true) restores it', async () => {
+    const root = makeTempDir();
+    const activeRoot = join(root, 'active-skills');
+    const liftHome = join(root, 'lift-home');
+
+    createSkillDir(activeRoot, 'toggle-me', true);
+    const activePath = join(activeRoot, 'toggle-me');
+    const stashPath = join(liftHome, 'disabled', 'skills', 'toggle-me');
+
+    await toggleSkill({ name: 'toggle-me', activeRoot, liftHome, enable: false });
+    expect(existsSync(activePath)).toBe(false);
+    expect(existsSync(join(stashPath, 'SKILL.md'))).toBe(true);
+
+    await toggleSkill({ name: 'toggle-me', activeRoot, liftHome, enable: true });
+    expect(existsSync(stashPath)).toBe(false);
+    expect(existsSync(join(activePath, 'SKILL.md'))).toBe(true);
+  });
+
+  it('toggleSkill throws clear errors when skill is missing from active or stash', async () => {
+    const root = makeTempDir();
+    const activeRoot = join(root, 'active-skills');
+    const liftHome = join(root, 'lift-home');
+
+    await expect(
+      toggleSkill({ name: 'missing', activeRoot, liftHome, enable: false }),
+    ).rejects.toThrow(/missing/);
+
+    await expect(
+      toggleSkill({ name: 'missing', activeRoot, liftHome, enable: true }),
+    ).rejects.toThrow(/missing/);
+  });
+
+  it('installSkillFromGitHub parses owner/repo and owner/repo/subpath and invokes runner', async () => {
+    const root = makeTempDir();
+    const targetRoot = join(root, 'installed-skills');
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+
+    const runner: CommandRunner = async (cmd, args) => {
+      calls.push({ cmd, args });
+      // Find the clone destination directory (4th arg for `gh repo clone <repo> <dir>`, or last arg for `git clone`)
+      const cloneDir = cmd === 'gh' ? args[3] : args[args.length - 1];
+      mkdirSync(cloneDir, { recursive: true });
+      if (args.includes('acme/repo-one')) {
+        writeFileSync(join(cloneDir, 'SKILL.md'), '# Repo One Skill\n', 'utf8');
+      } else if (args.includes('acme/monorepo')) {
+        const sub = join(cloneDir, 'skills', 'my-sub-skill');
+        mkdirSync(sub, { recursive: true });
+        writeFileSync(join(sub, 'SKILL.md'), '# Sub Skill\n', 'utf8');
+      }
+      return { code: 0, stdout: '', stderr: '' };
+    };
+
+    const one = await installSkillFromGitHub({
+      source: 'acme/repo-one',
+      targetRoot,
+      runner,
+    });
+    expect(one.name).toBe('repo-one');
+    expect(one.hasSkillMd).toBe(true);
+    expect(existsSync(join(targetRoot, 'repo-one', 'SKILL.md'))).toBe(true);
+
+    const sub = await installSkillFromGitHub({
+      source: 'acme/monorepo/skills/my-sub-skill',
+      targetRoot,
+      ref: 'v1.2.3',
+      runner,
+    });
+    expect(sub.name).toBe('my-sub-skill');
+    expect(existsSync(join(targetRoot, 'my-sub-skill', 'SKILL.md'))).toBe(true);
+    expect(calls[1].args).toContain('v1.2.3');
+  });
+
+  it('installSkillFromGitHub falls back to git when gh fails and rejects invalid sources or missing SKILL.md', async () => {
+    const root = makeTempDir();
+    const targetRoot = join(root, 'installed-skills');
+    const calls: string[] = [];
+
+    const fallbackRunner: CommandRunner = async (cmd, args) => {
+      calls.push(cmd);
+      if (cmd === 'gh') {
+        return { code: 1, stdout: '', stderr: 'gh not authenticated' };
+      }
+      const cloneDir = args[args.length - 1];
+      mkdirSync(cloneDir, { recursive: true });
+      writeFileSync(join(cloneDir, 'SKILL.md'), '# Fallback Skill\n', 'utf8');
+      return { code: 0, stdout: '', stderr: '' };
+    };
+
+    const res = await installSkillFromGitHub({
+      source: 'acme/fallback-skill',
+      targetRoot,
+      runner: fallbackRunner,
+    });
+    expect(calls).toEqual(['gh', 'git']);
+    expect(res.name).toBe('fallback-skill');
+    expect(existsSync(join(targetRoot, 'fallback-skill', 'SKILL.md'))).toBe(true);
+
+    await expect(
+      installSkillFromGitHub({
+        source: 'invalid-source',
+        targetRoot,
+        runner: fallbackRunner,
+      }),
+    ).rejects.toThrow(/Invalid GitHub/i);
+
+    const noSkillMdRunner: CommandRunner = async (cmd, args) => {
+      const cloneDir = cmd === 'gh' ? args[3] : args[args.length - 1];
+      mkdirSync(cloneDir, { recursive: true });
+      return { code: 0, stdout: '', stderr: '' };
+    };
+
+    await expect(
+      installSkillFromGitHub({
+        source: 'acme/empty-repo',
+        targetRoot,
+        runner: noSkillMdRunner,
+      }),
+    ).rejects.toThrow(/SKILL\.md/);
+  });
+});
