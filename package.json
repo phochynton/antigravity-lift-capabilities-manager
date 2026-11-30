@@ -11,8 +11,12 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsc && npm --prefix web run build",
+    "build": "tsc && npm --prefix web run build && node -e \"require('node:fs').chmodSync('dist/cli/index.js', 0o755)\"",
+    "prepare": "npm --prefix web install --no-audit --no-fund && npm run build",
     "test": "vitest run"
+  },
+  "engines": {
+    "node": ">=22.0.0"
   },
   "dependencies": {
     "@clack/prompts": "^0.10.1",

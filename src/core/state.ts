@@ -134,6 +134,8 @@ export async function loadProfile(
   }
 }
 
+const MANAGED_MCPS_FILE = 'managed-mcps.json';
+
 export async function readLocalSecrets(
   liftHome: string,
 ): Promise<Record<string, Record<string, string>>> {
@@ -161,4 +163,68 @@ export async function writeLocalSecrets(
     },
   };
   await atomicWriteJson(filePath, next, 0o600);
+}
+
+export async function readManagedMcps(
+  liftHome: string,
+): Promise<Record<string, string[]>> {
+  const filePath = join(liftHome, MANAGED_MCPS_FILE);
+  const data = await readJsonFile<Record<string, unknown>>(filePath, {});
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return {};
+  }
+  const result: Record<string, string[]> = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (Array.isArray(value)) {
+      result[key] = value.filter((item): item is string => typeof item === 'string');
+    }
+  }
+  return result;
+}
+
+export async function getManagedMcpsForProject(
+  liftHome: string,
+  projectDir: string,
+): Promise<string[]> {
+  const all = await readManagedMcps(liftHome);
+  const key = resolve(projectDir);
+  return all[key] ?? all[projectDir] ?? [];
+}
+
+export async function setManagedMcpsForProject(
+  liftHome: string,
+  projectDir: string,
+  mcpNames: string[],
+): Promise<void> {
+  const filePath = join(liftHome, MANAGED_MCPS_FILE);
+  const current = await readManagedMcps(liftHome);
+  const key = resolve(projectDir);
+  const unique = Array.from(new Set(mcpNames)).sort();
+  const next: Record<string, string[]> = {
+    ...current,
+    [key]: unique,
+  };
+  await atomicWriteJson(filePath, next);
+}
+
+export async function addManagedMcpForProject(
+  liftHome: string,
+  projectDir: string,
+  mcpName: string,
+): Promise<void> {
+  const existing = await getManagedMcpsForProject(liftHome, projectDir);
+  await setManagedMcpsForProject(liftHome, projectDir, [...existing, mcpName]);
+}
+
+export async function removeManagedMcpForProject(
+  liftHome: string,
+  projectDir: string,
+  mcpName: string,
+): Promise<void> {
+  const existing = await getManagedMcpsForProject(liftHome, projectDir);
+  await setManagedMcpsForProject(
+    liftHome,
+    projectDir,
+    existing.filter((name) => name !== mcpName),
+  );
 }

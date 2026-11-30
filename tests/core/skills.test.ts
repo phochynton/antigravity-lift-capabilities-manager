@@ -140,22 +140,132 @@ describe('Skill Manager', () => {
     ).rejects.toThrow();
   });
 
-  it('toggleSkill(false) moves skill to <liftHome>/disabled/skills/<name> and toggleSkill(true) restores it', async () => {
+  it('toggleSkill(false) moves skill to scoped stash and toggleSkill(true) restores it', async () => {
     const root = makeTempDir();
-    const activeRoot = join(root, 'active-skills');
+    const projectDir = join(root, 'my-proj');
+    const activeRoot = join(projectDir, '.gemini', 'skills');
     const liftHome = join(root, 'lift-home');
 
     createSkillDir(activeRoot, 'toggle-me', true);
     const activePath = join(activeRoot, 'toggle-me');
-    const stashPath = join(liftHome, 'disabled', 'skills', 'toggle-me');
 
-    await toggleSkill({ name: 'toggle-me', activeRoot, liftHome, enable: false });
+    await toggleSkill({
+      name: 'toggle-me',
+      activeRoot,
+      liftHome,
+      enable: false,
+      scope: 'project',
+      projectDir,
+    });
     expect(existsSync(activePath)).toBe(false);
-    expect(existsSync(join(stashPath, 'SKILL.md'))).toBe(true);
 
-    await toggleSkill({ name: 'toggle-me', activeRoot, liftHome, enable: true });
-    expect(existsSync(stashPath)).toBe(false);
+    await toggleSkill({
+      name: 'toggle-me',
+      activeRoot,
+      liftHome,
+      enable: true,
+      scope: 'project',
+      projectDir,
+    });
     expect(existsSync(join(activePath, 'SKILL.md'))).toBe(true);
+  });
+
+  it('toggleSkill isolates project and global stashes and supports overwriteStash', async () => {
+    const root = makeTempDir();
+    const projA = join(root, 'proj-a');
+    const projB = join(root, 'proj-b');
+    const globalRoot = join(root, 'gemini', 'skills');
+    const liftHome = join(root, 'lift-home');
+
+    createSkillDir(join(projA, '.gemini', 'skills'), 'shared-name', true);
+    createSkillDir(join(projB, '.gemini', 'skills'), 'shared-name', true);
+    createSkillDir(globalRoot, 'shared-name', true);
+
+    writeFileSync(join(projA, '.gemini', 'skills', 'shared-name', 'SKILL.md'), 'projA\n', 'utf8');
+    writeFileSync(join(projB, '.gemini', 'skills', 'shared-name', 'SKILL.md'), 'projB\n', 'utf8');
+    writeFileSync(join(globalRoot, 'shared-name', 'SKILL.md'), 'global\n', 'utf8');
+
+    await toggleSkill({
+      name: 'shared-name',
+      activeRoot: join(projA, '.gemini', 'skills'),
+      liftHome,
+      enable: false,
+      scope: 'project',
+      projectDir: projA,
+    });
+    await toggleSkill({
+      name: 'shared-name',
+      activeRoot: join(projB, '.gemini', 'skills'),
+      liftHome,
+      enable: false,
+      scope: 'project',
+      projectDir: projB,
+    });
+    await toggleSkill({
+      name: 'shared-name',
+      activeRoot: globalRoot,
+      liftHome,
+      enable: false,
+      scope: 'global',
+    });
+
+    await toggleSkill({
+      name: 'shared-name',
+      activeRoot: join(projA, '.gemini', 'skills'),
+      liftHome,
+      enable: true,
+      scope: 'project',
+      projectDir: projA,
+    });
+    await toggleSkill({
+      name: 'shared-name',
+      activeRoot: join(projB, '.gemini', 'skills'),
+      liftHome,
+      enable: true,
+      scope: 'project',
+      projectDir: projB,
+    });
+    await toggleSkill({
+      name: 'shared-name',
+      activeRoot: globalRoot,
+      liftHome,
+      enable: true,
+      scope: 'global',
+    });
+
+    expect(readFileSync(join(projA, '.gemini', 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe('projA\n');
+    expect(readFileSync(join(projB, '.gemini', 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe('projB\n');
+    expect(readFileSync(join(globalRoot, 'shared-name', 'SKILL.md'), 'utf8')).toBe('global\n');
+
+    // Re-stashing with overwriteStash: true cleanly rotates existing stash
+    await toggleSkill({
+      name: 'shared-name',
+      activeRoot: join(projA, '.gemini', 'skills'),
+      liftHome,
+      enable: false,
+      scope: 'project',
+      projectDir: projA,
+    });
+    createSkillDir(join(projA, '.gemini', 'skills'), 'shared-name', true);
+    writeFileSync(join(projA, '.gemini', 'skills', 'shared-name', 'SKILL.md'), 'projA-v2\n', 'utf8');
+    await toggleSkill({
+      name: 'shared-name',
+      activeRoot: join(projA, '.gemini', 'skills'),
+      liftHome,
+      enable: false,
+      scope: 'project',
+      projectDir: projA,
+      overwriteStash: true,
+    });
+    await toggleSkill({
+      name: 'shared-name',
+      activeRoot: join(projA, '.gemini', 'skills'),
+      liftHome,
+      enable: true,
+      scope: 'project',
+      projectDir: projA,
+    });
+    expect(readFileSync(join(projA, '.gemini', 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe('projA-v2\n');
   });
 
   it('toggleSkill throws clear errors when skill is missing from active or stash', async () => {

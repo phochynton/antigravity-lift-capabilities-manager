@@ -88,7 +88,7 @@ describe('lift CLI', () => {
     );
     const bundle = JSON.parse(bundleRaw) as BundleManifest;
     expect(bundle.skills.map((s) => s.name)).toEqual(['alpha-skill']);
-    expect(bundle.plugins.map((p) => p.name)).toEqual(['github']);
+    expect(bundle.plugins).toEqual([]);
     expect(bundle.mcps.map((m) => m.name)).toEqual(['localdb']);
   });
 
@@ -118,7 +118,11 @@ describe('lift CLI', () => {
     expect(io.stderr()).toBe('');
   });
 
-  it('`lift sync` exits non-zero when required plugin or env is missing in non-TTY', async () => {
+  it('`lift sync` exits non-zero when required plugin or env is missing in non-TTY, and supports --additive and --allow-missing-env', async () => {
+    const extraSkillDir = join(projectDir, '.gemini', 'skills', 'extra-skill');
+    await mkdir(extraSkillDir, { recursive: true });
+    await writeFile(join(extraSkillDir, 'SKILL.md'), '# Extra\n', 'utf8');
+
     const bundle: BundleManifest = {
       version: 1,
       skills: [],
@@ -146,13 +150,32 @@ describe('lift CLI', () => {
     expect(code).not.toBe(0);
     expect(io.stderr()).toContain('missing-plugin');
     expect(io.stderr()).toContain('API_TOKEN');
+
+    // Now satisfy plugin, keep extra skill with --additive, and allow missing env with --allow-missing-env
+    await mkdir(join(pluginsRoot, 'missing-plugin'), { recursive: true });
+    await mkdir(extraSkillDir, { recursive: true });
+    await writeFile(join(extraSkillDir, 'SKILL.md'), '# Extra\n', 'utf8');
+
+    const additiveIo = makeContext({ isTTY: false, env: {} });
+    const okCode = await runCli(
+      ['node', 'lift', 'sync', '--additive', '--allow-missing-env'],
+      additiveIo.ctx,
+    );
+    expect(okCode).toBe(0);
+    const extraStillExists = await readFile(join(extraSkillDir, 'SKILL.md'), 'utf8');
+    expect(extraStillExists).toContain('# Extra');
   });
 
-  it('`lift status` outputs installed vs bundle diff cleanly', async () => {
-    // Installed: extra-skill (project), github plugin, extra-mcp
+  it('`lift status` outputs installed vs bundle diff cleanly and matches skill scopes', async () => {
+    // Installed: extra-skill (project), github plugin, extra-mcp, and global-only skill with same name as declared project skill
     const extraSkillDir = join(projectDir, '.gemini', 'skills', 'extra-skill');
     await mkdir(extraSkillDir, { recursive: true });
     await writeFile(join(extraSkillDir, 'SKILL.md'), '# Extra\n', 'utf8');
+
+    const globalCollisionSkill = join(geminiHome, 'skills', 'needed-skill');
+    await mkdir(globalCollisionSkill, { recursive: true });
+    await writeFile(join(globalCollisionSkill, 'SKILL.md'), '# Global\n', 'utf8');
+
     await mkdir(join(pluginsRoot, 'github'), { recursive: true });
     await writeFile(
       mcpConfigPath,
@@ -160,7 +183,7 @@ describe('lift CLI', () => {
       'utf8',
     );
 
-    // Bundle expects: needed-skill, needed-plugin, needed-mcp
+    // Bundle expects: needed-skill (project), needed-plugin, needed-mcp
     const bundle: BundleManifest = {
       version: 1,
       skills: [{ name: 'needed-skill', source: 'vendored', scope: 'project' }],
@@ -175,15 +198,85 @@ describe('lift CLI', () => {
     );
 
     const io = makeContext();
-    const code = await runCli(['node', 'lift', 'status'], io.ctx);
+    const code = await runCli(['node', 'lift', 'status', '--json'], io.ctx);
 
     expect(code).toBe(0);
-    const output = io.stdout();
-    expect(output).toContain('needed-skill');
-    expect(output).toContain('extra-skill');
-    expect(output).toContain('needed-plugin');
-    expect(output).toContain('needed-mcp');
-    expect(output).toContain('extra-mcp');
+    const diff = JSON.parse(io.stdout()) as {
+      skills: { synced: string[]; missing: string[]; extra: string[] };
+      plugins: { ok: string[]; missing: string[] };
+      mcps: { synced: string[]; missing: string[]; extra: string[] };
+    };
+    expect(diff.skills.synced).toEqual([]);
+    expect(diff.skills.missing).toEqual(['needed-skill']);
+    expect(diff.skills.extra).toEqual(['extra-skill']);
+    expect(diff.plugins.missing).toEqual(['needed-plugin']);
+    expect(diff.mcps.missing).toEqual(['needed-mcp']);
+    expect(diff.mcps.extra).toEqual(['extra-mcp']);
+  });
+
+  it('`lift add` and `lift remove` vendor local project skills, update bundle.json, and handle .agent/skills', async () => {
+    const localSkillSrc = join(tmpRoot, 'external-skills', 'portable-skill');
+    await mkdir(localSkillSrc, { recursive: true });
+    await writeFile(join(localSkillSrc, 'SKILL.md'), '# Portable Skill\n', 'utf8');
+
+    await mkdir(join(projectDir, '.antigravity'), { recursive: true });
+    await writeFile(
+      join(projectDir, '.antigravity', 'bundle.json'),
+      JSON.stringify({ version: 1, skills: [], plugins: [], mcps: [] }),
+      'utf8',
+    );
+
+    // Add local skill to project -> must vendor & record source: 'vendored'
+    const addSkillIo = makeContext();
+    const addCode = await runCli(
+      ['node', 'lift', 'add', 'skill', localSkillSrc],
+      addSkillIo.ctx,
+    );
+    expect(addCode).toBe(0);
+
+    const bundleAfterAdd = JSON.parse(
+      await readFile(join(projectDir, '.antigravity', 'bundle.json'), 'utf8'),
+    ) as BundleManifest;
+    expect(bundleAfterAdd.skills).toEqual([
+      { name: 'portable-skill', source: 'vendored', scope: 'project' },
+    ]);
+
+    // Add MCP & plugin
+    const addMcpIo = makeContext();
+    expect(
+      await runCli(
+        ['node', 'lift', 'add', 'mcp', 'my-db', '--command', 'node', '--args', 'db.js'],
+        addMcpIo.ctx,
+      ),
+    ).toBe(0);
+    const addPluginIo = makeContext();
+    expect(
+      await runCli(['node', 'lift', 'add', 'plugin', 'github'], addPluginIo.ctx),
+    ).toBe(0);
+
+    // Add an .agent/skills skill and remove it via `lift remove skill`
+    const agentSkillDir = join(projectDir, '.agent', 'skills', 'agent-only');
+    await mkdir(agentSkillDir, { recursive: true });
+    await writeFile(join(agentSkillDir, 'SKILL.md'), '# Agent Only\n', 'utf8');
+
+    const removeAgentIo = makeContext();
+    expect(
+      await runCli(['node', 'lift', 'remove', 'skill', 'agent-only'], removeAgentIo.ctx),
+    ).toBe(0);
+
+    const removeMcpIo = makeContext();
+    expect(await runCli(['node', 'lift', 'remove', 'mcp', 'my-db'], removeMcpIo.ctx)).toBe(0);
+
+    const removePluginIo = makeContext();
+    expect(
+      await runCli(['node', 'lift', 'remove', 'plugin', 'github'], removePluginIo.ctx),
+    ).toBe(0);
+
+    const bundleAfterRemove = JSON.parse(
+      await readFile(join(projectDir, '.antigravity', 'bundle.json'), 'utf8'),
+    ) as BundleManifest;
+    expect(bundleAfterRemove.mcps).toEqual([]);
+    expect(bundleAfterRemove.plugins).toEqual([]);
   });
 
   it('`lift list` and `lift profile save|apply` work end-to-end', async () => {

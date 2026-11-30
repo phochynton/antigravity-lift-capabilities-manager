@@ -1,9 +1,11 @@
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
   readMcpConfig,
   toggleMcpServer,
   upsertMcpServer,
+  validateServerName,
   type RawMcpServer,
 } from './mcp.js';
 import {
@@ -12,14 +14,22 @@ import {
   verifyRequiredPlugins,
 } from './plugins.js';
 import {
+  getSkillStashPath,
   installSkillFromGitHub,
   installSkillFromLocal,
   listSkills,
   toggleSkill,
+  validateSkillName,
   vendorSkill,
   type CommandRunner,
 } from './skills.js';
-import { getLiftHome, readLocalSecrets, writeLocalSecrets } from './state.js';
+import {
+  getLiftHome,
+  getManagedMcpsForProject,
+  readLocalSecrets,
+  setManagedMcpsForProject,
+  writeLocalSecrets,
+} from './state.js';
 import type {
   BundleManifest,
   McpEntry,
@@ -70,6 +80,30 @@ async function pathExists(targetPath: string): Promise<boolean> {
   }
 }
 
+export function expandTilde(inputPath: string): string {
+  if (inputPath === '~') {
+    return homedir();
+  }
+  if (inputPath.startsWith('~/')) {
+    return join(homedir(), inputPath.slice(2));
+  }
+  return inputPath;
+}
+
+export function resolvePathWithTilde(baseDir: string, inputPath: string): string {
+  const expanded = expandTilde(inputPath);
+  return isAbsolute(expanded) ? resolve(expanded) : resolve(baseDir, expanded);
+}
+
+function isPathInsideOrEqual(targetPath: string, parentDir: string): boolean {
+  const resolvedTarget = resolve(targetPath);
+  const resolvedParent = resolve(parentDir);
+  return (
+    resolvedTarget === resolvedParent ||
+    resolvedTarget.startsWith(resolvedParent + sep)
+  );
+}
+
 async function atomicWriteJson(filePath: string, data: unknown): Promise<void> {
   const dir = dirname(filePath);
   await mkdir(dir, { recursive: true });
@@ -89,6 +123,22 @@ async function atomicWriteJson(filePath: string, data: unknown): Promise<void> {
 
 export function getBundlePath(projectDir: string): string {
   return join(projectDir, BUNDLE_DIR, BUNDLE_FILE);
+}
+
+function validateBundleManifest(manifest: BundleManifest): BundleManifest {
+  for (const skill of manifest.skills) {
+    if (!skill || typeof skill.name !== 'string') {
+      throw new Error('Invalid bundle manifest: skill entry is missing name');
+    }
+    validateSkillName(skill.name);
+  }
+  for (const mcp of manifest.mcps) {
+    if (!mcp || typeof mcp.name !== 'string') {
+      throw new Error('Invalid bundle manifest: MCP entry is missing name');
+    }
+    validateServerName(mcp.name);
+  }
+  return manifest;
 }
 
 export async function readBundle(projectDir: string): Promise<BundleManifest> {
@@ -116,13 +166,13 @@ export async function readBundle(projectDir: string): Promise<BundleManifest> {
   }
 
   const obj = parsed as Partial<BundleManifest>;
-  return {
+  return validateBundleManifest({
     ...(typeof obj.version === 'number' ? { version: obj.version } : {}),
     ...(typeof obj.name === 'string' ? { name: obj.name } : {}),
     skills: Array.isArray(obj.skills) ? obj.skills : [],
     plugins: Array.isArray(obj.plugins) ? obj.plugins : [],
     mcps: Array.isArray(obj.mcps) ? obj.mcps : [],
-  };
+  });
 }
 
 export async function writeBundle(
@@ -130,13 +180,13 @@ export async function writeBundle(
   manifest: BundleManifest,
 ): Promise<void> {
   const filePath = getBundlePath(projectDir);
-  const normalized: BundleManifest = {
+  const normalized: BundleManifest = validateBundleManifest({
     version: manifest.version ?? 1,
     ...(manifest.name ? { name: manifest.name } : {}),
     skills: manifest.skills ?? [],
     plugins: manifest.plugins ?? [],
     mcps: manifest.mcps ?? [],
-  };
+  });
   await atomicWriteJson(filePath, normalized);
 }
 
@@ -185,6 +235,22 @@ export async function exportProjectToBundle(opts: {
   pluginsRoot?: string;
   name?: string;
 }): Promise<BundleManifest> {
+  let existingBundle: BundleManifest | null = null;
+  if (await pathExists(getBundlePath(opts.projectDir))) {
+    try {
+      existingBundle = await readBundle(opts.projectDir);
+    } catch {
+      existingBundle = null;
+    }
+  }
+
+  const existingProjectSkills = new Map<string, SkillEntry>();
+  for (const existingSkill of existingBundle?.skills ?? []) {
+    if (existingSkill.scope === 'project') {
+      existingProjectSkills.set(existingSkill.name, existingSkill);
+    }
+  }
+
   const installedSkills = await listSkills({
     projectDir: opts.projectDir,
     geminiHome: opts.geminiHome,
@@ -198,6 +264,7 @@ export async function exportProjectToBundle(opts: {
       continue;
     }
 
+    const existingEntry = existingProjectSkills.get(skill.name);
     const skillParent = resolve(dirname(skill.path));
     if (skillParent !== vendoredRoot) {
       await vendorSkill({
@@ -208,21 +275,30 @@ export async function exportProjectToBundle(opts: {
     }
 
     if (!skillMap.has(skill.name)) {
-      skillMap.set(skill.name, {
-        name: skill.name,
-        source: 'vendored',
-        scope: 'project',
-      });
+      if (existingEntry) {
+        skillMap.set(skill.name, {
+          name: skill.name,
+          source: existingEntry.source,
+          scope: 'project',
+          ...(existingEntry.ref ? { ref: existingEntry.ref } : {}),
+        });
+      } else {
+        skillMap.set(skill.name, {
+          name: skill.name,
+          source: 'vendored',
+          scope: 'project',
+        });
+      }
     }
   }
 
-  const installedPlugins = await scanPlugins(
-    opts.pluginsRoot ?? DEFAULT_PLUGINS_ROOT,
-  );
-  const plugins: PluginEntry[] = installedPlugins.map((plugin) => ({
-    name: plugin.name,
-    required: true,
-  }));
+  for (const existingSkill of existingBundle?.skills ?? []) {
+    if (existingSkill.scope === 'global' && !skillMap.has(existingSkill.name)) {
+      skillMap.set(existingSkill.name, existingSkill);
+    }
+  }
+
+  const plugins: PluginEntry[] = existingBundle?.plugins ?? [];
 
   const rawServers = await readMcpConfig(opts.mcpConfigPath);
   const mcps: McpEntry[] = Object.entries(rawServers)
@@ -231,7 +307,7 @@ export async function exportProjectToBundle(opts: {
 
   const manifest: BundleManifest = {
     version: 1,
-    ...(opts.name ? { name: opts.name } : {}),
+    ...(opts.name ? { name: opts.name } : existingBundle?.name ? { name: existingBundle.name } : {}),
     skills: Array.from(skillMap.values()).sort((a, b) =>
       a.name.localeCompare(b.name),
     ),
@@ -337,26 +413,35 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
   );
 
   for (const skill of bundle.skills) {
+    const safeSkillName = validateSkillName(skill.name);
     const targetRoot =
       skill.scope === 'project'
         ? join(opts.projectDir, '.gemini', 'skills')
         : join(opts.geminiHome, 'skills');
-    const targetDir = join(targetRoot, skill.name);
-    const stashDir = join(liftHome, 'disabled', 'skills', skill.name);
+    const targetDir = join(targetRoot, safeSkillName);
+    const stashDir = getSkillStashPath({
+      liftHome,
+      name: safeSkillName,
+      scope: skill.scope,
+      projectDir: opts.projectDir,
+    });
+    const legacyStashDir = join(liftHome, 'disabled', 'skills', safeSkillName);
 
     try {
       if (await pathExists(join(targetDir, 'SKILL.md'))) {
         continue;
       }
 
-      if (await pathExists(stashDir)) {
+      if ((await pathExists(stashDir)) || (await pathExists(legacyStashDir))) {
         await toggleSkill({
-          name: skill.name,
+          name: safeSkillName,
           activeRoot: targetRoot,
           liftHome,
           enable: true,
+          scope: skill.scope,
+          projectDir: opts.projectDir,
         });
-        report.installedSkills.push(skill.name);
+        report.installedSkills.push(safeSkillName);
         continue;
       }
 
@@ -365,19 +450,19 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
           opts.projectDir,
           '.agent',
           'skills',
-          skill.name,
+          safeSkillName,
         );
         if (await pathExists(join(agentFallback, 'SKILL.md'))) {
           await vendorSkill({
             sourceDir: agentFallback,
             projectDir: opts.projectDir,
-            name: skill.name,
+            name: safeSkillName,
           });
-          report.installedSkills.push(skill.name);
+          report.installedSkills.push(safeSkillName);
         } else {
           report.ok = false;
           report.errors.push(
-            `Vendored skill "${skill.name}" not found at ${targetDir}`,
+            `Vendored skill "${safeSkillName}" not found at ${targetDir}`,
           );
         }
         continue;
@@ -385,16 +470,16 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
 
       if (isLocalPathSource(skill.source)) {
         await installSkillFromLocal({
-          sourceDir: resolve(opts.projectDir, skill.source),
+          sourceDir: resolvePathWithTilde(opts.projectDir, skill.source),
           targetRoot,
-          name: skill.name,
+          name: safeSkillName,
           scope: skill.scope,
         });
-        report.installedSkills.push(skill.name);
+        report.installedSkills.push(safeSkillName);
         continue;
       }
 
-      if (!currentSkillSet.has(`${skill.scope}:${skill.name}`)) {
+      if (!currentSkillSet.has(`${skill.scope}:${safeSkillName}`)) {
         await installSkillFromGitHub({
           source: skill.source,
           targetRoot,
@@ -402,12 +487,12 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
           runner: opts.commandRunner,
           scope: skill.scope,
         });
-        report.installedSkills.push(skill.name);
+        report.installedSkills.push(safeSkillName);
       }
     } catch (err) {
       report.ok = false;
       report.errors.push(
-        `Failed to sync skill "${skill.name}": ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to sync skill "${safeSkillName}": ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
@@ -432,6 +517,9 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
           activeRoot: dirname(skill.path),
           liftHome,
           enable: false,
+          scope: 'project',
+          projectDir: opts.projectDir,
+          overwriteStash: true,
         });
         report.stashedSkills.push(skill.name);
       } catch (err) {
@@ -450,7 +538,18 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
   const projectSecrets =
     allSecrets[projectKey] ?? allSecrets[opts.projectDir] ?? {};
 
+  const isProjectLocalMcpConfig = isPathInsideOrEqual(
+    opts.mcpConfigPath,
+    opts.projectDir,
+  );
+  const previouslyManagedMcps = await getManagedMcpsForProject(
+    liftHome,
+    opts.projectDir,
+  );
+  const managedMcpSet = new Set<string>(previouslyManagedMcps);
+
   for (const mcp of bundle.mcps) {
+    const safeMcpName = validateServerName(mcp.name);
     const requiredKeys = mcp.envKeys ?? [];
     const resolvedEnv: Record<string, string> = {};
     let missing: string[] = [];
@@ -473,7 +572,7 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
     }
 
     if (missing.length > 0 && isTTY && opts.promptEnv) {
-      const prompted = await opts.promptEnv(mcp.name, missing);
+      const prompted = await opts.promptEnv(safeMcpName, missing);
       const newlyResolved: Record<string, string> = {};
       for (const key of missing) {
         if (key in prompted && prompted[key] !== undefined) {
@@ -488,11 +587,11 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
     }
 
     if (missing.length > 0) {
-      report.missingEnvKeys.push({ mcp: mcp.name, keys: missing });
+      report.missingEnvKeys.push({ mcp: safeMcpName, keys: missing });
       if (!allowMissingEnv) {
         report.ok = false;
         report.errors.push(
-          `Missing environment variables for MCP "${mcp.name}": ${missing.join(', ')}`,
+          `Missing environment variables for MCP "${safeMcpName}": ${missing.join(', ')}`,
         );
         continue;
       }
@@ -501,22 +600,23 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
     try {
       const res = await upsertMcpServer(
         opts.mcpConfigPath,
-        mcp,
+        { ...mcp, name: safeMcpName },
         Object.keys(resolvedEnv).length > 0 ? resolvedEnv : undefined,
       );
       if (res.conflict) {
-        report.conflicts.push(mcp.name);
+        report.conflicts.push(safeMcpName);
         report.ok = false;
         report.errors.push(
-          `Conflict for MCP "${mcp.name}": existing configuration differs from bundle`,
+          `Conflict for MCP "${safeMcpName}": existing configuration differs from bundle`,
         );
       } else {
-        report.installedMcps.push(mcp.name);
+        report.installedMcps.push(safeMcpName);
+        managedMcpSet.add(safeMcpName);
       }
     } catch (err) {
       report.ok = false;
       report.errors.push(
-        `Failed to sync MCP "${mcp.name}": ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to sync MCP "${safeMcpName}": ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
@@ -528,6 +628,9 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
       if (declaredMcps.has(existingName)) {
         continue;
       }
+      if (!isProjectLocalMcpConfig && !managedMcpSet.has(existingName)) {
+        continue;
+      }
       try {
         await toggleMcpServer(
           opts.mcpConfigPath,
@@ -536,6 +639,7 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
           false,
         );
         report.stashedMcps.push(existingName);
+        managedMcpSet.delete(existingName);
       } catch (err) {
         report.ok = false;
         report.errors.push(
@@ -544,6 +648,12 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
       }
     }
   }
+
+  await setManagedMcpsForProject(
+    liftHome,
+    opts.projectDir,
+    Array.from(managedMcpSet),
+  );
 
   return report;
 }

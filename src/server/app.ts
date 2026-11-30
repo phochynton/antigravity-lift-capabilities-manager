@@ -5,11 +5,12 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from 'node:http';
-import { dirname, extname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   exportProjectToBundle,
   readBundle,
+  resolvePathWithTilde,
   syncProject,
   writeBundle,
 } from '../core/bundle.js';
@@ -19,7 +20,12 @@ import {
   type RawMcpServer,
 } from '../core/mcp.js';
 import { DEFAULT_PLUGINS_ROOT, scanPlugins } from '../core/plugins.js';
-import { listSkills, toggleSkill } from '../core/skills.js';
+import {
+  getSkillStashRoot,
+  listSkills,
+  toggleSkill,
+  validateSkillName,
+} from '../core/skills.js';
 import {
   loadProfile,
   readLocalSecrets,
@@ -155,7 +161,10 @@ async function listProfiles(liftHome: string): Promise<LiftProfile[]> {
   return profiles;
 }
 
-async function listDisabledSkills(liftHome: string): Promise<
+async function scanDisabledSkillsDir(
+  dir: string,
+  scope: ResourceScope,
+): Promise<
   Array<{
     name: string;
     path: string;
@@ -164,10 +173,9 @@ async function listDisabledSkills(liftHome: string): Promise<
     enabled: boolean;
   }>
 > {
-  const stashRoot = join(liftHome, 'disabled', 'skills');
   let entries;
   try {
-    entries = await readdir(stashRoot, { withFileTypes: true });
+    entries = await readdir(dir, { withFileTypes: true });
   } catch {
     return [];
   }
@@ -184,7 +192,10 @@ async function listDisabledSkills(liftHome: string): Promise<
     if (!entry.isDirectory()) {
       continue;
     }
-    const skillPath = join(stashRoot, entry.name);
+    if (entry.name === 'global' || entry.name === 'projects') {
+      continue;
+    }
+    const skillPath = join(dir, entry.name);
     let hasSkillMd = false;
     try {
       const s = await stat(join(skillPath, 'SKILL.md'));
@@ -195,10 +206,59 @@ async function listDisabledSkills(liftHome: string): Promise<
     result.push({
       name: entry.name,
       path: skillPath,
-      scope: 'project',
+      scope,
       hasSkillMd,
       enabled: false,
     });
+  }
+  return result;
+}
+
+async function listDisabledSkills(
+  liftHome: string,
+  projectDir?: string,
+): Promise<
+  Array<{
+    name: string;
+    path: string;
+    scope: ResourceScope;
+    hasSkillMd: boolean;
+    enabled: boolean;
+  }>
+> {
+  const roots: Array<{ dir: string; scope: ResourceScope }> = [
+    { dir: getSkillStashRoot(liftHome, 'global'), scope: 'global' },
+  ];
+  if (projectDir) {
+    roots.push({
+      dir: getSkillStashRoot(liftHome, 'project', projectDir),
+      scope: 'project',
+    });
+  }
+  // Also include legacy flat stash entries (if any) without crossing into global/projects subdirs
+  roots.push({
+    dir: join(liftHome, 'disabled', 'skills'),
+    scope: projectDir ? 'project' : 'global',
+  });
+
+  const seen = new Set<string>();
+  const result: Array<{
+    name: string;
+    path: string;
+    scope: ResourceScope;
+    hasSkillMd: boolean;
+    enabled: boolean;
+  }> = [];
+
+  for (const root of roots) {
+    const items = await scanDisabledSkillsDir(root.dir, root.scope);
+    for (const item of items) {
+      const key = `${item.scope}:${item.name}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(item);
+      }
+    }
   }
   return result;
 }
@@ -238,10 +298,23 @@ async function serveStatic(
   res: ServerResponse,
 ): Promise<void> {
   const resolvedRoot = resolve(webDistDir);
-  const cleanPath = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
+  let decodedPath = reqPath;
+  try {
+    decodedPath = decodeURIComponent(reqPath);
+  } catch {
+    res.writeHead(400);
+    res.end('Bad Request');
+    return;
+  }
+  if (decodedPath.includes('\0')) {
+    res.writeHead(400);
+    res.end('Bad Request');
+    return;
+  }
+  const cleanPath = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
   let targetPath = resolve(resolvedRoot, cleanPath);
 
-  if (!targetPath.startsWith(resolvedRoot)) {
+  if (targetPath !== resolvedRoot && !targetPath.startsWith(resolvedRoot + sep)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;
@@ -273,12 +346,20 @@ export async function startServer(
   opts: StartServerOptions,
 ): Promise<RunningServer> {
   const mcpConfigPath =
-    opts.mcpConfigPath ?? join(opts.geminiHome, 'mcp_config.json');
-  const pluginsRoot = opts.pluginsRoot ?? DEFAULT_PLUGINS_ROOT;
+    opts.mcpConfigPath ??
+    (process.env.LIFT_MCP_CONFIG && process.env.LIFT_MCP_CONFIG.trim().length > 0
+      ? process.env.LIFT_MCP_CONFIG
+      : join(opts.geminiHome, 'antigravity', 'mcp_config.json'));
+  const pluginsRoot =
+    opts.pluginsRoot ??
+    (process.env.LIFT_PLUGINS_ROOT && process.env.LIFT_PLUGINS_ROOT.trim().length > 0
+      ? process.env.LIFT_PLUGINS_ROOT
+      : DEFAULT_PLUGINS_ROOT);
   const webDistDir = opts.webDistDir ?? resolveDefaultWebDistDir();
 
   const server = createServer(async (req, res) => {
     const method = req.method ?? 'GET';
+    const rawReqPath = (req.url ?? '/').split('?')[0] ?? '/';
     const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
     const pathname = requestUrl.pathname;
 
@@ -287,7 +368,7 @@ export async function startServer(
         sendJson(res, 405, { error: 'Method not allowed' });
         return;
       }
-      await serveStatic(pathname, webDistDir, res);
+      await serveStatic(rawReqPath, webDistDir, res);
       return;
     }
 
@@ -315,7 +396,10 @@ export async function startServer(
           sendJson(res, 400, { error: 'Missing project path' });
           return;
         }
-        const registry = await registerProject(opts.liftHome, body.path.trim());
+        const registry = await registerProject(
+          opts.liftHome,
+          resolvePathWithTilde(process.cwd(), body.path.trim()),
+        );
         sendJson(res, 200, { projects: registry.projects });
         return;
       }
@@ -330,7 +414,7 @@ export async function startServer(
         const [activeSkills, disabledSkills, plugins, activeMcps, disabledMcps, allSecrets] =
           await Promise.all([
             listSkills({ projectDir, geminiHome: opts.geminiHome }),
-            listDisabledSkills(opts.liftHome),
+            listDisabledSkills(opts.liftHome, projectDir),
             scanPlugins(pluginsRoot),
             readMcpConfig(mcpConfigPath),
             listDisabledMcps(opts.liftHome),
@@ -346,13 +430,13 @@ export async function startServer(
           }
         }
 
-        const activeSkillNames = new Set(activeSkills.map((s) => s.name));
+        const activeSkillKeys = new Set(activeSkills.map((s) => `${s.scope}:${s.name}`));
         const skills = [
           ...activeSkills.map((s) => ({
             ...s,
             enabled: true,
           })),
-          ...disabledSkills.filter((d) => !activeSkillNames.has(d.name)),
+          ...disabledSkills.filter((d) => !activeSkillKeys.has(`${d.scope}:${d.name}`)),
         ];
 
         const projectKey = projectDir ? resolve(projectDir) : 'global';
@@ -415,11 +499,20 @@ export async function startServer(
       }
 
       if (method === 'GET' && pathname === '/api/skills/content') {
-        const name = requestUrl.searchParams.get('name');
+        const rawName = requestUrl.searchParams.get('name');
         const scope = requestUrl.searchParams.get('scope') ?? 'project';
         const projectParam = requestUrl.searchParams.get('project');
-        if (!name) {
+        if (!rawName) {
           sendJson(res, 400, { error: 'Missing skill name' });
+          return;
+        }
+        let name: string;
+        try {
+          name = validateSkillName(rawName);
+        } catch (err) {
+          sendJson(res, 400, {
+            error: err instanceof Error ? err.message : 'Invalid skill name',
+          });
           return;
         }
 
@@ -428,8 +521,14 @@ export async function startServer(
           const projectDir = resolve(projectParam);
           candidates.push(join(projectDir, '.gemini', 'skills', name, 'SKILL.md'));
           candidates.push(join(projectDir, '.agent', 'skills', name, 'SKILL.md'));
+          candidates.push(
+            join(getSkillStashRoot(opts.liftHome, 'project', projectDir), name, 'SKILL.md'),
+          );
         }
         candidates.push(join(opts.geminiHome, 'skills', name, 'SKILL.md'));
+        candidates.push(
+          join(getSkillStashRoot(opts.liftHome, 'global'), name, 'SKILL.md'),
+        );
         candidates.push(join(opts.liftHome, 'disabled', 'skills', name, 'SKILL.md'));
 
         for (const candidate of candidates) {
@@ -458,25 +557,40 @@ export async function startServer(
           return;
         }
 
-        const scope: ResourceScope = body.scope ?? (body.project ? 'project' : 'global');
+        let safeName: string;
+        try {
+          safeName = validateSkillName(body.name);
+        } catch (err) {
+          sendJson(res, 400, {
+            error: err instanceof Error ? err.message : 'Invalid skill name',
+          });
+          return;
+        }
+
+        const hasProject = Boolean(body.project && body.project !== 'global');
+        const scope: ResourceScope =
+          body.scope === 'global' || !hasProject ? 'global' : 'project';
+        const resolvedProject = hasProject ? resolve(body.project!) : undefined;
         let activeRoot =
-          scope === 'project' && body.project && body.project !== 'global'
-            ? join(resolve(body.project), '.gemini', 'skills')
+          scope === 'project' && resolvedProject
+            ? join(resolvedProject, '.gemini', 'skills')
             : join(opts.geminiHome, 'skills');
 
-        if (!body.enable && scope === 'project' && body.project) {
-          const geminiSkillDir = join(resolve(body.project), '.gemini', 'skills', body.name);
-          const agentSkillDir = join(resolve(body.project), '.agent', 'skills', body.name);
+        if (!body.enable && scope === 'project' && resolvedProject) {
+          const geminiSkillDir = join(resolvedProject, '.gemini', 'skills', safeName);
+          const agentSkillDir = join(resolvedProject, '.agent', 'skills', safeName);
           if (!existsSync(geminiSkillDir) && existsSync(agentSkillDir)) {
-            activeRoot = join(resolve(body.project), '.agent', 'skills');
+            activeRoot = join(resolvedProject, '.agent', 'skills');
           }
         }
 
         await toggleSkill({
-          name: body.name,
+          name: safeName,
           activeRoot,
           liftHome: opts.liftHome,
           enable: body.enable,
+          scope,
+          projectDir: scope === 'project' ? resolvedProject : undefined,
         });
         sendJson(res, 200, { ok: true });
         return;

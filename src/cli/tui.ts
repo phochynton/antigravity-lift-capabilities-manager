@@ -161,12 +161,12 @@ export async function runTui(opts: TuiOptions): Promise<void> {
           scanPlugins(opts.pluginsRoot),
           readMcpConfig(opts.mcpConfigPath),
         ]);
-        const installedSkillNames = new Set(skills.map((sk) => sk.name));
+        const installedSkillKeys = new Set(skills.map((sk) => `${sk.scope}:${sk.name}`));
         const installedPluginNames = new Set(plugins.map((pl) => pl.name));
         const installedMcpNames = new Set(Object.keys(mcps));
 
         const missingSkills = bundle.skills
-          .filter((sk) => !installedSkillNames.has(sk.name))
+          .filter((sk) => !installedSkillKeys.has(`${sk.scope}:${sk.name}`))
           .map((sk) => sk.name);
         const missingPlugins = bundle.plugins
           .filter((pl) => pl.required && !installedPluginNames.has(pl.name))
@@ -243,6 +243,8 @@ export async function runTui(opts: TuiOptions): Promise<void> {
           port: 4173,
           liftHome: opts.liftHome,
           geminiHome: opts.geminiHome,
+          mcpConfigPath: opts.mcpConfigPath,
+          pluginsRoot: opts.pluginsRoot,
         });
         note(`Web UI running at ${server.url}`, 'Web UI');
         await confirm({ message: 'Press Enter to stop the Web UI server', initialValue: true });

@@ -9,6 +9,7 @@ import {
   exportProjectToBundle,
   getBundlePath,
   readBundle,
+  resolvePathWithTilde,
   syncProject,
   writeBundle,
 } from '../core/bundle.js';
@@ -20,11 +21,15 @@ import {
   listSkills,
   toggleSkill,
   toSkillEntry,
+  validateSkillName,
+  vendorSkill,
 } from '../core/skills.js';
 import {
+  addManagedMcpForProject,
   getLiftHome,
   loadProfile,
   registerProject,
+  removeManagedMcpForProject,
   saveProfile,
 } from '../core/state.js';
 import type {
@@ -90,6 +95,7 @@ function buildContext(overrides: Partial<CliContext> = {}): CliContext {
 
 function isLocalPathSource(source: string): boolean {
   return (
+    source === '~' ||
     source.startsWith('/') ||
     source.startsWith('./') ||
     source.startsWith('../') ||
@@ -137,7 +143,7 @@ export async function runCli(
     .option('-p, --project <dir>', 'Project directory')
     .option('-n, --name <name>', 'Bundle name')
     .action(async (opts: { project?: string; name?: string }) => {
-      const projectDir = resolve(ctx.cwd, opts.project ?? '.');
+      const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
       await registerProject(ctx.liftHome, projectDir);
       const manifest = await exportProjectToBundle({
         projectDir,
@@ -163,7 +169,7 @@ export async function runCli(
         additive?: boolean;
         allowMissingEnv?: boolean;
       }) => {
-        const projectDir = resolve(ctx.cwd, opts.project ?? '.');
+        const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
         await registerProject(ctx.liftHome, projectDir);
         const report = await syncProject({
           projectDir,
@@ -203,6 +209,8 @@ export async function runCli(
         port,
         liftHome: ctx.liftHome,
         geminiHome: ctx.geminiHome,
+        mcpConfigPath: ctx.mcpConfigPath,
+        pluginsRoot: ctx.pluginsRoot,
       });
       ctx.writeOut(`Lift Web UI running at ${server.url}\n`);
       await new Promise<void>((resolveWait) => {
@@ -245,30 +253,43 @@ export async function runCli(
           required?: boolean;
         },
       ) => {
-        const projectDir = resolve(ctx.cwd, opts.project ?? '.');
+        const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
         const scope: ResourceScope = opts.scope === 'global' ? 'global' : 'project';
 
         if (kind === 'skill') {
-          const targetRoot =
-            scope === 'project'
-              ? join(projectDir, '.gemini', 'skills')
-              : join(ctx.geminiHome, 'skills');
-          const installed = isLocalPathSource(target)
-            ? await installSkillFromLocal({
-                sourceDir: resolve(projectDir, target),
-                targetRoot,
-                scope,
-              })
-            : await installSkillFromGitHub({
-                source: target,
-                targetRoot,
-                ref: opts.ref,
-                scope,
-              });
+          const isLocal = isLocalPathSource(target);
+          let installed;
+          if (isLocal) {
+            const sourceDir = resolvePathWithTilde(ctx.cwd, target);
+            installed =
+              scope === 'project'
+                ? await vendorSkill({
+                    sourceDir,
+                    projectDir,
+                  })
+                : await installSkillFromLocal({
+                    sourceDir,
+                    targetRoot: join(ctx.geminiHome, 'skills'),
+                    scope,
+                  });
+          } else {
+            const targetRoot =
+              scope === 'project'
+                ? join(projectDir, '.gemini', 'skills')
+                : join(ctx.geminiHome, 'skills');
+            installed = await installSkillFromGitHub({
+              source: target,
+              targetRoot,
+              ref: opts.ref,
+              scope,
+            });
+          }
 
           if (await fileExists(getBundlePath(projectDir))) {
             const bundle = await readBundle(projectDir);
-            const entry = toSkillEntry(installed, target, opts.ref);
+            const bundleSource =
+              isLocal && scope === 'project' ? 'vendored' : target;
+            const entry = toSkillEntry(installed, bundleSource, opts.ref);
             bundle.skills = [
               ...bundle.skills.filter((s) => s.name !== entry.name),
               entry,
@@ -294,6 +315,9 @@ export async function runCli(
             ctx.writeErr(`error: Conflict updating MCP "${target}"\n`);
             exitCode = 1;
             return;
+          }
+          if (scope === 'project') {
+            await addManagedMcpForProject(ctx.liftHome, projectDir, target);
           }
           if (await fileExists(getBundlePath(projectDir))) {
             const bundle = await readBundle(projectDir);
@@ -336,28 +360,41 @@ export async function runCli(
         name: string,
         opts: { project?: string; scope: ResourceScope },
       ) => {
-        const projectDir = resolve(ctx.cwd, opts.project ?? '.');
+        const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
         const scope: ResourceScope = opts.scope === 'global' ? 'global' : 'project';
 
         if (kind === 'skill') {
-          const activeRoot =
+          const safeName = validateSkillName(name);
+          const candidateRoots =
             scope === 'project'
-              ? join(projectDir, '.gemini', 'skills')
-              : join(ctx.geminiHome, 'skills');
-          if (await fileExists(join(activeRoot, name))) {
-            await toggleSkill({
-              name,
-              activeRoot,
-              liftHome: ctx.liftHome,
-              enable: false,
-            });
+              ? [
+                  join(projectDir, '.gemini', 'skills'),
+                  join(projectDir, '.agent', 'skills'),
+                ]
+              : [join(ctx.geminiHome, 'skills')];
+
+          for (const activeRoot of candidateRoots) {
+            if (await fileExists(join(activeRoot, safeName))) {
+              await toggleSkill({
+                name: safeName,
+                activeRoot,
+                liftHome: ctx.liftHome,
+                enable: false,
+                scope,
+                projectDir: scope === 'project' ? projectDir : undefined,
+                overwriteStash: true,
+              });
+              break;
+            }
           }
           if (await fileExists(getBundlePath(projectDir))) {
             const bundle = await readBundle(projectDir);
-            bundle.skills = bundle.skills.filter((s) => s.name !== name);
+            bundle.skills = bundle.skills.filter(
+              (s) => !(s.name === safeName && s.scope === scope),
+            );
             await writeBundle(projectDir, bundle);
           }
-          ctx.writeOut(`Removed skill "${name}"\n`);
+          ctx.writeOut(`Removed skill "${safeName}"\n`);
           return;
         }
 
@@ -366,6 +403,7 @@ export async function runCli(
           if (current[name]) {
             await toggleMcpServer(ctx.mcpConfigPath, ctx.liftHome, name, false);
           }
+          await removeManagedMcpForProject(ctx.liftHome, projectDir, name);
           if (await fileExists(getBundlePath(projectDir))) {
             const bundle = await readBundle(projectDir);
             bundle.mcps = bundle.mcps.filter((m) => m.name !== name);
@@ -396,7 +434,7 @@ export async function runCli(
     .option('-p, --project <dir>', 'Project directory')
     .option('--json', 'Output JSON', false)
     .action(async (opts: { project?: string; json?: boolean }) => {
-      const projectDir = resolve(ctx.cwd, opts.project ?? '.');
+      const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
       const [skills, plugins, mcps] = await Promise.all([
         listSkills({ projectDir, geminiHome: ctx.geminiHome }),
         scanPlugins(ctx.pluginsRoot),
@@ -429,7 +467,7 @@ export async function runCli(
     .option('-p, --project <dir>', 'Project directory')
     .option('--json', 'Output JSON', false)
     .action(async (opts: { project?: string; json?: boolean }) => {
-      const projectDir = resolve(ctx.cwd, opts.project ?? '.');
+      const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
       const [bundle, skills, plugins, mcps] = await Promise.all([
         readBundle(projectDir),
         listSkills({ projectDir, geminiHome: ctx.geminiHome }),
@@ -437,11 +475,13 @@ export async function runCli(
         readMcpConfig(ctx.mcpConfigPath),
       ]);
 
-      const installedSkillNames = new Set(skills.map((s) => s.name));
+      const installedSkillKeys = new Set(skills.map((s) => `${s.scope}:${s.name}`));
       const projectSkillNames = new Set(
         skills.filter((s) => s.scope === 'project').map((s) => s.name),
       );
-      const declaredSkillNames = new Set(bundle.skills.map((s) => s.name));
+      const declaredProjectSkillNames = new Set(
+        bundle.skills.filter((s) => s.scope === 'project').map((s) => s.name),
+      );
 
       const installedPluginNames = new Set(plugins.map((p) => p.name));
       const installedMcpNames = new Set(Object.keys(mcps));
@@ -450,13 +490,13 @@ export async function runCli(
       const diff = {
         skills: {
           synced: bundle.skills
-            .filter((s) => installedSkillNames.has(s.name))
+            .filter((s) => installedSkillKeys.has(`${s.scope}:${s.name}`))
             .map((s) => s.name),
           missing: bundle.skills
-            .filter((s) => !installedSkillNames.has(s.name))
+            .filter((s) => !installedSkillKeys.has(`${s.scope}:${s.name}`))
             .map((s) => s.name),
           extra: Array.from(projectSkillNames).filter(
-            (name) => !declaredSkillNames.has(name),
+            (name) => !declaredProjectSkillNames.has(name),
           ),
         },
         plugins: {
@@ -508,7 +548,7 @@ export async function runCli(
     .option('-p, --project <dir>', 'Project directory')
     .option('-d, --description <desc>', 'Profile description')
     .action(async (name: string, opts: { project?: string; description?: string }) => {
-      const projectDir = resolve(ctx.cwd, opts.project ?? '.');
+      const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
       const bundle = await readBundle(projectDir);
       await saveProfile(ctx.liftHome, {
         name,
@@ -526,7 +566,7 @@ export async function runCli(
     .argument('<name>', 'Profile name')
     .option('-p, --project <dir>', 'Project directory')
     .action(async (name: string, opts: { project?: string }) => {
-      const projectDir = resolve(ctx.cwd, opts.project ?? '.');
+      const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
       const profile = await loadProfile(ctx.liftHome, name);
       await writeBundle(projectDir, {
         version: 1,

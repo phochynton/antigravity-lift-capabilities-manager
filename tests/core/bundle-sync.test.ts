@@ -149,7 +149,7 @@ describe('bundle manifest & strict sync engine', () => {
     ).toBe(true);
   });
 
-  it('syncProject in default strict mode stashes extra project skills and MCPs to ~/.lift/disabled/', async () => {
+  it('syncProject in default strict mode stashes extra project skills and project-tracked MCPs while protecting unrelated global MCPs', async () => {
     const keptSkillDir = join(projectDir, '.gemini', 'skills', 'kept-skill');
     const extraSkillDir = join(projectDir, '.gemini', 'skills', 'extra-skill');
     await mkdir(keptSkillDir, { recursive: true });
@@ -157,14 +157,15 @@ describe('bundle manifest & strict sync engine', () => {
     await writeFile(join(keptSkillDir, 'SKILL.md'), '# Kept\n', 'utf8');
     await writeFile(join(extraSkillDir, 'SKILL.md'), '# Extra\n', 'utf8');
 
+    // Pre-populate shared global mcpConfigPath with an unrelated global MCP
     await writeFile(
       mcpConfigPath,
       JSON.stringify(
         {
           mcpServers: {
-            'extra-mcp': {
+            'unrelated-global-mcp': {
               command: 'node',
-              args: ['extra.js'],
+              args: ['global.js'],
             },
           },
         },
@@ -174,6 +175,44 @@ describe('bundle manifest & strict sync engine', () => {
       'utf8',
     );
 
+    // First sync declares kept-mcp and tracked-extra-mcp
+    await writeBundle(projectDir, {
+      version: 1,
+      skills: [{ name: 'kept-skill', source: 'vendored', scope: 'project' }],
+      plugins: [],
+      mcps: [
+        {
+          name: 'kept-mcp',
+          scope: 'project',
+          transport: 'stdio',
+          command: 'node',
+          args: ['kept.js'],
+        },
+        {
+          name: 'tracked-extra-mcp',
+          scope: 'project',
+          transport: 'stdio',
+          command: 'node',
+          args: ['extra.js'],
+        },
+      ],
+    });
+
+    const firstReport = await syncProject({
+      projectDir,
+      geminiHome,
+      mcpConfigPath,
+      liftHome,
+      pluginsRoot,
+      isTTY: false,
+    });
+    expect(firstReport.ok).toBe(true);
+    expect(firstReport.stashedSkills).toEqual(['extra-skill']);
+    expect(firstReport.stashedMcps).toEqual([]);
+    expect(firstReport.installedMcps).toEqual(['kept-mcp', 'tracked-extra-mcp']);
+
+    // Now drop tracked-extra-mcp from bundle.json and verify strict sync stashes it,
+    // while leaving unrelated-global-mcp untouched!
     await writeBundle(projectDir, {
       version: 1,
       skills: [{ name: 'kept-skill', source: 'vendored', scope: 'project' }],
@@ -189,7 +228,7 @@ describe('bundle manifest & strict sync engine', () => {
       ],
     });
 
-    const report = await syncProject({
+    const secondReport = await syncProject({
       projectDir,
       geminiHome,
       mcpConfigPath,
@@ -198,18 +237,20 @@ describe('bundle manifest & strict sync engine', () => {
       isTTY: false,
     });
 
-    expect(report.ok).toBe(true);
-    expect(report.stashedSkills).toEqual(['extra-skill']);
-    expect(report.stashedMcps).toEqual(['extra-mcp']);
-    expect(report.installedMcps).toEqual(['kept-mcp']);
+    expect(secondReport.ok).toBe(true);
+    expect(secondReport.stashedMcps).toEqual(['tracked-extra-mcp']);
 
     expect(await exists(extraSkillDir)).toBe(false);
     expect(
-      await exists(join(liftHome, 'disabled', 'skills', 'extra-skill', 'SKILL.md')),
+      await exists(join(liftHome, 'disabled', 'mcps', 'tracked-extra-mcp.json')),
     ).toBe(true);
-    expect(
-      await exists(join(liftHome, 'disabled', 'mcps', 'extra-mcp.json')),
-    ).toBe(true);
+
+    const activeMcps = JSON.parse(await readFile(mcpConfigPath, 'utf8')) as {
+      mcpServers: Record<string, unknown>;
+    };
+    expect(activeMcps.mcpServers['unrelated-global-mcp']).toBeDefined();
+    expect(activeMcps.mcpServers['kept-mcp']).toBeDefined();
+    expect(activeMcps.mcpServers['tracked-extra-mcp']).toBeUndefined();
   });
 
   it('syncProject with additive: true leaves extra project skills and MCPs untouched', async () => {
@@ -376,5 +417,159 @@ describe('bundle manifest & strict sync engine', () => {
       FROM_DOTENV: 'dotenv-value',
       FROM_SECRETS: 'secrets-value',
     });
+  });
+
+  it('exportProjectToBundle does not dump platform plugins and preserves existing bundle.plugins and GitHub skill source/ref', async () => {
+    await mkdir(join(pluginsRoot, 'platform-a'), { recursive: true });
+    await mkdir(join(pluginsRoot, 'platform-b'), { recursive: true });
+
+    const ghSkillDir = join(projectDir, '.gemini', 'skills', 'gh-skill');
+    await mkdir(ghSkillDir, { recursive: true });
+    await writeFile(join(ghSkillDir, 'SKILL.md'), '# GH Skill\n', 'utf8');
+
+    // Without existing bundle.json -> plugins defaults to []
+    const first = await exportProjectToBundle({
+      projectDir,
+      geminiHome,
+      mcpConfigPath,
+      pluginsRoot,
+    });
+    expect(first.plugins).toEqual([]);
+
+    // Now write bundle.json with explicit plugin requirement and GitHub skill source/ref
+    await writeBundle(projectDir, {
+      version: 1,
+      skills: [
+        {
+          name: 'gh-skill',
+          source: 'acme/skills-repo/gh-skill',
+          scope: 'project',
+          ref: 'v2.0.0',
+        },
+      ],
+      plugins: [{ name: 'platform-a', required: true }],
+      mcps: [],
+    });
+
+    const second = await exportProjectToBundle({
+      projectDir,
+      geminiHome,
+      mcpConfigPath,
+      pluginsRoot,
+    });
+    expect(second.plugins).toEqual([{ name: 'platform-a', required: true }]);
+    expect(second.skills).toEqual([
+      {
+        name: 'gh-skill',
+        source: 'acme/skills-repo/gh-skill',
+        scope: 'project',
+        ref: 'v2.0.0',
+      },
+    ]);
+  });
+
+  it('syncProject cleanly rotates pre-existing stash when stashing the same extra skill twice', async () => {
+    const extraSkillDir = join(projectDir, '.gemini', 'skills', 'dup-skill');
+    await mkdir(extraSkillDir, { recursive: true });
+    await writeFile(join(extraSkillDir, 'SKILL.md'), 'v1\n', 'utf8');
+
+    await writeBundle(projectDir, {
+      version: 1,
+      skills: [],
+      plugins: [],
+      mcps: [],
+    });
+
+    const first = await syncProject({
+      projectDir,
+      geminiHome,
+      mcpConfigPath,
+      liftHome,
+      pluginsRoot,
+      isTTY: false,
+    });
+    expect(first.ok).toBe(true);
+    expect(first.stashedSkills).toEqual(['dup-skill']);
+
+    // Re-create the same extra skill and sync again -> must rotate stash instead of failing
+    await mkdir(extraSkillDir, { recursive: true });
+    await writeFile(join(extraSkillDir, 'SKILL.md'), 'v2\n', 'utf8');
+
+    const second = await syncProject({
+      projectDir,
+      geminiHome,
+      mcpConfigPath,
+      liftHome,
+      pluginsRoot,
+      isTTY: false,
+    });
+    expect(second.ok).toBe(true);
+    expect(second.stashedSkills).toEqual(['dup-skill']);
+    expect(await exists(extraSkillDir)).toBe(false);
+  });
+
+  it('readBundle rejects untrusted skill or MCP names with path traversal', async () => {
+    await mkdir(join(projectDir, '.antigravity'), { recursive: true });
+    await writeFile(
+      join(projectDir, '.antigravity', 'bundle.json'),
+      JSON.stringify({
+        version: 1,
+        skills: [{ name: '../../evil', source: 'vendored', scope: 'project' }],
+        plugins: [],
+        mcps: [],
+      }),
+      'utf8',
+    );
+    await expect(readBundle(projectDir)).rejects.toThrow(/Invalid skill name/);
+
+    await writeFile(
+      join(projectDir, '.antigravity', 'bundle.json'),
+      JSON.stringify({
+        version: 1,
+        skills: [],
+        plugins: [],
+        mcps: [
+          {
+            name: '../bad-mcp',
+            scope: 'project',
+            transport: 'stdio',
+            command: 'echo',
+          },
+        ],
+      }),
+      'utf8',
+    );
+    await expect(readBundle(projectDir)).rejects.toThrow(/Invalid MCP server name/);
+  });
+
+  it('syncProject stashes unmanaged extra MCPs when mcpConfigPath is project-local', async () => {
+    const localMcpConfigPath = join(projectDir, '.antigravity', 'mcp_config.json');
+    await mkdir(join(projectDir, '.antigravity'), { recursive: true });
+    await writeFile(
+      localMcpConfigPath,
+      JSON.stringify({
+        mcpServers: {
+          'local-extra': { command: 'node', args: ['extra.js'] },
+        },
+      }),
+      'utf8',
+    );
+    await writeBundle(projectDir, {
+      version: 1,
+      skills: [],
+      plugins: [],
+      mcps: [],
+    });
+
+    const report = await syncProject({
+      projectDir,
+      geminiHome,
+      mcpConfigPath: localMcpConfigPath,
+      liftHome,
+      pluginsRoot,
+      isTTY: false,
+    });
+    expect(report.ok).toBe(true);
+    expect(report.stashedMcps).toEqual(['local-extra']);
   });
 });

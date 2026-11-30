@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { getSkillStashPath } from '../../src/core/skills.js';
 import { registerProject } from '../../src/core/state.js';
 import { startServer, type RunningServer } from '../../src/server/app.js';
 
@@ -18,11 +19,12 @@ describe('Lift HTTP API server', () => {
     tmpRoot = await mkdtemp(join(tmpdir(), 'lift-api-test-'));
     liftHome = join(tmpRoot, 'lift-home');
     geminiHome = join(tmpRoot, 'gemini-home');
-    mcpConfigPath = join(geminiHome, 'mcp_config.json');
+    mcpConfigPath = join(geminiHome, 'antigravity', 'mcp_config.json');
     pluginsRoot = join(tmpRoot, 'plugins');
     projectDir = join(tmpRoot, 'my-project');
 
     await mkdir(liftHome, { recursive: true });
+    await mkdir(join(geminiHome, 'antigravity'), { recursive: true });
     await mkdir(join(geminiHome, 'skills', 'global-skill'), { recursive: true });
     await writeFile(
       join(geminiHome, 'skills', 'global-skill', 'SKILL.md'),
@@ -99,6 +101,22 @@ describe('Lift HTTP API server', () => {
     expect(Array.isArray(body.profiles)).toBe(true);
   });
 
+  it('startServer defaults mcpConfigPath to <geminiHome>/antigravity/mcp_config.json', async () => {
+    server = await startServer({
+      port: 0,
+      liftHome,
+      geminiHome,
+      pluginsRoot,
+    });
+
+    const res = await fetch(
+      `${server.url}/api/resources?project=${encodeURIComponent(projectDir)}`,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { mcps: Array<{ name: string }> };
+    expect(body.mcps.some((m) => m.name === 'context7')).toBe(true);
+  });
+
   it('GET /api/resources?project=... returns skills, plugins, and mcps with masked secrets', async () => {
     server = await startServer({
       port: 0,
@@ -133,7 +151,7 @@ describe('Lift HTTP API server', () => {
     expect(ctx7?.maskedEnv.CONTEXT7_API_KEY).not.toBe('super-secret-value');
   });
 
-  it('POST /api/skills/toggle & POST /api/mcps/secrets update local state without writing secrets to bundle.json', async () => {
+  it('POST /api/skills/toggle & POST /api/mcps/secrets update scoped state without writing secrets to bundle.json', async () => {
     server = await startServer({
       port: 0,
       liftHome,
@@ -142,7 +160,7 @@ describe('Lift HTTP API server', () => {
       pluginsRoot,
     });
 
-    // Disable project skill -> stashes in ~/.lift/disabled/skills
+    // Disable project skill -> stashes in scoped directory
     const toggleRes = await fetch(`${server.url}/api/skills/toggle`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -155,8 +173,27 @@ describe('Lift HTTP API server', () => {
     });
     expect(toggleRes.status).toBe(200);
 
-    const stashedStat = await stat(join(liftHome, 'disabled', 'skills', 'proj-skill'));
+    const expectedStash = getSkillStashPath({
+      liftHome,
+      name: 'proj-skill',
+      scope: 'project',
+      projectDir,
+    });
+    const stashedStat = await stat(expectedStash);
     expect(stashedStat.isDirectory()).toBe(true);
+
+    // Confirm GET /api/resources still sees the stashed skill with enabled: false and scope: project
+    const resWhileStashed = await fetch(
+      `${server.url}/api/resources?project=${encodeURIComponent(projectDir)}`,
+    );
+    const resBody = (await resWhileStashed.json()) as {
+      skills: Array<{ name: string; scope: string; enabled: boolean }>;
+    };
+    expect(
+      resBody.skills.some(
+        (s) => s.name === 'proj-skill' && s.scope === 'project' && s.enabled === false,
+      ),
+    ).toBe(true);
 
     // Re-enable skill
     const enableRes = await fetch(`${server.url}/api/skills/toggle`, {
@@ -191,6 +228,58 @@ describe('Lift HTTP API server', () => {
     await expect(
       stat(join(projectDir, '.antigravity', 'bundle.json')),
     ).rejects.toThrow();
+  });
+
+  it('rejects path traversal in GET /api/skills/content and static file serving', async () => {
+    const webRoot = join(tmpRoot, 'web-root');
+    const siblingSecretRoot = join(tmpRoot, 'web-root-secret');
+    await mkdir(webRoot, { recursive: true });
+    await mkdir(siblingSecretRoot, { recursive: true });
+    await writeFile(join(webRoot, 'index.html'), '<html>ok</html>', 'utf8');
+    await writeFile(join(siblingSecretRoot, 'leak.txt'), 'secret-data', 'utf8');
+
+    server = await startServer({
+      port: 0,
+      liftHome,
+      geminiHome,
+      mcpConfigPath,
+      pluginsRoot,
+      webDistDir: webRoot,
+    });
+
+    const traversalSkillRes = await fetch(
+      `${server.url}/api/skills/content?name=${encodeURIComponent('../../../../etc/passwd')}&scope=global`,
+    );
+    expect(traversalSkillRes.status).toBe(400);
+
+    // Encoded path traversal attempting to read sibling directory sharing prefix (`web-root-secret`)
+    const encodedTraversalRes = await fetch(
+      `${server.url}/..%2Fweb-root-secret/leak.txt`,
+    );
+    expect(encodedTraversalRes.status).toBe(403);
+    expect(await encodedTraversalRes.text()).not.toContain('secret-data');
+
+    // Unnormalized raw HTTP path traversal
+    const net = await import('node:net');
+    const urlObj = new URL(server.url);
+    const rawResponse = await new Promise<string>((resolveRaw, rejectRaw) => {
+      const socket = net.createConnection(
+        { host: urlObj.hostname, port: Number(urlObj.port) },
+        () => {
+          socket.write(
+            'GET /../web-root-secret/leak.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n',
+          );
+        },
+      );
+      let data = '';
+      socket.on('data', (chunk) => {
+        data += chunk.toString('utf8');
+      });
+      socket.on('end', () => resolveRaw(data));
+      socket.on('error', rejectRaw);
+    });
+    expect(rawResponse).toContain('403');
+    expect(rawResponse).not.toContain('secret-data');
   });
 
   it('POST /api/bundle/export generates .antigravity/bundle.json without secret values', async () => {

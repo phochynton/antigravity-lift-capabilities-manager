@@ -44,7 +44,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function validateServerName(name: string): string {
+export function validateServerName(name: string): string {
   const trimmed = name.trim();
   if (!trimmed || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(trimmed)) {
     throw new Error(
@@ -249,14 +249,15 @@ export async function upsertMcpServer(
   entry: McpEntry,
   envValues?: Record<string, string>,
 ): Promise<{ conflict?: boolean }> {
+  const safeName = validateServerName(entry.name);
   const parsed = await readParsedMcpFile(configPath);
-  const existing = parsed.servers[entry.name];
+  const existing = parsed.servers[safeName];
 
   if (existing && hasCollision(existing, entry)) {
     return { conflict: true };
   }
 
-  parsed.servers[entry.name] = buildRawServer(entry, envValues, existing);
+  parsed.servers[safeName] = buildRawServer(entry, envValues, existing);
   await writeMcpFile(configPath, parsed, parsed.servers);
   return { conflict: false };
 }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -79,7 +80,7 @@ async function isFile(targetPath: string): Promise<boolean> {
   }
 }
 
-function validateSkillName(name: string): string {
+export function validateSkillName(name: string): string {
   const trimmed = name.trim();
   if (!trimmed || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(trimmed)) {
     throw new Error(
@@ -87,6 +88,36 @@ function validateSkillName(name: string): string {
     );
   }
   return trimmed;
+}
+
+export function getProjectStashKey(projectDir: string): string {
+  const resolved = resolve(projectDir);
+  return createHash('sha256').update(resolved).digest('hex').slice(0, 16);
+}
+
+export function getSkillStashRoot(
+  liftHome: string,
+  scope: ResourceScope,
+  projectDir?: string,
+): string {
+  const base = join(liftHome, 'disabled', 'skills');
+  if (scope === 'global') {
+    return join(base, 'global');
+  }
+  if (!projectDir) {
+    throw new Error('projectDir is required for project-scoped skill stash');
+  }
+  return join(base, 'projects', getProjectStashKey(projectDir));
+}
+
+export function getSkillStashPath(opts: {
+  liftHome: string;
+  name: string;
+  scope: ResourceScope;
+  projectDir?: string;
+}): string {
+  const safeName = validateSkillName(opts.name);
+  return join(getSkillStashRoot(opts.liftHome, opts.scope, opts.projectDir), safeName);
 }
 
 async function assertValidSkillDir(sourceDir: string): Promise<void> {
@@ -378,30 +409,53 @@ export async function toggleSkill(opts: {
   activeRoot: string;
   liftHome: string;
   enable: boolean;
+  scope?: ResourceScope;
+  projectDir?: string;
+  overwriteStash?: boolean;
 }): Promise<void> {
   const safeName = validateSkillName(opts.name);
   const activePath = join(opts.activeRoot, safeName);
-  const stashRoot = join(opts.liftHome, 'disabled', 'skills');
+
+  const inferredProjectDir =
+    opts.projectDir ??
+    (opts.scope === 'project'
+      ? resolve(opts.activeRoot, '..', '..')
+      : undefined);
+
+  const scope: ResourceScope =
+    opts.scope ??
+    (inferredProjectDir ? 'project' : 'global');
+
+  const stashRoot = getSkillStashRoot(opts.liftHome, scope, inferredProjectDir);
   const stashPath = join(stashRoot, safeName);
+  const legacyStashPath = join(opts.liftHome, 'disabled', 'skills', safeName);
 
   if (!opts.enable) {
     if (!(await pathExists(activePath))) {
       throw new Error(`Skill "${safeName}" is not active in ${opts.activeRoot}`);
     }
     if (await pathExists(stashPath)) {
-      throw new Error(`Disabled skill stash already exists for "${safeName}" at ${stashPath}`);
+      if (!opts.overwriteStash) {
+        throw new Error(`Disabled skill stash already exists for "${safeName}" at ${stashPath}`);
+      }
+      await rm(stashPath, { recursive: true, force: true });
     }
     await moveDir(activePath, stashPath);
     return;
   }
 
-  if (!(await pathExists(stashPath))) {
-    throw new Error(`Disabled skill "${safeName}" not found in ${stashRoot}`);
+  let sourceStashPath = stashPath;
+  if (!(await pathExists(sourceStashPath))) {
+    if (await pathExists(legacyStashPath)) {
+      sourceStashPath = legacyStashPath;
+    } else {
+      throw new Error(`Disabled skill "${safeName}" not found in ${stashRoot}`);
+    }
   }
   if (await pathExists(activePath)) {
     throw new Error(`Skill "${safeName}" is already active in ${opts.activeRoot}`);
   }
-  await moveDir(stashPath, activePath);
+  await moveDir(sourceStashPath, activePath);
 }
 
 export function toSkillEntry(
