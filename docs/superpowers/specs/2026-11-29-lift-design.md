@@ -1,8 +1,8 @@
 # Lift (`antigravity-lift`) — Design Document
 
 **Date:** 2026-11-29  
-**Repository:** `phochynton/antigravity-lift`  
-**Status:** Draft (pending builder check & user approval)
+**Repository:** `phochynton/antigravity-toolkits-management-lift`  
+**Status:** Approved
 
 ---
 
@@ -63,7 +63,7 @@ Based on inspection of the Antigravity remote VM environment:
 > **Note:** Decisions marked *(Proposed Call)* were chosen as sensible defaults for ease of use and zero-friction remote compatibility, and are open for user confirmation.
 
 ### 5.1 Distribution & Tech Stack *(User Confirmed + Proposed Call)*
-- **Distribution:** Published to the public **npm** registry as `antigravity-lift` (exposing the `lift` CLI binary and bundling the pre-built Web UI static assets), so `npx antigravity-lift sync` works out of the box in remote VMs. During pre-publish development, `npx github:phochynton/antigravity-lift sync` is also supported via a `prepare` script / pre-built `dist/`.
+- **Distribution:** Published to the public **npm** registry as `antigravity-lift` (exposing the `lift` CLI binary and bundling the pre-built Web UI static assets), so `npx antigravity-lift sync` works out of the box in remote VMs. During pre-publish development, `npx github:phochynton/antigravity-toolkits-management-lift sync` is also supported via a `prepare` script / pre-built `dist/`.
 - **Language & Runtime *(Proposed Call)*:** TypeScript on **Node.js 22** (ESM), matching the runtime preinstalled in Antigravity remote VMs.
 
 ### 5.2 Core Engine (`src/core/`)
