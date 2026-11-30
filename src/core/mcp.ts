@@ -342,6 +342,8 @@ export function resolveMcpConfigPaths(
   }
   paths.push(join(geminiHome, 'antigravity', 'mcp_config.json'));
   paths.push(join(geminiHome, 'antigravity-cli', 'mcp_config.json'));
+  paths.push(join(geminiHome, 'config', 'mcp_config.json'));
+  paths.push(join(geminiHome, 'mcp_config.json'));
   return paths;
 }
 

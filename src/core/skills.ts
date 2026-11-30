@@ -445,6 +445,7 @@ export async function listSkills(opts: {
   }
   roots.push({ dir: join(opts.geminiHome, 'antigravity', 'skills'), scope: 'global', origin: 'global' });
   roots.push({ dir: join(opts.geminiHome, 'antigravity-cli', 'skills'), scope: 'global', origin: 'global' });
+  roots.push({ dir: join(opts.geminiHome, 'config', 'skills'), scope: 'global', origin: 'global' });
   roots.push({ dir: join(opts.geminiHome, 'skills'), scope: 'global', origin: 'global' });
   if (opts.agentsHome) {
     roots.push({ dir: join(opts.agentsHome, 'skills'), scope: 'global', origin: 'global' });
@@ -473,6 +474,7 @@ export async function listAllCallableSkills(opts: {
   agentsHome?: string;
   builtinSkillsRoot?: string;
   pluginsRoot?: string;
+  pluginsRoots?: string[];
 }): Promise<InstalledSkill[]> {
   const baseSkills = await listSkills({
     projectDir: opts.projectDir,
@@ -513,16 +515,17 @@ export async function listAllCallableSkills(opts: {
     }
   }
 
-  if (opts.pluginsRoot) {
+  const pluginRoots = opts.pluginsRoots ?? (opts.pluginsRoot ? [opts.pluginsRoot] : []);
+  for (const pRoot of pluginRoots) {
     let pluginEntries: string[] = [];
     try {
-      pluginEntries = await readdir(opts.pluginsRoot);
+      pluginEntries = await readdir(pRoot);
     } catch {
       pluginEntries = [];
     }
     for (const pluginName of pluginEntries.sort()) {
       if (pluginName.startsWith('.')) continue;
-      const pluginSkillsDir = join(opts.pluginsRoot, pluginName, 'skills');
+      const pluginSkillsDir = join(pRoot, pluginName, 'skills');
       const pluginSkills = await scanSkillsRoot(pluginSkillsDir, 'global', {
         origin: 'plugin',
         writable: false,

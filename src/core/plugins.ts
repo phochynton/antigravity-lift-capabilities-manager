@@ -117,6 +117,55 @@ export async function scanPlugins(
   return plugins;
 }
 
+async function readPluginsJsonEntries(manifestPath: string): Promise<string[]> {
+  try {
+    const raw = await readFile(manifestPath, 'utf8');
+    const parsed = JSON.parse(raw) as { entries?: Array<{ path?: string }> };
+    if (!Array.isArray(parsed?.entries)) return [];
+    return parsed.entries
+      .map((e) => (typeof e?.path === 'string' ? e.path.trim() : ''))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export async function resolvePluginRoots(opts: {
+  geminiHome: string;
+  projectDir?: string;
+  envPluginsRoot?: string;
+}): Promise<string[]> {
+  const roots: string[] = [];
+  if (opts.envPluginsRoot?.trim()) {
+    roots.push(opts.envPluginsRoot.trim());
+  }
+  if (opts.projectDir) {
+    roots.push(join(opts.projectDir, '.agents', 'plugins'));
+    roots.push(...(await readPluginsJsonEntries(join(opts.projectDir, '.agents', 'plugins.json'))));
+  }
+  roots.push(join(opts.geminiHome, 'config', 'plugins'));
+  roots.push(...(await readPluginsJsonEntries(join(opts.geminiHome, 'config', 'plugins.json'))));
+  roots.push(join(opts.geminiHome, 'plugins'));
+  roots.push(DEFAULT_PLUGINS_ROOT);
+
+  return Array.from(new Set(roots));
+}
+
+export async function scanPluginsFromRoots(roots: string[]): Promise<InstalledPlugin[]> {
+  const seen = new Set<string>();
+  const all: InstalledPlugin[] = [];
+  for (const root of roots) {
+    const found = await scanPlugins(root);
+    for (const plugin of found) {
+      if (!seen.has(plugin.name)) {
+        seen.add(plugin.name);
+        all.push(plugin);
+      }
+    }
+  }
+  return all.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export function verifyRequiredPlugins(
   required: PluginEntry[],
   installed: InstalledPlugin[],

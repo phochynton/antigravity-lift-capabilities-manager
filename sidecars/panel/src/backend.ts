@@ -16,7 +16,11 @@ import {
   toggleMcpServer,
   type RawMcpServer,
 } from '../../../src/core/mcp.js';
-import { DEFAULT_PLUGINS_ROOT, scanPlugins } from '../../../src/core/plugins.js';
+import {
+  DEFAULT_PLUGINS_ROOT,
+  resolvePluginRoots,
+  scanPluginsFromRoots,
+} from '../../../src/core/plugins.js';
 import {
   getDefaultScanRoots,
   inspectProjectConfig,
@@ -216,13 +220,20 @@ async function writeSavedLocale(
   await writeFile(filePath, `${JSON.stringify({ locale }, null, 2)}\n`, 'utf8');
 }
 
-function parseWorkspaceHints(): string[] {
+function parseWorkspaceHints(payload?: Record<string, unknown>): string[] {
+  const fromPayload = Array.isArray(payload?.workspaceUris)
+    ? payload.workspaceUris
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .map((v) => v.trim())
+    : [];
   const raw = process.env.ANTIGRAVITY_WORKSPACE_DIRS || process.env.WORKSPACE_FOLDERS || '';
-  if (!raw.trim()) return [];
-  return raw
-    .split(process.platform === 'win32' ? ';' : ':')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const fromEnv = raw.trim()
+    ? raw
+        .split(process.platform === 'win32' ? ';' : ':')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+  return Array.from(new Set([...fromPayload, ...fromEnv]));
 }
 
 export async function dispatchApi(
@@ -235,9 +246,10 @@ export async function dispatchApi(
   try {
     switch (pathname) {
       case '/api/init': {
+        const workspaceHints = parseWorkspaceHints(payload);
         const [projects, profiles, savedLocale] = await Promise.all([
           scanLocalProjects({
-            workspaceFolders: parseWorkspaceHints(),
+            workspaceFolders: workspaceHints,
             scanRoots: getDefaultScanRoots(),
             liftHome: paths.liftHome,
             maxDepth: 2,
@@ -253,15 +265,16 @@ export async function dispatchApi(
             locale,
             projects,
             profiles,
-            activeWorkspace: parseWorkspaceHints()[0] ?? null,
+            activeWorkspace: workspaceHints[0] ?? null,
           },
         };
       }
 
       case '/api/projects/rescan': {
+        const workspaceHints = parseWorkspaceHints(payload);
         const [projects, profiles] = await Promise.all([
           scanLocalProjects({
-            workspaceFolders: parseWorkspaceHints(),
+            workspaceFolders: workspaceHints,
             scanRoots: getDefaultScanRoots(),
             liftHome: paths.liftHome,
             maxDepth: 2,
@@ -305,15 +318,24 @@ export async function dispatchApi(
             ? resolve(projectParam)
             : undefined;
 
+        const pluginRoots = await resolvePluginRoots({
+          geminiHome: paths.geminiHome,
+          projectDir,
+          envPluginsRoot: process.env.LIFT_PLUGINS_ROOT,
+        });
+        const plugins = await scanPluginsFromRoots(pluginRoots);
+
         const mcpPaths = resolveMcpConfigPaths(paths.geminiHome, projectDir);
         if (!mcpPaths.includes(paths.mcpConfigPath)) {
           mcpPaths.push(paths.mcpConfigPath);
+        }
+        for (const plugin of plugins) {
+          mcpPaths.push(join(plugin.path, 'mcp_config.json'));
         }
 
         const [
           activeSkills,
           disabledSkills,
-          plugins,
           activeMcps,
           disabledMcps,
           allSecrets,
@@ -324,10 +346,9 @@ export async function dispatchApi(
             geminiHome: paths.geminiHome,
             agentsHome: paths.agentsHome,
             builtinSkillsRoot: paths.builtinSkillsRoot,
-            pluginsRoot: paths.pluginsRoot,
+            pluginsRoots: pluginRoots,
           }),
           listDisabledSkills(paths.liftHome, projectDir),
-          scanPlugins(paths.pluginsRoot),
           readMergedMcpConfig(mcpPaths),
           listDisabledMcps(paths.liftHome),
           readLocalSecrets(paths.liftHome),

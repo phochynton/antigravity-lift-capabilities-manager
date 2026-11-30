@@ -40,6 +40,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('skills');
   const [resources, setResources] = useState<ResourcesResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
 
   const t = MESSAGES[locale];
@@ -52,6 +53,7 @@ export function App() {
   const loadResources = useCallback(async (project: string | null) => {
     const data = await fetchResources(project);
     setResources(data);
+    setLoadError(null);
   }, []);
 
   useEffect(() => {
@@ -68,10 +70,9 @@ export function App() {
         await loadResources(initialProject);
       } catch (err) {
         if (mounted) {
-          showToast(
-            err instanceof Error ? err.message : 'Failed to load Lift panel',
-            true,
-          );
+          const msg = err instanceof Error ? err.message : 'Failed to load Lift panel';
+          setLoadError(msg);
+          showToast(msg, true);
         }
       } finally {
         if (mounted) setLoading(false);
@@ -300,7 +301,11 @@ export function App() {
         </nav>
 
         <section className="content">
-          {loading || !resources ? (
+          {loadError ? (
+            <div className="empty" style={{ color: 'var(--danger)' }}>
+              {loadError}
+            </div>
+          ) : loading || !resources ? (
             <div className="empty">{t.loading}</div>
           ) : activeTab === 'skills' ? (
             <SkillsTab

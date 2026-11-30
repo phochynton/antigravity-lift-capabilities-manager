@@ -257,6 +257,8 @@ function resolveMcpConfigPaths(geminiHome, projectDir) {
   }
   paths.push(join(geminiHome, "antigravity", "mcp_config.json"));
   paths.push(join(geminiHome, "antigravity-cli", "mcp_config.json"));
+  paths.push(join(geminiHome, "config", "mcp_config.json"));
+  paths.push(join(geminiHome, "mcp_config.json"));
   return paths;
 }
 async function readMergedMcpConfig(paths) {
@@ -355,6 +357,45 @@ async function scanPlugins(pluginsRoot = DEFAULT_PLUGINS_ROOT) {
     });
   }
   return plugins;
+}
+async function readPluginsJsonEntries(manifestPath) {
+  try {
+    const raw = await readFile2(manifestPath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed?.entries)) return [];
+    return parsed.entries.map((e) => typeof e?.path === "string" ? e.path.trim() : "").filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+async function resolvePluginRoots(opts) {
+  const roots = [];
+  if (opts.envPluginsRoot?.trim()) {
+    roots.push(opts.envPluginsRoot.trim());
+  }
+  if (opts.projectDir) {
+    roots.push(join2(opts.projectDir, ".agents", "plugins"));
+    roots.push(...await readPluginsJsonEntries(join2(opts.projectDir, ".agents", "plugins.json")));
+  }
+  roots.push(join2(opts.geminiHome, "config", "plugins"));
+  roots.push(...await readPluginsJsonEntries(join2(opts.geminiHome, "config", "plugins.json")));
+  roots.push(join2(opts.geminiHome, "plugins"));
+  roots.push(DEFAULT_PLUGINS_ROOT);
+  return Array.from(new Set(roots));
+}
+async function scanPluginsFromRoots(roots) {
+  const seen = /* @__PURE__ */ new Set();
+  const all = [];
+  for (const root of roots) {
+    const found = await scanPlugins(root);
+    for (const plugin of found) {
+      if (!seen.has(plugin.name)) {
+        seen.add(plugin.name);
+        all.push(plugin);
+      }
+    }
+  }
+  return all.sort((a, b) => a.name.localeCompare(b.name));
 }
 function verifyRequiredPlugins(required, installed) {
   const installedNames = new Set(installed.map((p) => p.name));
@@ -696,6 +737,7 @@ async function listSkills(opts) {
   }
   roots.push({ dir: join3(opts.geminiHome, "antigravity", "skills"), scope: "global", origin: "global" });
   roots.push({ dir: join3(opts.geminiHome, "antigravity-cli", "skills"), scope: "global", origin: "global" });
+  roots.push({ dir: join3(opts.geminiHome, "config", "skills"), scope: "global", origin: "global" });
   roots.push({ dir: join3(opts.geminiHome, "skills"), scope: "global", origin: "global" });
   if (opts.agentsHome) {
     roots.push({ dir: join3(opts.agentsHome, "skills"), scope: "global", origin: "global" });
@@ -752,16 +794,17 @@ async function listAllCallableSkills(opts) {
       all.push(bs);
     }
   }
-  if (opts.pluginsRoot) {
+  const pluginRoots = opts.pluginsRoots ?? (opts.pluginsRoot ? [opts.pluginsRoot] : []);
+  for (const pRoot of pluginRoots) {
     let pluginEntries = [];
     try {
-      pluginEntries = await readdir2(opts.pluginsRoot);
+      pluginEntries = await readdir2(pRoot);
     } catch {
       pluginEntries = [];
     }
     for (const pluginName of pluginEntries.sort()) {
       if (pluginName.startsWith(".")) continue;
-      const pluginSkillsDir = join3(opts.pluginsRoot, pluginName, "skills");
+      const pluginSkillsDir = join3(pRoot, pluginName, "skills");
       const pluginSkills = await scanSkillsRoot(pluginSkillsDir, "global", {
         origin: "plugin",
         writable: false,
@@ -1881,19 +1924,21 @@ async function writeSavedLocale(liftHome, locale) {
   await writeFile5(filePath, `${JSON.stringify({ locale }, null, 2)}
 `, "utf8");
 }
-function parseWorkspaceHints() {
+function parseWorkspaceHints(payload) {
+  const fromPayload = Array.isArray(payload?.workspaceUris) ? payload.workspaceUris.filter((v) => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()) : [];
   const raw = process.env.ANTIGRAVITY_WORKSPACE_DIRS || process.env.WORKSPACE_FOLDERS || "";
-  if (!raw.trim()) return [];
-  return raw.split(process.platform === "win32" ? ";" : ":").map((s) => s.trim()).filter(Boolean);
+  const fromEnv = raw.trim() ? raw.split(process.platform === "win32" ? ";" : ":").map((s) => s.trim()).filter(Boolean) : [];
+  return Array.from(/* @__PURE__ */ new Set([...fromPayload, ...fromEnv]));
 }
 async function dispatchApi(pathname, payload = {}, acceptLanguage) {
   const paths = getEnvPaths();
   try {
     switch (pathname) {
       case "/api/init": {
+        const workspaceHints = parseWorkspaceHints(payload);
         const [projects, profiles, savedLocale] = await Promise.all([
           scanLocalProjects({
-            workspaceFolders: parseWorkspaceHints(),
+            workspaceFolders: workspaceHints,
             scanRoots: getDefaultScanRoots(),
             liftHome: paths.liftHome,
             maxDepth: 2
@@ -1908,14 +1953,15 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             locale,
             projects,
             profiles,
-            activeWorkspace: parseWorkspaceHints()[0] ?? null
+            activeWorkspace: workspaceHints[0] ?? null
           }
         };
       }
       case "/api/projects/rescan": {
+        const workspaceHints = parseWorkspaceHints(payload);
         const [projects, profiles] = await Promise.all([
           scanLocalProjects({
-            workspaceFolders: parseWorkspaceHints(),
+            workspaceFolders: workspaceHints,
             scanRoots: getDefaultScanRoots(),
             liftHome: paths.liftHome,
             maxDepth: 2
@@ -1951,14 +1997,22 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       case "/api/resources": {
         const projectParam = typeof payload.project === "string" ? payload.project : null;
         const projectDir = projectParam && projectParam !== "global" && projectParam.trim().length > 0 ? resolve5(projectParam) : void 0;
+        const pluginRoots = await resolvePluginRoots({
+          geminiHome: paths.geminiHome,
+          projectDir,
+          envPluginsRoot: process.env.LIFT_PLUGINS_ROOT
+        });
+        const plugins = await scanPluginsFromRoots(pluginRoots);
         const mcpPaths = resolveMcpConfigPaths(paths.geminiHome, projectDir);
         if (!mcpPaths.includes(paths.mcpConfigPath)) {
           mcpPaths.push(paths.mcpConfigPath);
         }
+        for (const plugin of plugins) {
+          mcpPaths.push(join7(plugin.path, "mcp_config.json"));
+        }
         const [
           activeSkills,
           disabledSkills,
-          plugins,
           activeMcps,
           disabledMcps,
           allSecrets,
@@ -1969,10 +2023,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             geminiHome: paths.geminiHome,
             agentsHome: paths.agentsHome,
             builtinSkillsRoot: paths.builtinSkillsRoot,
-            pluginsRoot: paths.pluginsRoot
+            pluginsRoots: pluginRoots
           }),
           listDisabledSkills(paths.liftHome, projectDir),
-          scanPlugins(paths.pluginsRoot),
           readMergedMcpConfig(mcpPaths),
           listDisabledMcps(paths.liftHome),
           readLocalSecrets(paths.liftHome),

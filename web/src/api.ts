@@ -50,20 +50,52 @@ export function subscribeExtensionEvents(
   return () => {};
 }
 
+function uriToFsPath(uri: string): string {
+  const trimmed = uri.trim();
+  if (!trimmed.startsWith('file://')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    let pathname = decodeURIComponent(parsed.pathname);
+    // Windows file:///C:/foo -> C:/foo
+    if (/^\/[A-Za-z]:/.test(pathname)) {
+      pathname = pathname.slice(1);
+    }
+    return pathname;
+  } catch {
+    return trimmed.replace(/^file:\/\//, '');
+  }
+}
+
+async function getHostWorkspacePaths(): Promise<string[]> {
+  try {
+    const fn = (window as unknown as SidecarGlobal).sidecar?.getWorkspaceUris;
+    if (typeof fn !== 'function') return [];
+    const uris = await fn();
+    if (!Array.isArray(uris)) return [];
+    return uris
+      .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+      .map(uriToFsPath);
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchInitState(): Promise<{
   locale: SupportedLocale;
   projects: ProjectInfo[];
   profiles: LiftProfile[];
   activeWorkspace: string | null;
 }> {
-  return postApi('/api/init');
+  const workspaceUris = await getHostWorkspacePaths();
+  return postApi('/api/init', { workspaceUris });
 }
 
 export async function rescanProjects(): Promise<{
   projects: ProjectInfo[];
   profiles: LiftProfile[];
 }> {
-  return postApi('/api/projects/rescan');
+  const workspaceUris = await getHostWorkspacePaths();
+  return postApi('/api/projects/rescan', { workspaceUris });
 }
 
 export async function registerProject(
