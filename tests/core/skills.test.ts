@@ -183,6 +183,8 @@ describe('Skill Manager', () => {
       const cloneDir = cmd === 'gh' ? args[3] : args[args.length - 1];
       mkdirSync(cloneDir, { recursive: true });
       if (args.includes('acme/repo-one')) {
+        mkdirSync(join(cloneDir, '.git'), { recursive: true });
+        writeFileSync(join(cloneDir, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
         writeFileSync(join(cloneDir, 'SKILL.md'), '# Repo One Skill\n', 'utf8');
       } else if (args.includes('acme/monorepo')) {
         const sub = join(cloneDir, 'skills', 'my-sub-skill');
@@ -200,6 +202,7 @@ describe('Skill Manager', () => {
     expect(one.name).toBe('repo-one');
     expect(one.hasSkillMd).toBe(true);
     expect(existsSync(join(targetRoot, 'repo-one', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(targetRoot, 'repo-one', '.git'))).toBe(false);
 
     const sub = await installSkillFromGitHub({
       source: 'acme/monorepo/skills/my-sub-skill',
@@ -212,17 +215,20 @@ describe('Skill Manager', () => {
     expect(calls[1].args).toContain('v1.2.3');
   });
 
-  it('installSkillFromGitHub falls back to git when gh fails and rejects invalid sources or missing SKILL.md', async () => {
+  it('installSkillFromGitHub falls back to git when gh fails, cleans partial cloneDir, and rejects invalid sources or flags', async () => {
     const root = makeTempDir();
     const targetRoot = join(root, 'installed-skills');
-    const calls: string[] = [];
+    const calls: Array<{ cmd: string; args: string[]; dirExistedAtStart: boolean }> = [];
 
     const fallbackRunner: CommandRunner = async (cmd, args) => {
-      calls.push(cmd);
+      const cloneDir = cmd === 'gh' ? args[3] : args[args.length - 1];
+      const dirExistedAtStart = existsSync(cloneDir);
+      calls.push({ cmd, args, dirExistedAtStart });
       if (cmd === 'gh') {
+        mkdirSync(cloneDir, { recursive: true });
+        writeFileSync(join(cloneDir, 'partial.tmp'), 'incomplete', 'utf8');
         return { code: 1, stdout: '', stderr: 'gh not authenticated' };
       }
-      const cloneDir = args[args.length - 1];
       mkdirSync(cloneDir, { recursive: true });
       writeFileSync(join(cloneDir, 'SKILL.md'), '# Fallback Skill\n', 'utf8');
       return { code: 0, stdout: '', stderr: '' };
@@ -233,7 +239,9 @@ describe('Skill Manager', () => {
       targetRoot,
       runner: fallbackRunner,
     });
-    expect(calls).toEqual(['gh', 'git']);
+    expect(calls.map((c) => c.cmd)).toEqual(['gh', 'git']);
+    expect(calls[1].dirExistedAtStart).toBe(false);
+    expect(calls[1].args).toContain('--');
     expect(res.name).toBe('fallback-skill');
     expect(existsSync(join(targetRoot, 'fallback-skill', 'SKILL.md'))).toBe(true);
 
@@ -244,6 +252,31 @@ describe('Skill Manager', () => {
         runner: fallbackRunner,
       }),
     ).rejects.toThrow(/Invalid GitHub/i);
+
+    await expect(
+      installSkillFromGitHub({
+        source: '-evil/repo',
+        targetRoot,
+        runner: fallbackRunner,
+      }),
+    ).rejects.toThrow(/Invalid GitHub/i);
+
+    await expect(
+      installSkillFromGitHub({
+        source: 'acme/-evil-repo',
+        targetRoot,
+        runner: fallbackRunner,
+      }),
+    ).rejects.toThrow(/Invalid GitHub/i);
+
+    await expect(
+      installSkillFromGitHub({
+        source: 'acme/repo',
+        ref: '--upload-pack=evil',
+        targetRoot,
+        runner: fallbackRunner,
+      }),
+    ).rejects.toThrow(/Invalid git ref/i);
 
     const noSkillMdRunner: CommandRunner = async (cmd, args) => {
       const cloneDir = cmd === 'gh' ? args[3] : args[args.length - 1];

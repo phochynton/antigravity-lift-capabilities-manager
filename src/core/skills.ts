@@ -210,7 +210,11 @@ export async function installSkillFromLocal(opts: {
 
   await mkdir(opts.targetRoot, { recursive: true });
   if (resolve(destDir) !== sourceResolved) {
-    await cp(sourceResolved, destDir, { recursive: true, force: true });
+    await cp(sourceResolved, destDir, {
+      recursive: true,
+      force: true,
+      filter: (src) => basename(src) !== '.git',
+    });
   }
 
   return {
@@ -242,6 +246,25 @@ interface ParsedGitHubSource {
   skillName: string;
 }
 
+const GITHUB_OWNER_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const GITHUB_REPO_REGEX = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+
+function validateGitRef(ref: string): string {
+  const trimmed = ref.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('-') ||
+    /[\s~^:?*[\]\\]/.test(trimmed) ||
+    trimmed.includes('..') ||
+    trimmed.startsWith('/') ||
+    trimmed.endsWith('/') ||
+    trimmed.endsWith('.lock')
+  ) {
+    throw new Error(`Invalid git ref "${ref}"`);
+  }
+  return trimmed;
+}
+
 function parseGitHubSource(source: string): ParsedGitHubSource {
   const cleaned = source
     .trim()
@@ -257,7 +280,16 @@ function parseGitHubSource(source: string): ParsedGitHubSource {
   }
 
   const [owner, repo, ...subpathParts] = parts;
-  if (!owner || !repo || owner === '.' || owner === '..' || repo === '.' || repo === '..') {
+  if (
+    !owner ||
+    !repo ||
+    owner === '.' ||
+    owner === '..' ||
+    repo === '.' ||
+    repo === '..' ||
+    !GITHUB_OWNER_REGEX.test(owner) ||
+    !GITHUB_REPO_REGEX.test(repo)
+  ) {
     throw new Error(`Invalid GitHub skill source "${source}"`);
   }
 
@@ -282,6 +314,7 @@ export async function installSkillFromGitHub(opts: {
   scope?: ResourceScope;
 }): Promise<InstalledSkill> {
   const parsed = parseGitHubSource(opts.source);
+  const safeRef = opts.ref !== undefined ? validateGitRef(opts.ref) : undefined;
   const runner = opts.runner ?? defaultCommandRunner;
   const tmpBase = await mkdtemp(join(tmpdir(), 'lift-gh-skill-'));
   const cloneDir = join(tmpBase, 'repo');
@@ -295,7 +328,7 @@ export async function installSkillFromGitHub(opts: {
       '--',
       '--depth',
       '1',
-      ...(opts.ref ? ['--branch', opts.ref] : []),
+      ...(safeRef ? ['--branch', safeRef] : []),
     ];
 
     let cloned = false;
@@ -309,12 +342,14 @@ export async function installSkillFromGitHub(opts: {
     }
 
     if (!cloned) {
+      await rm(cloneDir, { recursive: true, force: true });
       const repoUrl = `https://github.com/${parsed.owner}/${parsed.repo}.git`;
       const gitArgs = [
         'clone',
         '--depth',
         '1',
-        ...(opts.ref ? ['--branch', opts.ref] : []),
+        ...(safeRef ? ['--branch', safeRef] : []),
+        '--',
         repoUrl,
         cloneDir,
       ];
