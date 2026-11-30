@@ -1,0 +1,18 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Antigravity Lift",
+  "description": "Manage Antigravity 2.0 Skills (auto/manual/built-in), Plugins, MCP servers, and Project Bundles.",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Antigravity Lift",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Antigravity Lift"
+      }
+    ]
+  }
+}

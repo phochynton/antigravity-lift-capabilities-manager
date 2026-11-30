@@ -1,30 +1,27 @@
 import { existsSync } from 'node:fs';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
-import * as vscode from 'vscode';
+import { dirname, join, resolve } from 'node:path';
 import {
   exportProjectToBundle,
   readBundle,
   resolvePathWithTilde,
   syncProject,
   writeBundle,
-} from '../../src/core/bundle.js';
-import { resolveLocale, type SupportedLocale } from '../../src/core/i18n.js';
+} from '../../../src/core/bundle.js';
+import { resolveLocale, type SupportedLocale } from '../../../src/core/i18n.js';
 import {
-  readMcpConfig,
   readMergedMcpConfig,
   resolveMcpConfigPaths,
   toggleMcpServer,
   type RawMcpServer,
-} from '../../src/core/mcp.js';
-import { DEFAULT_PLUGINS_ROOT, scanPlugins } from '../../src/core/plugins.js';
+} from '../../../src/core/mcp.js';
+import { DEFAULT_PLUGINS_ROOT, scanPlugins } from '../../../src/core/plugins.js';
 import {
   getDefaultScanRoots,
   inspectProjectConfig,
   scanLocalProjects,
-  type ProjectInfo,
-} from '../../src/core/projects.js';
+} from '../../../src/core/projects.js';
 import {
   DEFAULT_BUILTIN_SKILLS_ROOT,
   getSkillStashRoot,
@@ -32,7 +29,7 @@ import {
   setSkillInvocationMode,
   toggleSkill,
   validateSkillName,
-} from '../../src/core/skills.js';
+} from '../../../src/core/skills.js';
 import {
   getLiftHome,
   loadProfile,
@@ -40,20 +37,14 @@ import {
   registerProject,
   saveProfile,
   writeLocalSecrets,
-} from '../../src/core/state.js';
+} from '../../../src/core/state.js';
 import type {
   BundleManifest,
   LiftProfile,
   McpEntry,
   McpTransport,
   ResourceScope,
-} from '../../src/core/types.js';
-
-interface RpcRequest {
-  id: string;
-  action: string;
-  payload?: Record<string, unknown>;
-}
+} from '../../../src/core/types.js';
 
 function maskSecret(value: string): string {
   if (!value) return '';
@@ -183,158 +174,140 @@ async function listDisabledMcps(
   return results;
 }
 
-export class LiftViewProvider implements vscode.WebviewViewProvider {
-  public static readonly viewType = 'antigravityLift.panel';
-  private view?: vscode.WebviewView;
+function getEnvPaths() {
+  const liftHome = getLiftHome(process.env.LIFT_HOME);
+  const geminiHome = process.env.GEMINI_HOME?.trim() || join(homedir(), '.gemini');
+  const agentsHome = join(homedir(), '.agents');
+  const mcpConfigPath =
+    process.env.LIFT_MCP_CONFIG?.trim() ||
+    join(geminiHome, 'antigravity', 'mcp_config.json');
+  const pluginsRoot =
+    process.env.LIFT_PLUGINS_ROOT?.trim() || DEFAULT_PLUGINS_ROOT;
+  const builtinSkillsRoot = DEFAULT_BUILTIN_SKILLS_ROOT;
+  return {
+    liftHome,
+    geminiHome,
+    agentsHome,
+    mcpConfigPath,
+    pluginsRoot,
+    builtinSkillsRoot,
+  };
+}
 
-  private readonly liftHome: string;
-  private readonly geminiHome: string;
-  private readonly agentsHome: string;
-  private readonly mcpConfigPath: string;
-  private readonly pluginsRoot: string;
-  private readonly builtinSkillsRoot: string;
-
-  constructor(private readonly extensionUri: vscode.Uri) {
-    this.liftHome = getLiftHome(process.env.LIFT_HOME);
-    this.geminiHome =
-      process.env.GEMINI_HOME?.trim() || join(homedir(), '.gemini');
-    this.agentsHome = join(homedir(), '.agents');
-    this.mcpConfigPath =
-      process.env.LIFT_MCP_CONFIG?.trim() ||
-      join(this.geminiHome, 'antigravity', 'mcp_config.json');
-    this.pluginsRoot =
-      process.env.LIFT_PLUGINS_ROOT?.trim() || DEFAULT_PLUGINS_ROOT;
-    this.builtinSkillsRoot = DEFAULT_BUILTIN_SKILLS_ROOT;
-  }
-
-  public resolveWebviewView(webviewView: vscode.WebviewView): void {
-    this.view = webviewView;
-    const webviewRoot = vscode.Uri.joinPath(this.extensionUri, 'media', 'webview');
-
-    webviewView.webview.options = {
-      enableScripts: true,
-      localResourceRoots: [webviewRoot],
-    };
-
-    webviewView.webview.html = this.getHtmlForWebview(webviewView.webview, webviewRoot);
-
-    webviewView.webview.onDidReceiveMessage((msg: RpcRequest) => {
-      void this.handleMessage(webviewView.webview, msg);
-    });
-  }
-
-  public notifyProjectsUpdated(): void {
-    if (!this.view) return;
-    void this.scanProjects().then((projects) => {
-      this.view?.webview.postMessage({
-        type: 'event',
-        event: 'projectsUpdated',
-        data: { projects },
-      });
-    });
-  }
-
-  public notifyLocaleUpdated(): void {
-    if (!this.view) return;
-    this.view.webview.postMessage({
-      type: 'event',
-      event: 'localeUpdated',
-      data: { locale: this.getConfiguredLocale() },
-    });
-  }
-
-  private getConfiguredLocale(): SupportedLocale {
-    const config = vscode.workspace.getConfiguration('lift');
-    const langSetting = config.get<string>('language', 'auto');
-    if (langSetting === 'zh-TW' || langSetting === 'en') {
-      return langSetting;
+async function readSavedLocale(liftHome: string): Promise<'auto' | SupportedLocale> {
+  try {
+    const raw = await readFile(join(liftHome, 'preferences.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { locale?: string };
+    if (parsed.locale === 'zh-TW' || parsed.locale === 'en') {
+      return parsed.locale;
     }
-    return resolveLocale(vscode.env.language);
+  } catch {
+    // Default to auto
   }
+  return 'auto';
+}
 
-  private getScanRoots(): string[] {
-    const config = vscode.workspace.getConfiguration('lift');
-    const customRoots = config.get<string[]>('scanRoots', [])
-      .map((r) => resolvePathWithTilde(homedir(), r));
-    return Array.from(new Set([...getDefaultScanRoots(), ...customRoots]));
-  }
+async function writeSavedLocale(
+  liftHome: string,
+  locale: 'auto' | SupportedLocale,
+): Promise<void> {
+  const filePath = join(liftHome, 'preferences.json');
+  await mkdir(dirname(filePath), { recursive: true });
+  await writeFile(filePath, `${JSON.stringify({ locale }, null, 2)}\n`, 'utf8');
+}
 
-  private getWorkspaceFolders(): string[] {
-    return (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
-  }
+function parseWorkspaceHints(): string[] {
+  const raw = process.env.ANTIGRAVITY_WORKSPACE_DIRS || process.env.WORKSPACE_FOLDERS || '';
+  if (!raw.trim()) return [];
+  return raw
+    .split(process.platform === 'win32' ? ';' : ':')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
-  private async scanProjects(): Promise<ProjectInfo[]> {
-    return scanLocalProjects({
-      workspaceFolders: this.getWorkspaceFolders(),
-      scanRoots: this.getScanRoots(),
-      liftHome: this.liftHome,
-      maxDepth: 2,
-    });
-  }
+export async function dispatchApi(
+  pathname: string,
+  payload: Record<string, unknown> = {},
+  acceptLanguage?: string,
+): Promise<{ status: number; body: unknown }> {
+  const paths = getEnvPaths();
 
-  private async handleMessage(webview: vscode.Webview, req: RpcRequest): Promise<void> {
-    try {
-      const result = await this.dispatch(req.action, req.payload ?? {});
-      await webview.postMessage({ id: req.id, ok: true, data: result });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      await webview.postMessage({ id: req.id, ok: false, error: message });
-    }
-  }
-
-  private async dispatch(action: string, payload: Record<string, unknown>): Promise<unknown> {
-    switch (action) {
-      case 'getInitState': {
-        const [projects, profiles] = await Promise.all([
-          this.scanProjects(),
-          listProfiles(this.liftHome),
+  try {
+    switch (pathname) {
+      case '/api/init': {
+        const [projects, profiles, savedLocale] = await Promise.all([
+          scanLocalProjects({
+            workspaceFolders: parseWorkspaceHints(),
+            scanRoots: getDefaultScanRoots(),
+            liftHome: paths.liftHome,
+            maxDepth: 2,
+          }),
+          listProfiles(paths.liftHome),
+          readSavedLocale(paths.liftHome),
         ]);
-        const workspaces = this.getWorkspaceFolders();
+        const locale: SupportedLocale =
+          savedLocale === 'auto' ? resolveLocale(acceptLanguage) : savedLocale;
         return {
-          locale: this.getConfiguredLocale(),
-          projects,
-          profiles,
-          activeWorkspace: workspaces[0] ?? null,
+          status: 200,
+          body: {
+            locale,
+            projects,
+            profiles,
+            activeWorkspace: parseWorkspaceHints()[0] ?? null,
+          },
         };
       }
 
-      case 'rescanProjects': {
+      case '/api/projects/rescan': {
         const [projects, profiles] = await Promise.all([
-          this.scanProjects(),
-          listProfiles(this.liftHome),
+          scanLocalProjects({
+            workspaceFolders: parseWorkspaceHints(),
+            scanRoots: getDefaultScanRoots(),
+            liftHome: paths.liftHome,
+            maxDepth: 2,
+          }),
+          listProfiles(paths.liftHome),
         ]);
-        return { projects, profiles };
+        return { status: 200, body: { projects, profiles } };
       }
 
-      case 'registerProject': {
+      case '/api/projects/register': {
         const rawPath = String(payload.path ?? '').trim();
-        if (!rawPath) throw new Error('Missing project path');
+        if (!rawPath) {
+          return { status: 400, body: { error: 'Missing project path' } };
+        }
         const resolved = resolvePathWithTilde(homedir(), rawPath);
-        await registerProject(this.liftHome, resolved);
-        const projects = await this.scanProjects();
-        return { projects, registeredPath: resolved };
+        await registerProject(paths.liftHome, resolved);
+        const projects = await scanLocalProjects({
+          workspaceFolders: parseWorkspaceHints(),
+          scanRoots: getDefaultScanRoots(),
+          liftHome: paths.liftHome,
+          maxDepth: 2,
+        });
+        return { status: 200, body: { projects, registeredPath: resolved } };
       }
 
-      case 'setLocale': {
+      case '/api/locale': {
         const nextLocale = String(payload.locale ?? 'auto');
         if (nextLocale === 'auto' || nextLocale === 'zh-TW' || nextLocale === 'en') {
-          await vscode.workspace
-            .getConfiguration('lift')
-            .update('language', nextLocale, vscode.ConfigurationTarget.Global);
+          await writeSavedLocale(paths.liftHome, nextLocale);
         }
-        return { locale: this.getConfiguredLocale() };
+        const saved = await readSavedLocale(paths.liftHome);
+        const locale: SupportedLocale =
+          saved === 'auto' ? resolveLocale(acceptLanguage) : saved;
+        return { status: 200, body: { locale } };
       }
 
-      case 'getResources': {
+      case '/api/resources': {
         const projectParam = typeof payload.project === 'string' ? payload.project : null;
         const projectDir =
           projectParam && projectParam !== 'global' && projectParam.trim().length > 0
             ? resolve(projectParam)
             : undefined;
 
-        const mcpPaths = resolveMcpConfigPaths(this.geminiHome, projectDir);
-        if (!mcpPaths.includes(this.mcpConfigPath)) {
-          mcpPaths.push(this.mcpConfigPath);
+        const mcpPaths = resolveMcpConfigPaths(paths.geminiHome, projectDir);
+        if (!mcpPaths.includes(paths.mcpConfigPath)) {
+          mcpPaths.push(paths.mcpConfigPath);
         }
 
         const [
@@ -348,16 +321,16 @@ export class LiftViewProvider implements vscode.WebviewViewProvider {
         ] = await Promise.all([
           listAllCallableSkills({
             projectDir,
-            geminiHome: this.geminiHome,
-            agentsHome: this.agentsHome,
-            builtinSkillsRoot: this.builtinSkillsRoot,
-            pluginsRoot: this.pluginsRoot,
+            geminiHome: paths.geminiHome,
+            agentsHome: paths.agentsHome,
+            builtinSkillsRoot: paths.builtinSkillsRoot,
+            pluginsRoot: paths.pluginsRoot,
           }),
-          listDisabledSkills(this.liftHome, projectDir),
-          scanPlugins(this.pluginsRoot),
+          listDisabledSkills(paths.liftHome, projectDir),
+          scanPlugins(paths.pluginsRoot),
           readMergedMcpConfig(mcpPaths),
-          listDisabledMcps(this.liftHome),
-          readLocalSecrets(this.liftHome),
+          listDisabledMcps(paths.liftHome),
+          readLocalSecrets(paths.liftHome),
           projectDir ? inspectProjectConfig(projectDir, 'workspace') : Promise.resolve(null),
         ]);
 
@@ -417,43 +390,44 @@ export class LiftViewProvider implements vscode.WebviewViewProvider {
         ].sort((a, b) => a.name.localeCompare(b.name));
 
         return {
-          project: projectDir ?? null,
-          projectInfo,
-          skills,
-          plugins,
-          mcps,
-          bundle,
+          status: 200,
+          body: {
+            project: projectDir ?? null,
+            projectInfo,
+            skills,
+            plugins,
+            mcps,
+            bundle,
+          },
         };
       }
 
-      case 'getSkillContent': {
+      case '/api/skills/content': {
         const skillPath = typeof payload.path === 'string' ? payload.path : undefined;
         if (skillPath) {
           const targetFile = skillPath.endsWith('.md') ? skillPath : join(skillPath, 'SKILL.md');
           const content = await readFile(targetFile, 'utf8');
-          return { name: String(payload.name ?? ''), content };
+          return { status: 200, body: { name: String(payload.name ?? ''), content } };
         }
-        const rawName = String(payload.name ?? '');
-        const safeName = validateSkillName(rawName);
+        const safeName = validateSkillName(String(payload.name ?? ''));
         const candidates = [
-          join(this.geminiHome, 'antigravity', 'skills', safeName, 'SKILL.md'),
-          join(this.geminiHome, 'skills', safeName, 'SKILL.md'),
-          join(this.agentsHome, 'skills', safeName, 'SKILL.md'),
+          join(paths.geminiHome, 'antigravity', 'skills', safeName, 'SKILL.md'),
+          join(paths.geminiHome, 'skills', safeName, 'SKILL.md'),
+          join(paths.agentsHome, 'skills', safeName, 'SKILL.md'),
         ];
         for (const c of candidates) {
           try {
-            return { name: safeName, content: await readFile(c, 'utf8') };
+            return { status: 200, body: { name: safeName, content: await readFile(c, 'utf8') } };
           } catch {
             // Try next
           }
         }
-        throw new Error(`SKILL.md not found for "${safeName}"`);
+        return { status: 404, body: { error: `SKILL.md not found for "${safeName}"` } };
       }
 
-      case 'toggleSkill': {
-        const rawName = String(payload.name ?? '');
+      case '/api/skills/toggle': {
+        const safeName = validateSkillName(String(payload.name ?? ''));
         const enable = Boolean(payload.enable);
-        const safeName = validateSkillName(rawName);
         const projectParam = typeof payload.project === 'string' ? payload.project : null;
         const hasProject = Boolean(projectParam && projectParam !== 'global');
         const scope: ResourceScope =
@@ -463,7 +437,7 @@ export class LiftViewProvider implements vscode.WebviewViewProvider {
         let activeRoot =
           scope === 'project' && resolvedProject
             ? join(resolvedProject, '.agents', 'skills')
-            : join(this.geminiHome, 'skills');
+            : join(paths.geminiHome, 'skills');
 
         if (!enable && typeof payload.path === 'string') {
           activeRoot = resolve(payload.path, '..');
@@ -479,76 +453,78 @@ export class LiftViewProvider implements vscode.WebviewViewProvider {
         await toggleSkill({
           name: safeName,
           activeRoot,
-          liftHome: this.liftHome,
+          liftHome: paths.liftHome,
           enable,
           scope,
           projectDir: scope === 'project' ? resolvedProject : undefined,
         });
-        return { ok: true };
+        return { status: 200, body: { ok: true } };
       }
 
-      case 'setSkillInvocationMode': {
+      case '/api/skills/invocation-mode': {
         const skillPath = String(payload.path ?? '');
         const mode = payload.mode === 'manual' ? 'manual' : 'auto';
         const writable = payload.writable !== false;
-        if (!skillPath) throw new Error('Missing skill path');
+        if (!skillPath) {
+          return { status: 400, body: { error: 'Missing skill path' } };
+        }
         await setSkillInvocationMode({ skillPath, mode, writable });
-        return { ok: true };
+        return { status: 200, body: { ok: true } };
       }
 
-      case 'toggleMcp': {
+      case '/api/mcps/toggle': {
         const name = String(payload.name ?? '');
         const enable = Boolean(payload.enable);
-        if (!name) throw new Error('Missing MCP name');
-        await toggleMcpServer(this.mcpConfigPath, this.liftHome, name, enable);
-        return { ok: true };
+        if (!name) return { status: 400, body: { error: 'Missing MCP name' } };
+        await toggleMcpServer(paths.mcpConfigPath, paths.liftHome, name, enable);
+        return { status: 200, body: { ok: true } };
       }
 
-      case 'saveMcpSecrets': {
+      case '/api/mcps/secrets': {
         const env = (payload.env ?? {}) as Record<string, string>;
         const projectParam = typeof payload.project === 'string' ? payload.project : null;
         const projectKey =
           projectParam && projectParam !== 'global' ? resolve(projectParam) : 'global';
-        await writeLocalSecrets(this.liftHome, projectKey, env);
-        return { ok: true };
+        await writeLocalSecrets(paths.liftHome, projectKey, env);
+        return { status: 200, body: { ok: true } };
       }
 
-      case 'exportBundle': {
+      case '/api/bundle/export': {
         const projectParam = String(payload.project ?? '');
         if (!projectParam || projectParam === 'global') {
-          throw new Error('Missing project directory');
+          return { status: 400, body: { error: 'Missing project directory' } };
         }
         const bundle = await exportProjectToBundle({
           projectDir: resolve(projectParam),
-          geminiHome: this.geminiHome,
-          mcpConfigPath: this.mcpConfigPath,
-          pluginsRoot: this.pluginsRoot,
+          geminiHome: paths.geminiHome,
+          mcpConfigPath: paths.mcpConfigPath,
+          pluginsRoot: paths.pluginsRoot,
           name: typeof payload.name === 'string' ? payload.name : undefined,
         });
-        return { ok: true, bundle };
+        return { status: 200, body: { ok: true, bundle } };
       }
 
-      case 'syncBundle': {
+      case '/api/bundle/sync': {
         const projectParam = String(payload.project ?? '');
         if (!projectParam || projectParam === 'global') {
-          throw new Error('Missing project directory');
+          return { status: 400, body: { error: 'Missing project directory' } };
         }
         const report = await syncProject({
           projectDir: resolve(projectParam),
-          geminiHome: this.geminiHome,
-          mcpConfigPath: this.mcpConfigPath,
-          liftHome: this.liftHome,
-          pluginsRoot: this.pluginsRoot,
+          geminiHome: paths.geminiHome,
+          mcpConfigPath: paths.mcpConfigPath,
+          liftHome: paths.liftHome,
+          pluginsRoot: paths.pluginsRoot,
           additive: Boolean(payload.additive),
           allowMissingEnv: payload.allowMissingEnv !== false,
           isTTY: false,
         });
-        return { ok: report.ok, report };
+        return { status: 200, body: { ok: report.ok, report } };
       }
 
-      case 'saveProfile': {
+      case '/api/profiles/save': {
         const name = String(payload.name ?? '').trim();
-        if (!name) throw new Error('Missing profile name');
+        if (!name) return { status: 400, body: { error: 'Missing profile name' } };
         const projectParam = typeof payload.project === 'string' ? payload.project : null;
         let manifest: BundleManifest;
         if (projectParam && projectParam !== 'global') {
@@ -557,9 +533,9 @@ export class LiftViewProvider implements vscode.WebviewViewProvider {
           } catch {
             manifest = await exportProjectToBundle({
               projectDir: resolve(projectParam),
-              geminiHome: this.geminiHome,
-              mcpConfigPath: this.mcpConfigPath,
-              pluginsRoot: this.pluginsRoot,
+              geminiHome: paths.geminiHome,
+              mcpConfigPath: paths.mcpConfigPath,
+              pluginsRoot: paths.pluginsRoot,
               name,
             });
           }
@@ -572,17 +548,17 @@ export class LiftViewProvider implements vscode.WebviewViewProvider {
           plugins: manifest.plugins,
           mcps: manifest.mcps,
         };
-        await saveProfile(this.liftHome, profile);
-        return { ok: true, profile };
+        await saveProfile(paths.liftHome, profile);
+        return { status: 200, body: { ok: true, profile } };
       }
 
-      case 'applyProfile': {
+      case '/api/profiles/apply': {
         const name = String(payload.name ?? '').trim();
         const projectParam = String(payload.project ?? '');
         if (!name || !projectParam || projectParam === 'global') {
-          throw new Error('Missing profile name or project');
+          return { status: 400, body: { error: 'Missing profile name or project' } };
         }
-        const profile = await loadProfile(this.liftHome, name);
+        const profile = await loadProfile(paths.liftHome, name);
         const bundle: BundleManifest = {
           version: 1,
           name: profile.name,
@@ -591,37 +567,16 @@ export class LiftViewProvider implements vscode.WebviewViewProvider {
           mcps: profile.mcps,
         };
         await writeBundle(resolve(projectParam), bundle);
-        return { ok: true, bundle };
+        return { status: 200, body: { ok: true, bundle } };
       }
 
       default:
-        throw new Error(`Unknown action: ${action}`);
+        return { status: 404, body: { error: `Unknown API route: ${pathname}` } };
     }
-  }
-
-  private getHtmlForWebview(webview: vscode.Webview, webviewRoot: vscode.Uri): string {
-    const indexPath = join(webviewRoot.fsPath, 'index.html');
-    if (!existsSync(indexPath)) {
-      return `<!DOCTYPE html><html><body style="font-family:sans-serif;padding:16px;">
-        <h3>Antigravity Lift</h3>
-        <p>Webview assets not built yet. Run <code>npm run build</code>.</p>
-      </body></html>`;
-    }
-
-    let html = '';
-    try {
-      html = require('node:fs').readFileSync(indexPath, 'utf8') as string;
-    } catch {
-      return '<html><body>Failed to load webview</body></html>';
-    }
-
-    const baseUri = webview.asWebviewUri(webviewRoot).toString().replace(/\/$/, '');
-    html = html.replace(/(href|src)="(\.\/|\/)?(assets\/[^"]+)"/g, (_m, attr, _prefix, relPath) => {
-      return `${attr}="${baseUri}/${relPath}"`;
-    });
-
-    const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource}; img-src ${webview.cspSource} data:;">`;
-    html = html.replace('<head>', `<head>\n    ${csp}`);
-    return html;
+  } catch (err) {
+    return {
+      status: 500,
+      body: { error: err instanceof Error ? err.message : String(err) },
+    };
   }
 }

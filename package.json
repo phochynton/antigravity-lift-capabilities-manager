@@ -11,8 +11,8 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsc && npm --prefix web run build && npm --prefix extension run build && node -e \"require('node:fs').chmodSync('dist/cli/index.js', 0o755)\"",
-    "prepare": "npm --prefix web install --no-audit --no-fund && npm --prefix extension install --no-audit --no-fund && npm run build",
+    "build": "tsc && npm --prefix web run build && npx esbuild sidecars/panel/src/backend.ts --bundle --platform=node --format=esm --outfile=sidecars/panel/backend.mjs && node -e \"require('node:fs').chmodSync('dist/cli/index.js', 0o755)\"",
+    "prepare": "npm --prefix web install --no-audit --no-fund && npm run build",
     "test": "vitest run"
   },
   "engines": {

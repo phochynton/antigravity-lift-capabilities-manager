@@ -8,80 +8,26 @@ import type {
   SyncReport,
 } from './types';
 
-interface VsCodeApi {
-  postMessage: (msg: unknown) => void;
-  getState: () => unknown;
-  setState: (state: unknown) => void;
-}
-
-declare global {
-  interface Window {
-    acquireVsCodeApi?: () => VsCodeApi;
-  }
-}
-
-const vscodeApi: VsCodeApi | null =
-  typeof window !== 'undefined' && typeof window.acquireVsCodeApi === 'function'
-    ? window.acquireVsCodeApi()
-    : null;
-
-interface PendingRequest {
-  resolve: (value: unknown) => void;
-  reject: (reason?: unknown) => void;
-}
-
-const pending = new Map<string, PendingRequest>();
-const eventListeners = new Set<(event: string, data: Record<string, unknown>) => void>();
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('message', (event: MessageEvent) => {
-    const msg = event.data as
-      | { id?: string; ok?: boolean; data?: unknown; error?: string; type?: string; event?: string }
-      | undefined;
-    if (!msg) return;
-
-    if (msg.type === 'event' && msg.event) {
-      for (const listener of eventListeners) {
-        listener(msg.event, (msg.data ?? {}) as Record<string, unknown>);
-      }
-      return;
-    }
-
-    if (msg.id && pending.has(msg.id)) {
-      const handler = pending.get(msg.id)!;
-      pending.delete(msg.id);
-      if (msg.ok) {
-        handler.resolve(msg.data);
-      } else {
-        handler.reject(new Error(msg.error ?? 'Extension RPC error'));
-      }
-    }
+async function postApi<T>(
+  path: string,
+  body: Record<string, unknown> = {},
+): Promise<T> {
+  const res = await fetch(`.${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
   });
-}
-
-let seq = 0;
-
-function callExtension<T>(action: string, payload?: Record<string, unknown>): Promise<T> {
-  if (!vscodeApi) {
-    return Promise.reject(new Error('VS Code Webview API is unavailable outside IDE extension'));
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `Request failed (${res.status})`);
   }
-  const id = `req-${++seq}-${Date.now()}`;
-  return new Promise<T>((resolve, reject) => {
-    pending.set(id, {
-      resolve: (val) => resolve(val as T),
-      reject,
-    });
-    vscodeApi.postMessage({ id, action, payload });
-  });
+  return data;
 }
 
 export function subscribeExtensionEvents(
-  listener: (event: string, data: Record<string, unknown>) => void,
+  _listener: (event: string, data: Record<string, unknown>) => void,
 ): () => void {
-  eventListeners.add(listener);
-  return () => {
-    eventListeners.delete(listener);
-  };
+  return () => {};
 }
 
 export async function fetchInitState(): Promise<{
@@ -90,30 +36,30 @@ export async function fetchInitState(): Promise<{
   profiles: LiftProfile[];
   activeWorkspace: string | null;
 }> {
-  return callExtension('getInitState');
+  return postApi('/api/init');
 }
 
 export async function rescanProjects(): Promise<{
   projects: ProjectInfo[];
   profiles: LiftProfile[];
 }> {
-  return callExtension('rescanProjects');
+  return postApi('/api/projects/rescan');
 }
 
 export async function registerProject(
   path: string,
 ): Promise<{ projects: ProjectInfo[]; registeredPath: string }> {
-  return callExtension('registerProject', { path });
+  return postApi('/api/projects/register', { path });
 }
 
 export async function setLocaleSetting(
   locale: 'auto' | SupportedLocale,
 ): Promise<{ locale: SupportedLocale }> {
-  return callExtension('setLocale', { locale });
+  return postApi('/api/locale', { locale });
 }
 
 export async function fetchResources(project: string | null): Promise<ResourcesResponse> {
-  return callExtension('getResources', { project: project ?? 'global' });
+  return postApi('/api/resources', { project: project ?? 'global' });
 }
 
 export async function fetchSkillContent(params: {
@@ -122,7 +68,7 @@ export async function fetchSkillContent(params: {
   project: string | null;
   path?: string;
 }): Promise<{ name: string; content: string }> {
-  return callExtension('getSkillContent', params);
+  return postApi('/api/skills/content', params);
 }
 
 export async function toggleSkill(params: {
@@ -132,7 +78,7 @@ export async function toggleSkill(params: {
   enable: boolean;
   path?: string;
 }): Promise<{ ok: boolean }> {
-  return callExtension('toggleSkill', params);
+  return postApi('/api/skills/toggle', params);
 }
 
 export async function setSkillInvocationMode(params: {
@@ -140,28 +86,28 @@ export async function setSkillInvocationMode(params: {
   mode: 'auto' | 'manual';
   writable?: boolean;
 }): Promise<{ ok: boolean }> {
-  return callExtension('setSkillInvocationMode', params);
+  return postApi('/api/skills/invocation-mode', params);
 }
 
 export async function toggleMcp(params: {
   name: string;
   enable: boolean;
 }): Promise<{ ok: boolean }> {
-  return callExtension('toggleMcp', params);
+  return postApi('/api/mcps/toggle', params);
 }
 
 export async function saveMcpSecrets(params: {
   project: string | null;
   env: Record<string, string>;
 }): Promise<{ ok: boolean }> {
-  return callExtension('saveMcpSecrets', params);
+  return postApi('/api/mcps/secrets', params);
 }
 
 export async function exportBundle(params: {
   project: string;
   name?: string;
 }): Promise<{ ok: boolean; bundle: BundleManifest }> {
-  return callExtension('exportBundle', params);
+  return postApi('/api/bundle/export', params);
 }
 
 export async function syncBundle(params: {
@@ -169,7 +115,7 @@ export async function syncBundle(params: {
   additive?: boolean;
   allowMissingEnv?: boolean;
 }): Promise<{ ok: boolean; report: SyncReport }> {
-  return callExtension('syncBundle', params);
+  return postApi('/api/bundle/sync', params);
 }
 
 export async function saveProfile(params: {
@@ -177,12 +123,12 @@ export async function saveProfile(params: {
   description?: string;
   project: string | null;
 }): Promise<{ ok: boolean; profile: LiftProfile }> {
-  return callExtension('saveProfile', params);
+  return postApi('/api/profiles/save', params);
 }
 
 export async function applyProfile(params: {
   name: string;
   project: string;
 }): Promise<{ ok: boolean; bundle: BundleManifest }> {
-  return callExtension('applyProfile', params);
+  return postApi('/api/profiles/apply', params);
 }

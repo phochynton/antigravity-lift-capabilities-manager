@@ -3,7 +3,4 @@
 node_modules/
 dist/
 web/node_modules/
-extension/node_modules/
-extension/dist/
-extension/media/webview/
-*.vsix
+*.zip
