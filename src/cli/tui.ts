@@ -21,7 +21,6 @@ import { readMcpConfig } from '../core/mcp.js';
 import { scanPlugins } from '../core/plugins.js';
 import { listSkills } from '../core/skills.js';
 import { loadProfile, registerProject, saveProfile } from '../core/state.js';
-import { startServer } from '../server/app.js';
 
 export interface TuiOptions {
   projectDir: string;
@@ -235,23 +234,6 @@ export async function runTui(opts: TuiOptions): Promise<void> {
         note(err instanceof Error ? err.message : String(err), 'Profile Error');
       }
       continue;
-    }
-
-    if (action === 'ui') {
-      try {
-        const server = await startServer({
-          port: 4173,
-          liftHome: opts.liftHome,
-          geminiHome: opts.geminiHome,
-          mcpConfigPath: opts.mcpConfigPath,
-          pluginsRoot: opts.pluginsRoot,
-        });
-        note(`Web UI running at ${server.url}`, 'Web UI');
-        await confirm({ message: 'Press Enter to stop the Web UI server', initialValue: true });
-        await server.close();
-      } catch (err) {
-        note(err instanceof Error ? err.message : String(err), 'Web UI Error');
-      }
     }
   }
 }

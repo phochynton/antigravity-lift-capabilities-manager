@@ -1,5 +1,9 @@
 export type ResourceScope = 'project' | 'global';
 
+export type SkillInvocationMode = 'auto' | 'manual' | 'builtin';
+
+export type SkillOrigin = 'project' | 'global' | 'builtin' | 'plugin' | 'workflow';
+
 export interface SkillEntry {
   name: string;
   source: string;

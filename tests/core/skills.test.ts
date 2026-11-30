@@ -11,6 +11,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   listSkills,
+  listAllCallableSkills,
+  parseSkillFrontmatter,
+  setSkillInvocationMode,
   installSkillFromLocal,
   installSkillFromGitHub,
   vendorSkill,
@@ -402,4 +405,105 @@ describe('Skill Manager', () => {
       }),
     ).rejects.toThrow(/SKILL\.md/);
   });
+
+  it('discovers Antigravity 2.0 paths and classifies skills into auto, manual, and builtin', async () => {
+    const projectDir = makeTempDir('lift-proj2-');
+    const geminiHome = makeTempDir('lift-gem2-');
+    const builtinRoot = makeTempDir('lift-builtin-');
+    const pluginsRoot = makeTempDir('lift-plugins-');
+
+    // Project .agents/skills (auto)
+    const autoDir = createSkillDir(join(projectDir, '.agents', 'skills'), 'auto-skill', false);
+    writeFileSync(
+      join(autoDir, 'SKILL.md'),
+      '---\nname: auto-skill\ndescription: >-\n  Runs automatically\n---\n# Auto\n',
+      'utf8',
+    );
+
+    // Global antigravity/skills (manual via disable-model-invocation: true)
+    const manualDir = createSkillDir(join(geminiHome, 'antigravity', 'skills'), 'manual-skill', false);
+    writeFileSync(
+      join(manualDir, 'SKILL.md'),
+      '---\nname: manual-skill\ndescription: User only\ndisable-model-invocation: true\n---\n# Manual\n',
+      'utf8',
+    );
+
+    // Project workflow (.agents/workflows/deploy.md -> manual)
+    mkdirSync(join(projectDir, '.agents', 'workflows'), { recursive: true });
+    writeFileSync(
+      join(projectDir, '.agents', 'workflows', 'deploy.md'),
+      '---\ndescription: Deploy workflow\n---\nRun deploy\n',
+      'utf8',
+    );
+
+    // Built-in skill & Plugin-bundled skill -> builtin
+    createSkillDir(builtinRoot, 'env-setup', true);
+    createSkillDir(join(pluginsRoot, 'github', 'skills'), 'gh-pr', true);
+
+    const all = await listAllCallableSkills({
+      projectDir,
+      geminiHome,
+      builtinSkillsRoot: builtinRoot,
+      pluginsRoot,
+    });
+
+    const byName = new Map(all.map((s) => [s.name, s]));
+    expect(byName.get('auto-skill')).toMatchObject({
+      invocationMode: 'auto',
+      origin: 'project',
+      writable: true,
+      description: 'Runs automatically',
+    });
+    expect(byName.get('manual-skill')).toMatchObject({
+      invocationMode: 'manual',
+      origin: 'global',
+      writable: true,
+    });
+    expect(byName.get('deploy')).toMatchObject({
+      invocationMode: 'manual',
+      origin: 'workflow',
+      writable: false,
+    });
+    expect(byName.get('env-setup')).toMatchObject({
+      invocationMode: 'builtin',
+      origin: 'builtin',
+      writable: false,
+    });
+    expect(byName.get('gh-pr')).toMatchObject({
+      invocationMode: 'builtin',
+      origin: 'plugin',
+      pluginName: 'github',
+      writable: false,
+    });
+  });
+
+  it('toggles skill invocation mode between auto and manual while preserving frontmatter and body', async () => {
+    const root = makeTempDir('lift-toggle-mode-');
+    const skillDir = createSkillDir(root, 'my-skill', false);
+    const skillMd = join(skillDir, 'SKILL.md');
+    writeFileSync(
+      skillMd,
+      '---\nname: my-skill\ndescription: Keep me\n---\n\n# Body stays\nLine 2\n',
+      'utf8',
+    );
+
+    await setSkillInvocationMode({ skillPath: skillDir, mode: 'manual', writable: true });
+    const afterManual = readFileSync(skillMd, 'utf8');
+    expect(afterManual).toContain('disable-model-invocation: true');
+    expect(afterManual).toContain('description: Keep me');
+    expect(afterManual).toContain('# Body stays\nLine 2\n');
+    expect(parseSkillFrontmatter(afterManual).disableModelInvocation).toBe(true);
+
+    await setSkillInvocationMode({ skillPath: skillDir, mode: 'auto', writable: true });
+    const afterAuto = readFileSync(skillMd, 'utf8');
+    expect(afterAuto).not.toContain('disable-model-invocation');
+    expect(afterAuto).toContain('description: Keep me');
+    expect(afterAuto).toContain('# Body stays\nLine 2\n');
+    expect(parseSkillFrontmatter(afterAuto).disableModelInvocation).toBe(false);
+
+    await expect(
+      setSkillInvocationMode({ skillPath: skillDir, mode: 'manual', writable: false }),
+    ).rejects.toThrow(/read-only/i);
+  });
 });
+

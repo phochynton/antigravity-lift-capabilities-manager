@@ -1,137 +1,188 @@
+import type { SupportedLocale } from './i18n';
 import type {
   BundleManifest,
   LiftProfile,
+  ProjectInfo,
   ResourceScope,
   ResourcesResponse,
   SyncReport,
 } from './types';
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
-    ...init,
-  });
-  const data = (await res.json()) as T & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error ?? `Request failed (${res.status})`);
-  }
-  return data;
+interface VsCodeApi {
+  postMessage: (msg: unknown) => void;
+  getState: () => unknown;
+  setState: (state: unknown) => void;
 }
 
-export function fetchProjects(): Promise<{
-  projects: string[];
+declare global {
+  interface Window {
+    acquireVsCodeApi?: () => VsCodeApi;
+  }
+}
+
+const vscodeApi: VsCodeApi | null =
+  typeof window !== 'undefined' && typeof window.acquireVsCodeApi === 'function'
+    ? window.acquireVsCodeApi()
+    : null;
+
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  reject: (reason?: unknown) => void;
+}
+
+const pending = new Map<string, PendingRequest>();
+const eventListeners = new Set<(event: string, data: Record<string, unknown>) => void>();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('message', (event: MessageEvent) => {
+    const msg = event.data as
+      | { id?: string; ok?: boolean; data?: unknown; error?: string; type?: string; event?: string }
+      | undefined;
+    if (!msg) return;
+
+    if (msg.type === 'event' && msg.event) {
+      for (const listener of eventListeners) {
+        listener(msg.event, (msg.data ?? {}) as Record<string, unknown>);
+      }
+      return;
+    }
+
+    if (msg.id && pending.has(msg.id)) {
+      const handler = pending.get(msg.id)!;
+      pending.delete(msg.id);
+      if (msg.ok) {
+        handler.resolve(msg.data);
+      } else {
+        handler.reject(new Error(msg.error ?? 'Extension RPC error'));
+      }
+    }
+  });
+}
+
+let seq = 0;
+
+function callExtension<T>(action: string, payload?: Record<string, unknown>): Promise<T> {
+  if (!vscodeApi) {
+    return Promise.reject(new Error('VS Code Webview API is unavailable outside IDE extension'));
+  }
+  const id = `req-${++seq}-${Date.now()}`;
+  return new Promise<T>((resolve, reject) => {
+    pending.set(id, {
+      resolve: (val) => resolve(val as T),
+      reject,
+    });
+    vscodeApi.postMessage({ id, action, payload });
+  });
+}
+
+export function subscribeExtensionEvents(
+  listener: (event: string, data: Record<string, unknown>) => void,
+): () => void {
+  eventListeners.add(listener);
+  return () => {
+    eventListeners.delete(listener);
+  };
+}
+
+export async function fetchInitState(): Promise<{
+  locale: SupportedLocale;
+  projects: ProjectInfo[];
+  profiles: LiftProfile[];
+  activeWorkspace: string | null;
+}> {
+  return callExtension('getInitState');
+}
+
+export async function rescanProjects(): Promise<{
+  projects: ProjectInfo[];
   profiles: LiftProfile[];
 }> {
-  return request('/api/projects');
+  return callExtension('rescanProjects');
 }
 
-export function registerProject(path: string): Promise<{ projects: string[] }> {
-  return request('/api/projects', {
-    method: 'POST',
-    body: JSON.stringify({ path }),
-  });
+export async function registerProject(
+  path: string,
+): Promise<{ projects: ProjectInfo[]; registeredPath: string }> {
+  return callExtension('registerProject', { path });
 }
 
-export function fetchResources(project: string | null): Promise<ResourcesResponse> {
-  const query = project ? `?project=${encodeURIComponent(project)}` : '?project=global';
-  return request(`/api/resources${query}`);
+export async function setLocaleSetting(
+  locale: 'auto' | SupportedLocale,
+): Promise<{ locale: SupportedLocale }> {
+  return callExtension('setLocale', { locale });
 }
 
-export function fetchSkillContent(params: {
+export async function fetchResources(project: string | null): Promise<ResourcesResponse> {
+  return callExtension('getResources', { project: project ?? 'global' });
+}
+
+export async function fetchSkillContent(params: {
   name: string;
   scope: ResourceScope;
   project: string | null;
+  path?: string;
 }): Promise<{ name: string; content: string }> {
-  const qs = new URLSearchParams({
-    name: params.name,
-    scope: params.scope,
-    ...(params.project ? { project: params.project } : {}),
-  });
-  return request(`/api/skills/content?${qs.toString()}`);
+  return callExtension('getSkillContent', params);
 }
 
-export function toggleSkill(params: {
+export async function toggleSkill(params: {
   name: string;
   scope: ResourceScope;
   project: string | null;
   enable: boolean;
+  path?: string;
 }): Promise<{ ok: boolean }> {
-  return request('/api/skills/toggle', {
-    method: 'POST',
-    body: JSON.stringify({
-      name: params.name,
-      scope: params.scope,
-      project: params.project ?? 'global',
-      enable: params.enable,
-    }),
-  });
+  return callExtension('toggleSkill', params);
 }
 
-export function toggleMcp(params: {
+export async function setSkillInvocationMode(params: {
+  path: string;
+  mode: 'auto' | 'manual';
+  writable?: boolean;
+}): Promise<{ ok: boolean }> {
+  return callExtension('setSkillInvocationMode', params);
+}
+
+export async function toggleMcp(params: {
   name: string;
   enable: boolean;
 }): Promise<{ ok: boolean }> {
-  return request('/api/mcps/toggle', {
-    method: 'POST',
-    body: JSON.stringify(params),
-  });
+  return callExtension('toggleMcp', params);
 }
 
-export function saveMcpSecrets(params: {
+export async function saveMcpSecrets(params: {
   project: string | null;
   env: Record<string, string>;
 }): Promise<{ ok: boolean }> {
-  return request('/api/mcps/secrets', {
-    method: 'POST',
-    body: JSON.stringify({
-      project: params.project ?? 'global',
-      env: params.env,
-    }),
-  });
+  return callExtension('saveMcpSecrets', params);
 }
 
-export function exportBundle(params: {
+export async function exportBundle(params: {
   project: string;
   name?: string;
 }): Promise<{ ok: boolean; bundle: BundleManifest }> {
-  return request('/api/bundle/export', {
-    method: 'POST',
-    body: JSON.stringify(params),
-  });
+  return callExtension('exportBundle', params);
 }
 
-export function syncBundle(params: {
+export async function syncBundle(params: {
   project: string;
   additive?: boolean;
   allowMissingEnv?: boolean;
 }): Promise<{ ok: boolean; report: SyncReport }> {
-  return request('/api/bundle/sync', {
-    method: 'POST',
-    body: JSON.stringify(params),
-  });
+  return callExtension('syncBundle', params);
 }
 
-export function saveProfile(params: {
+export async function saveProfile(params: {
   name: string;
   description?: string;
   project: string | null;
 }): Promise<{ ok: boolean; profile: LiftProfile }> {
-  return request('/api/profiles/save', {
-    method: 'POST',
-    body: JSON.stringify({
-      name: params.name,
-      description: params.description,
-      project: params.project ?? 'global',
-    }),
-  });
+  return callExtension('saveProfile', params);
 }
 
-export function applyProfile(params: {
+export async function applyProfile(params: {
   name: string;
   project: string;
 }): Promise<{ ok: boolean; bundle: BundleManifest }> {
-  return request('/api/profiles/apply', {
-    method: 'POST',
-    body: JSON.stringify(params),
-  });
+  return callExtension('applyProfile', params);
 }

@@ -1,5 +1,16 @@
 export type ResourceScope = 'project' | 'global';
 export type McpTransport = 'stdio' | 'sse' | 'http' | 'streamable-http';
+export type SkillInvocationMode = 'auto' | 'manual' | 'builtin';
+export type SkillOrigin = 'project' | 'global' | 'builtin' | 'plugin' | 'workflow';
+
+export interface ProjectInfo {
+  path: string;
+  name: string;
+  hasProjectConfig: boolean;
+  inheritsGlobal: boolean;
+  detectedDirs: string[];
+  source: 'workspace' | 'registered' | 'scanned';
+}
 
 export interface SkillResource {
   name: string;
@@ -7,6 +18,13 @@ export interface SkillResource {
   scope: ResourceScope;
   hasSkillMd: boolean;
   enabled: boolean;
+  origin?: SkillOrigin;
+  invocationMode?: SkillInvocationMode;
+  description?: string;
+  writable?: boolean;
+  pluginName?: string;
+  disableModelInvocation?: boolean;
+  userInvocable?: boolean;
 }
 
 export interface PluginResource {
@@ -56,6 +74,7 @@ export interface LiftProfile {
 
 export interface ResourcesResponse {
   project: string | null;
+  projectInfo: ProjectInfo | null;
   skills: SkillResource[];
   plugins: PluginResource[];
   mcps: McpResource[];

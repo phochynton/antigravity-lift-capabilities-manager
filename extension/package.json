@@ -1,0 +1,81 @@
+{
+  "name": "antigravity-lift-extension",
+  "displayName": "Antigravity Lift",
+  "description": "Manage Antigravity 2.0 Skills, Plugins, MCP servers, and Project Bundles in the right-side auxiliary panel.",
+  "version": "0.1.0",
+  "publisher": "phochynton",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onView:antigravityLift.panel",
+    "onCommand:antigravityLift.openPanel"
+  ],
+  "main": "./dist/extension.cjs",
+  "contributes": {
+    "viewsContainers": {
+      "secondarySideBar": [
+        {
+          "id": "antigravityLift",
+          "title": "Antigravity Lift",
+          "icon": "media/lift-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "antigravityLift": [
+        {
+          "type": "webview",
+          "id": "antigravityLift.panel",
+          "name": "Lift Manager"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "antigravityLift.openPanel",
+        "title": "Antigravity Lift: Open Auxiliary Panel"
+      },
+      {
+        "command": "antigravityLift.rescanProjects",
+        "title": "Antigravity Lift: Rescan Local Projects"
+      }
+    ],
+    "configuration": {
+      "title": "Antigravity Lift",
+      "properties": {
+        "lift.scanRoots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Additional local directories to automatically scan for Antigravity / Git projects."
+        },
+        "lift.language": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "zh-TW",
+            "en"
+          ],
+          "default": "auto",
+          "description": "UI language. 'auto' follows the system/IDE locale."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.cjs --sourcemap",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

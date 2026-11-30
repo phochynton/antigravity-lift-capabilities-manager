@@ -38,7 +38,6 @@ import type {
   McpTransport,
   ResourceScope,
 } from '../core/types.js';
-import { startServer } from '../server/app.js';
 import {
   promptMissingEnvInteractive,
   runTui as defaultRunTui,
@@ -198,30 +197,6 @@ export async function runCli(
         }
       },
     );
-
-  program
-    .command('ui')
-    .description('Launch the Lift Web UI dashboard')
-    .option('--port <port>', 'Port to listen on', '4173')
-    .action(async (opts: { port: string }) => {
-      const port = Number.parseInt(opts.port, 10) || 4173;
-      const server = await startServer({
-        port,
-        liftHome: ctx.liftHome,
-        geminiHome: ctx.geminiHome,
-        mcpConfigPath: ctx.mcpConfigPath,
-        pluginsRoot: ctx.pluginsRoot,
-      });
-      ctx.writeOut(`Lift Web UI running at ${server.url}\n`);
-      await new Promise<void>((resolveWait) => {
-        const shutdown = async () => {
-          await server.close();
-          resolveWait();
-        };
-        process.once('SIGINT', () => void shutdown());
-        process.once('SIGTERM', () => void shutdown());
-      });
-    });
 
   program
     .command('add')

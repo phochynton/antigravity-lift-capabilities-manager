@@ -330,3 +330,34 @@ export async function toggleMcpServer(
   await writeMcpFile(configPath, parsed, parsed.servers);
   await unlink(stashPath);
 }
+
+export function resolveMcpConfigPaths(
+  geminiHome: string,
+  projectDir?: string,
+): string[] {
+  const paths: string[] = [];
+  if (projectDir) {
+    paths.push(join(projectDir, '.agents', 'mcp_config.json'));
+    paths.push(join(projectDir, '.mcp.json'));
+  }
+  paths.push(join(geminiHome, 'antigravity', 'mcp_config.json'));
+  paths.push(join(geminiHome, 'antigravity-cli', 'mcp_config.json'));
+  return paths;
+}
+
+export async function readMergedMcpConfig(
+  paths: string[],
+): Promise<Record<string, RawMcpServer>> {
+  const merged: Record<string, RawMcpServer> = {};
+  // Read in reverse priority so higher-priority paths (e.g. project) override global
+  for (const configPath of [...paths].reverse()) {
+    try {
+      const entries = await readMcpConfig(configPath);
+      Object.assign(merged, entries);
+    } catch {
+      // Skip malformed/unreadable optional config paths
+    }
+  }
+  return merged;
+}
+

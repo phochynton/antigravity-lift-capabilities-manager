@@ -1,15 +1,18 @@
 import { KeyRound, Save, Server } from 'lucide-react';
 import { useState } from 'react';
+import type { Messages } from '../i18n';
 import type { McpResource } from '../types';
 
 interface McpServersTabProps {
   mcps: McpResource[];
+  t: Messages;
   onToggle: (mcp: McpResource) => Promise<void>;
   onSaveSecrets: (env: Record<string, string>) => Promise<void>;
 }
 
 export function McpServersTab({
   mcps,
+  t,
   onToggle,
   onSaveSecrets,
 }: McpServersTabProps) {
@@ -58,12 +61,7 @@ export function McpServersTab({
   };
 
   if (mcps.length === 0) {
-    return (
-      <div className="empty">
-        No MCP servers configured in <code>mcp_config.json</code> or{' '}
-        <code>~/.lift/disabled/mcps/</code>.
-      </div>
-    );
+    return <div className="empty">{t.noMcps}</div>;
   }
 
   return (
@@ -77,7 +75,7 @@ export function McpServersTab({
         return (
           <div key={mcp.name} className="card">
             <div className="card-header">
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <h3 className="card-title">{mcp.name}</h3>
                 <div className="card-meta">{targetText}</div>
               </div>
@@ -94,11 +92,6 @@ export function McpServersTab({
                   }
                 }}
                 aria-label={`Toggle ${mcp.name}`}
-                title={
-                  mcp.enabled
-                    ? 'Disable (stash safely in ~/.lift/disabled/mcps)'
-                    : 'Enable (restore to mcp_config.json)'
-                }
               >
                 <span className="switch-thumb" />
               </button>
@@ -109,11 +102,11 @@ export function McpServersTab({
                 <Server size={11} /> {mcp.transport}
               </span>
               <span className={`badge ${mcp.enabled ? 'success' : 'warning'}`}>
-                {mcp.enabled ? 'Enabled' : 'Stashed'}
+                {mcp.enabled ? t.enabled : t.stashed}
               </span>
               {mcp.envKeys.map((key) => (
                 <span key={key} className="badge">
-                  <KeyRound size={11} /> {key}: {mcp.maskedEnv[key] ?? 'unset'}
+                  <KeyRound size={11} /> {key}: {mcp.maskedEnv[key] ?? t.unset}
                 </span>
               ))}
             </div>
@@ -124,56 +117,44 @@ export function McpServersTab({
                 className="btn btn-sm"
                 onClick={() => openEditor(mcp)}
               >
-                <KeyRound size={13} />
-                {isEditing ? 'Close Secrets' : 'Configure Secrets'}
+                <KeyRound size={12} />
+                {isEditing ? t.closeSecrets : t.editSecrets}
               </button>
             </div>
 
             {isEditing && (
-              <div
-                style={{
-                  borderTop: '1px solid var(--border)',
-                  paddingTop: 12,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  Saved locally to <code>~/.lift/secrets.local.json</code> (never
-                  committed to <code>bundle.json</code>).
-                </div>
+              <div className="secret-editor">
                 {mcp.envKeys.map((key) => (
-                  <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <label style={{ fontSize: 12, fontFamily: 'var(--font-mono)' }}>
-                      {key}
-                    </label>
+                  <label key={key} className="secret-row">
+                    <span>{key}</span>
                     <input
                       type="password"
                       className="input"
-                      placeholder={mcp.maskedEnv[key] ? `Current: ${mcp.maskedEnv[key]}` : 'Enter secret value'}
+                      placeholder={mcp.maskedEnv[key] || t.newValPlaceholder}
                       value={draftEnv[key] ?? ''}
                       onChange={(e) =>
                         setDraftEnv((prev) => ({ ...prev, [key]: e.target.value }))
                       }
                     />
-                  </div>
+                  </label>
                 ))}
-                <div style={{ display: 'flex', gap: 6 }}>
+
+                <div className="secret-new-row">
                   <input
                     className="input"
-                    placeholder="NEW_ENV_KEY"
+                    placeholder={t.newKeyPlaceholder}
                     value={newKey}
                     onChange={(e) => setNewKey(e.target.value)}
                   />
                   <input
                     type="password"
                     className="input"
-                    placeholder="Value"
+                    placeholder={t.newValPlaceholder}
                     value={newVal}
                     onChange={(e) => setNewVal(e.target.value)}
                   />
                 </div>
+
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                   <button
                     type="button"
@@ -182,7 +163,7 @@ export function McpServersTab({
                     onClick={() => handleSave(mcp)}
                   >
                     <Save size={13} />
-                    Save to secrets.local.json
+                    {t.saveSecrets}
                   </button>
                 </div>
               </div>

@@ -1,10 +1,12 @@
 import { Check, Copy, Download, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
+import type { Messages } from '../i18n';
 import type { BundleManifest, SyncReport } from '../types';
 
 interface SyncRemoteTabProps {
   selectedProject: string | null;
   bundle: BundleManifest | null;
+  t: Messages;
   onExportBundle: () => Promise<void>;
   onSyncBundle: (additive: boolean) => Promise<SyncReport>;
 }
@@ -12,6 +14,7 @@ interface SyncRemoteTabProps {
 export function SyncRemoteTab({
   selectedProject,
   bundle,
+  t,
   onExportBundle,
   onSyncBundle,
 }: SyncRemoteTabProps) {
@@ -30,24 +33,17 @@ export function SyncRemoteTab({
   };
 
   if (!selectedProject) {
-    return (
-      <div className="empty">
-        Select a registered project from the left sidebar to export or sync its{' '}
-        <code>.antigravity/bundle.json</code>.
-      </div>
-    );
+    return <div className="empty">{t.syncSelectProject}</div>;
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="card">
         <div className="card-header">
           <div>
-            <h3 className="card-title">Remote & Team Sync Command</h3>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
-              Run this in your project root on any machine or remote devbox to hydrate
-              Skills, verify Plugins, and configure MCPs from{' '}
-              <code>.antigravity/bundle.json</code>.
+            <h3 className="card-title">{t.remoteSyncTitle}</h3>
+            <div className="card-desc" style={{ marginTop: 4 }}>
+              {t.remoteSyncDesc}
             </div>
           </div>
         </div>
@@ -59,8 +55,8 @@ export function SyncRemoteTab({
             className="btn btn-sm"
             onClick={() => copyCommand(strictCmd)}
           >
-            {copiedCmd === strictCmd ? <Check size={13} /> : <Copy size={13} />}
-            {copiedCmd === strictCmd ? 'Copied' : 'Copy'}
+            {copiedCmd === strictCmd ? <Check size={12} /> : <Copy size={12} />}
+            {copiedCmd === strictCmd ? t.copied : t.copy}
           </button>
         </div>
 
@@ -71,63 +67,63 @@ export function SyncRemoteTab({
             className="btn btn-sm"
             onClick={() => copyCommand(additiveCmd)}
           >
-            {copiedCmd === additiveCmd ? <Check size={13} /> : <Copy size={13} />}
-            {copiedCmd === additiveCmd ? 'Copied' : 'Copy'}
+            {copiedCmd === additiveCmd ? <Check size={12} /> : <Copy size={12} />}
+            {copiedCmd === additiveCmd ? t.copied : t.copy}
           </button>
         </div>
       </div>
 
       <div className="card">
         <div className="card-header">
-          <div>
-            <h3 className="card-title">Project Bundle Actions</h3>
+          <div style={{ minWidth: 0 }}>
+            <h3 className="card-title">{t.bundleActionsTitle}</h3>
             <div className="card-meta">{selectedProject}/.antigravity/bundle.json</div>
           </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                try {
-                  await onExportBundle();
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              <Download size={14} />
-              Export bundle.json
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                try {
-                  const res = await onSyncBundle(additive);
-                  setReport(res);
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              <RefreshCw size={14} />
-              Run Sync
-            </button>
-          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onExportBundle();
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <Download size={13} />
+            {t.exportBundle}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                const res = await onSyncBundle(additive);
+                setReport(res);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <RefreshCw size={13} />
+            {t.runSync}
+          </button>
         </div>
 
         <label
           style={{
-            display: 'inline-flex',
+            display: 'flex',
             alignItems: 'center',
             gap: 8,
-            fontSize: 13,
+            fontSize: 12,
             color: 'var(--text-muted)',
-            cursor: 'pointer',
           }}
         >
           <input
@@ -135,24 +131,17 @@ export function SyncRemoteTab({
             checked={additive}
             onChange={(e) => setAdditive(e.target.checked)}
           />
-          Additive mode (keep extra local skills/MCPs instead of stashing in{' '}
-          <code>~/.lift/disabled/</code>)
+          {t.additiveSync}
         </label>
 
-        {report && (
-          <pre className="pre-box">{JSON.stringify(report, null, 2)}</pre>
-        )}
-      </div>
-
-      <div className="card">
-        <h3 className="card-title">Current bundle.json Manifest</h3>
         {bundle ? (
           <pre className="pre-box">{JSON.stringify(bundle, null, 2)}</pre>
         ) : (
-          <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-            No <code>.antigravity/bundle.json</code> found yet. Click{' '}
-            <strong>Export bundle.json</strong> to generate one without secrets.
-          </div>
+          <div className="empty">{t.noBundleYet}</div>
+        )}
+
+        {report && (
+          <pre className="pre-box">{JSON.stringify(report, null, 2)}</pre>
         )}
       </div>
     </div>

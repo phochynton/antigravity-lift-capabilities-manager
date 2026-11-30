@@ -1,17 +1,50 @@
-import { Eye, FileText, X } from 'lucide-react';
-import { useState } from 'react';
+import { Bot, Cpu, Eye, FileText, Terminal, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { fetchSkillContent } from '../api';
-import type { SkillResource } from '../types';
+import type { Messages } from '../i18n';
+import type { SkillInvocationMode, SkillResource } from '../types';
+
+type FilterMode = 'all' | SkillInvocationMode;
 
 interface SkillsTabProps {
   skills: SkillResource[];
   selectedProject: string | null;
+  t: Messages;
   onToggle: (skill: SkillResource) => Promise<void>;
+  onChangeInvocationMode: (
+    skill: SkillResource,
+    nextMode: 'auto' | 'manual',
+  ) => Promise<void>;
 }
 
-export function SkillsTab({ skills, selectedProject, onToggle }: SkillsTabProps) {
+export function SkillsTab({
+  skills,
+  selectedProject,
+  t,
+  onToggle,
+  onChangeInvocationMode,
+}: SkillsTabProps) {
+  const [filter, setFilter] = useState<FilterMode>('all');
   const [preview, setPreview] = useState<{ name: string; content: string } | null>(null);
-  const [busyName, setBusyName] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  const counts = useMemo(() => {
+    let auto = 0;
+    let manual = 0;
+    let builtin = 0;
+    for (const s of skills) {
+      const mode = s.invocationMode ?? 'auto';
+      if (mode === 'auto') auto += 1;
+      else if (mode === 'manual') manual += 1;
+      else builtin += 1;
+    }
+    return { all: skills.length, auto, manual, builtin };
+  }, [skills]);
+
+  const filtered = useMemo(() => {
+    if (filter === 'all') return skills;
+    return skills.filter((s) => (s.invocationMode ?? 'auto') === filter);
+  }, [skills, filter]);
 
   const handlePreview = async (skill: SkillResource) => {
     try {
@@ -19,6 +52,7 @@ export function SkillsTab({ skills, selectedProject, onToggle }: SkillsTabProps)
         name: skill.name,
         scope: skill.scope,
         project: selectedProject,
+        path: skill.path,
       });
       setPreview(data);
     } catch (err) {
@@ -30,75 +64,179 @@ export function SkillsTab({ skills, selectedProject, onToggle }: SkillsTabProps)
   };
 
   const handleToggle = async (skill: SkillResource) => {
-    setBusyName(skill.name);
+    const key = `${skill.path}:${skill.name}`;
+    setBusyKey(key);
     try {
       await onToggle(skill);
     } finally {
-      setBusyName(null);
+      setBusyKey(null);
     }
   };
 
-  if (skills.length === 0) {
-    return (
-      <div className="empty">
-        No skills found in this scope. Install or vendor a skill into{' '}
-        <code>.gemini/skills/</code> or <code>~/.gemini/skills/</code>.
-      </div>
-    );
-  }
+  const handleModeChange = async (skill: SkillResource, nextMode: 'auto' | 'manual') => {
+    const key = `${skill.path}:${skill.name}`;
+    setBusyKey(key);
+    try {
+      await onChangeInvocationMode(skill, nextMode);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const originLabel = (skill: SkillResource): string => {
+    switch (skill.origin) {
+      case 'project':
+        return t.originProject;
+      case 'global':
+        return t.originGlobal;
+      case 'builtin':
+        return t.originBuiltin;
+      case 'plugin':
+        return skill.pluginName ? `${t.originPlugin}: ${skill.pluginName}` : t.originPlugin;
+      case 'workflow':
+        return t.originWorkflow;
+      default:
+        return skill.scope === 'project' ? t.originProject : t.originGlobal;
+    }
+  };
 
   return (
     <>
-      <div className="grid">
-        {skills.map((skill) => (
-          <div key={`${skill.scope}:${skill.name}:${skill.enabled}`} className="card">
-            <div className="card-header">
-              <div>
-                <h3 className="card-title">{skill.name}</h3>
-                <div className="card-meta">{skill.path}</div>
-              </div>
-              <button
-                type="button"
-                className={`switch ${skill.enabled ? 'on' : ''}`}
-                disabled={busyName === skill.name}
-                onClick={() => handleToggle(skill)}
-                aria-label={`Toggle ${skill.name}`}
-                title={
-                  skill.enabled
-                    ? 'Disable (stash safely in ~/.lift/disabled/skills)'
-                    : 'Enable (restore from ~/.lift/disabled/skills)'
-                }
-              >
-                <span className="switch-thumb" />
-              </button>
-            </div>
-
-            <div className="badge-row">
-              <span className="badge accent">{skill.scope}</span>
-              <span className={`badge ${skill.enabled ? 'success' : 'warning'}`}>
-                {skill.enabled ? 'Enabled' : 'Stashed'}
-              </span>
-              {skill.hasSkillMd && (
-                <span className="badge">
-                  <FileText size={11} /> SKILL.md
-                </span>
-              )}
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={!skill.hasSkillMd}
-                onClick={() => handlePreview(skill)}
-              >
-                <Eye size={13} />
-                Preview SKILL.md
-              </button>
-            </div>
-          </div>
-        ))}
+      <div className="filter-pills">
+        <button
+          type="button"
+          className={`pill-btn ${filter === 'all' ? 'active' : ''}`}
+          onClick={() => setFilter('all')}
+        >
+          {t.skillFilterAll} ({counts.all})
+        </button>
+        <button
+          type="button"
+          className={`pill-btn ${filter === 'auto' ? 'active' : ''}`}
+          onClick={() => setFilter('auto')}
+        >
+          <Bot size={12} />
+          {t.skillFilterAuto} ({counts.auto})
+        </button>
+        <button
+          type="button"
+          className={`pill-btn ${filter === 'manual' ? 'active' : ''}`}
+          onClick={() => setFilter('manual')}
+        >
+          <Terminal size={12} />
+          {t.skillFilterManual} ({counts.manual})
+        </button>
+        <button
+          type="button"
+          className={`pill-btn ${filter === 'builtin' ? 'active' : ''}`}
+          onClick={() => setFilter('builtin')}
+        >
+          <Cpu size={12} />
+          {t.skillFilterBuiltin} ({counts.builtin})
+        </button>
       </div>
+
+      {filtered.length === 0 ? (
+        <div className="empty">{t.noSkillsInFilter}</div>
+      ) : (
+        <div className="grid">
+          {filtered.map((skill) => {
+            const key = `${skill.path}:${skill.name}`;
+            const mode: SkillInvocationMode = skill.invocationMode ?? 'auto';
+            const canToggleEnable = skill.writable !== false && mode !== 'builtin';
+            const canSwitchMode = skill.writable !== false && mode !== 'builtin' && skill.hasSkillMd;
+
+            return (
+              <div key={`${key}:${skill.enabled}`} className="card">
+                <div className="card-header">
+                  <div style={{ minWidth: 0 }}>
+                    <h3 className="card-title">{skill.name}</h3>
+                    <div className="card-meta" title={skill.path}>
+                      {skill.path}
+                    </div>
+                  </div>
+                  {canToggleEnable && (
+                    <button
+                      type="button"
+                      className={`switch ${skill.enabled ? 'on' : ''}`}
+                      disabled={busyKey === key}
+                      onClick={() => handleToggle(skill)}
+                      aria-label={`Toggle ${skill.name}`}
+                    >
+                      <span className="switch-thumb" />
+                    </button>
+                  )}
+                </div>
+
+                {skill.description && (
+                  <div className="card-desc">{skill.description}</div>
+                )}
+
+                <div className="badge-row">
+                  <span className="badge accent">{originLabel(skill)}</span>
+                  <span
+                    className={`badge ${
+                      mode === 'auto'
+                        ? 'success'
+                        : mode === 'manual'
+                          ? 'warning'
+                          : ''
+                    }`}
+                  >
+                    {mode === 'auto'
+                      ? t.skillModeAuto
+                      : mode === 'manual'
+                        ? t.skillModeManual
+                        : t.skillModeBuiltin}
+                  </span>
+                  {canToggleEnable && (
+                    <span className={`badge ${skill.enabled ? 'success' : 'warning'}`}>
+                      {skill.enabled ? t.enabled : t.stashed}
+                    </span>
+                  )}
+                </div>
+
+                <div className="card-actions">
+                  {canSwitchMode ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busyKey === key}
+                      onClick={() =>
+                        handleModeChange(skill, mode === 'auto' ? 'manual' : 'auto')
+                      }
+                    >
+                      {mode === 'auto' ? (
+                        <>
+                          <Terminal size={12} /> {t.switchToManual}
+                        </>
+                      ) : (
+                        <>
+                          <Bot size={12} /> {t.switchToAuto}
+                        </>
+                      )}
+                    </button>
+                  ) : (
+                    <span className="readonly-note">{t.readOnlyBuiltin}</span>
+                  )}
+
+                  {skill.hasSkillMd && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => handlePreview(skill)}
+                    >
+                      <Eye size={12} />
+                      <FileText size={12} />
+                      {t.previewSkillMd}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {preview && (
         <div className="modal-backdrop" onClick={() => setPreview(null)}>

@@ -1,13 +1,17 @@
-import { Layers, Puzzle, RefreshCw, Server } from 'lucide-react';
+import { Globe, Layers, Puzzle, RefreshCw, Server } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
   applyProfile,
   exportBundle,
-  fetchProjects,
+  fetchInitState,
   fetchResources,
   registerProject,
+  rescanProjects,
   saveMcpSecrets,
   saveProfile,
+  setLocaleSetting,
+  setSkillInvocationMode,
+  subscribeExtensionEvents,
   syncBundle,
   toggleMcp,
   toggleSkill,
@@ -17,9 +21,11 @@ import { PluginsTab } from './components/PluginsTab';
 import { Sidebar } from './components/Sidebar';
 import { SkillsTab } from './components/SkillsTab';
 import { SyncRemoteTab } from './components/SyncRemoteTab';
+import { detectBrowserLocale, MESSAGES, type SupportedLocale } from './i18n';
 import type {
   LiftProfile,
   McpResource,
+  ProjectInfo,
   ResourcesResponse,
   SkillResource,
 } from './types';
@@ -27,26 +33,20 @@ import type {
 type TabKey = 'skills' | 'plugins' | 'mcps' | 'sync';
 
 export function App() {
-  const [projects, setProjects] = useState<string[]>([]);
+  const [locale, setLocale] = useState<SupportedLocale>(() => detectBrowserLocale());
+  const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [profiles, setProfiles] = useState<LiftProfile[]>([]);
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>('skills');
   const [resources, setResources] = useState<ResourcesResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(
-    null,
-  );
+  const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
+
+  const t = MESSAGES[locale];
 
   const showToast = useCallback((message: string, error = false) => {
     setToast({ message, error });
     setTimeout(() => setToast(null), 3200);
-  }, []);
-
-  const loadSidebar = useCallback(async () => {
-    const data = await fetchProjects();
-    setProjects(data.projects);
-    setProfiles(data.profiles);
-    return data.projects;
   }, []);
 
   const loadResources = useCallback(async (project: string | null) => {
@@ -58,16 +58,18 @@ export function App() {
     let mounted = true;
     (async () => {
       try {
-        const projs = await loadSidebar();
-        const initialProject = projs[0] ?? null;
-        if (mounted) {
-          setSelectedProject(initialProject);
-          await loadResources(initialProject);
-        }
+        const init = await fetchInitState();
+        if (!mounted) return;
+        setLocale(init.locale);
+        setProjects(init.projects);
+        setProfiles(init.profiles);
+        const initialProject = init.activeWorkspace ?? init.projects[0]?.path ?? null;
+        setSelectedProject(initialProject);
+        await loadResources(initialProject);
       } catch (err) {
         if (mounted) {
           showToast(
-            err instanceof Error ? err.message : 'Failed to load dashboard',
+            err instanceof Error ? err.message : 'Failed to load Lift panel',
             true,
           );
         }
@@ -75,10 +77,20 @@ export function App() {
         if (mounted) setLoading(false);
       }
     })();
+
+    const unsub = subscribeExtensionEvents((event, data) => {
+      if (event === 'projectsUpdated' && Array.isArray(data.projects)) {
+        setProjects(data.projects as ProjectInfo[]);
+      } else if (event === 'localeUpdated' && (data.locale === 'zh-TW' || data.locale === 'en')) {
+        setLocale(data.locale);
+      }
+    });
+
     return () => {
       mounted = false;
+      unsub();
     };
-  }, [loadResources, loadSidebar, showToast]);
+  }, [loadResources, showToast]);
 
   const handleSelectProject = async (project: string | null) => {
     setSelectedProject(project);
@@ -89,23 +101,35 @@ export function App() {
     }
   };
 
+  const handleRescanProjects = async () => {
+    try {
+      const data = await rescanProjects();
+      setProjects(data.projects);
+      setProfiles(data.profiles);
+      showToast(t.toastProjectsRescanned);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Scan failed', true);
+    }
+  };
+
   const handleRegisterProject = async (path: string) => {
     try {
       const data = await registerProject(path);
       setProjects(data.projects);
-      setSelectedProject(path);
-      await loadResources(path);
-      showToast('Project registered');
+      setSelectedProject(data.registeredPath);
+      await loadResources(data.registeredPath);
+      showToast(t.toastProjectAdded);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to register project', true);
+      showToast(err instanceof Error ? err.message : 'Failed to add project', true);
     }
   };
 
   const handleSaveProfile = async (name: string) => {
     try {
       await saveProfile({ name, project: selectedProject });
-      await loadSidebar();
-      showToast(`Saved profile "${name}"`);
+      const data = await rescanProjects();
+      setProfiles(data.profiles);
+      showToast(`${t.saveBtn}: ${name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to save profile', true);
     }
@@ -116,9 +140,18 @@ export function App() {
     try {
       await applyProfile({ name, project: selectedProject });
       await loadResources(selectedProject);
-      showToast(`Applied profile "${name}" to project bundle`);
+      showToast(`${t.applyBtn}: ${name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to apply profile', true);
+    }
+  };
+
+  const handleChangeLocale = async (nextLocale: SupportedLocale) => {
+    setLocale(nextLocale);
+    try {
+      await setLocaleSetting(nextLocale);
+    } catch {
+      // Ignore if running in standalone preview
     }
   };
 
@@ -129,15 +162,28 @@ export function App() {
         scope: skill.scope,
         project: selectedProject,
         enable: !skill.enabled,
+        path: skill.path,
       });
       await loadResources(selectedProject);
-      showToast(
-        skill.enabled
-          ? `Stashed "${skill.name}" to ~/.lift/disabled/skills`
-          : `Restored "${skill.name}"`,
-      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to toggle skill', true);
+    }
+  };
+
+  const handleChangeInvocationMode = async (
+    skill: SkillResource,
+    nextMode: 'auto' | 'manual',
+  ) => {
+    try {
+      await setSkillInvocationMode({
+        path: skill.path,
+        mode: nextMode,
+        writable: skill.writable,
+      });
+      await loadResources(selectedProject);
+      showToast(`${t.toastModeUpdated}: ${skill.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update skill mode', true);
     }
   };
 
@@ -145,11 +191,6 @@ export function App() {
     try {
       await toggleMcp({ name: mcp.name, enable: !mcp.enabled });
       await loadResources(selectedProject);
-      showToast(
-        mcp.enabled
-          ? `Stashed "${mcp.name}" to ~/.lift/disabled/mcps`
-          : `Restored "${mcp.name}"`,
-      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to toggle MCP', true);
     }
@@ -159,7 +200,7 @@ export function App() {
     try {
       await saveMcpSecrets({ project: selectedProject, env });
       await loadResources(selectedProject);
-      showToast('Secrets saved to ~/.lift/secrets.local.json');
+      showToast(t.toastSecretsSaved);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to save secrets', true);
     }
@@ -170,7 +211,7 @@ export function App() {
     try {
       await exportBundle({ project: selectedProject });
       await loadResources(selectedProject);
-      showToast('Exported .antigravity/bundle.json');
+      showToast(t.toastBundleExported);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to export bundle', true);
     }
@@ -186,87 +227,95 @@ export function App() {
       allowMissingEnv: true,
     });
     await loadResources(selectedProject);
-    showToast(res.ok ? 'Sync completed' : 'Sync completed with warnings', !res.ok);
+    showToast(res.ok ? t.syncComplete : t.syncWarnings, !res.ok);
     return res.report;
   };
 
   return (
-    <div className="layout">
+    <div className="panel-layout">
       <Sidebar
         projects={projects}
         profiles={profiles}
         selectedProject={selectedProject}
+        locale={locale}
+        t={t}
         onSelectProject={handleSelectProject}
+        onRescanProjects={handleRescanProjects}
         onRegisterProject={handleRegisterProject}
         onSaveProfile={handleSaveProfile}
         onApplyProfile={handleApplyProfile}
+        onChangeLocale={handleChangeLocale}
       />
 
-      <main className="main">
-        <header className="topbar">
-          <div className="topbar-header">
-            <div>
-              <h1 className="context-title">
-                {selectedProject
-                  ? selectedProject.split('/').filter(Boolean).pop() ?? selectedProject
-                  : 'Global Scope'}
-              </h1>
-              <div className="context-path">
-                {selectedProject ?? '~/.gemini'}
-              </div>
+      <main className="panel-main">
+        {resources?.projectInfo && (
+          <div className={`context-banner ${resources.projectInfo.inheritsGlobal ? 'warn' : 'ok'}`}>
+            <div className="context-banner-title">
+              <Globe size={13} />
+              <span>
+                {resources.projectInfo.inheritsGlobal
+                  ? t.inheritsGlobalBadge
+                  : `${t.projectConfigBadge} (${resources.projectInfo.detectedDirs.join(', ')})`}
+              </span>
             </div>
+            {resources.projectInfo.inheritsGlobal && (
+              <div className="context-banner-desc">{t.inheritsGlobalHint}</div>
+            )}
           </div>
+        )}
 
-          <nav className="tabs">
-            <button
-              type="button"
-              className={`tab-btn ${activeTab === 'skills' ? 'active' : ''}`}
-              onClick={() => setActiveTab('skills')}
-            >
-              <Layers size={15} />
-              Skills ({resources?.skills.length ?? 0})
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${activeTab === 'plugins' ? 'active' : ''}`}
-              onClick={() => setActiveTab('plugins')}
-            >
-              <Puzzle size={15} />
-              Plugins ({resources?.plugins.length ?? 0})
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${activeTab === 'mcps' ? 'active' : ''}`}
-              onClick={() => setActiveTab('mcps')}
-            >
-              <Server size={15} />
-              MCP Servers ({resources?.mcps.length ?? 0})
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${activeTab === 'sync' ? 'active' : ''}`}
-              onClick={() => setActiveTab('sync')}
-            >
-              <RefreshCw size={15} />
-              Sync & Remote
-            </button>
-          </nav>
-        </header>
+        <nav className="tabs">
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === 'skills' ? 'active' : ''}`}
+            onClick={() => setActiveTab('skills')}
+          >
+            <Layers size={13} />
+            {t.tabSkills} ({resources?.skills.length ?? 0})
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === 'plugins' ? 'active' : ''}`}
+            onClick={() => setActiveTab('plugins')}
+          >
+            <Puzzle size={13} />
+            {t.tabPlugins} ({resources?.plugins.length ?? 0})
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === 'mcps' ? 'active' : ''}`}
+            onClick={() => setActiveTab('mcps')}
+          >
+            <Server size={13} />
+            {t.tabMcps} ({resources?.mcps.length ?? 0})
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === 'sync' ? 'active' : ''}`}
+            onClick={() => setActiveTab('sync')}
+          >
+            <RefreshCw size={13} />
+            {t.tabSync}
+          </button>
+        </nav>
 
         <section className="content">
           {loading || !resources ? (
-            <div className="empty">Loading Lift dashboard…</div>
+            <div className="empty">{t.loading}</div>
           ) : activeTab === 'skills' ? (
             <SkillsTab
               skills={resources.skills}
               selectedProject={selectedProject}
+              t={t}
               onToggle={handleToggleSkill}
+              onChangeInvocationMode={handleChangeInvocationMode}
             />
           ) : activeTab === 'plugins' ? (
-            <PluginsTab plugins={resources.plugins} />
+            <PluginsTab plugins={resources.plugins} t={t} />
           ) : activeTab === 'mcps' ? (
             <McpServersTab
               mcps={resources.mcps}
+              t={t}
               onToggle={handleToggleMcp}
               onSaveSecrets={handleSaveSecrets}
             />
@@ -274,6 +323,7 @@ export function App() {
             <SyncRemoteTab
               selectedProject={selectedProject}
               bundle={resources.bundle}
+              t={t}
               onExportBundle={handleExportBundle}
               onSyncBundle={handleSyncBundle}
             />

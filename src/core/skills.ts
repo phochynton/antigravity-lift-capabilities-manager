@@ -1,15 +1,36 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import type { ResourceScope, SkillEntry } from './types.js';
+import type {
+  ResourceScope,
+  SkillEntry,
+  SkillInvocationMode,
+  SkillOrigin,
+} from './types.js';
+
+export const DEFAULT_BUILTIN_SKILLS_ROOT = '/opt/antigravity/builtin/skills';
 
 export interface InstalledSkill {
   name: string;
   path: string;
   scope: ResourceScope;
   hasSkillMd: boolean;
+  origin?: SkillOrigin;
+  invocationMode?: SkillInvocationMode;
+  description?: string;
+  writable?: boolean;
+  pluginName?: string;
+  disableModelInvocation?: boolean;
+  userInvocable?: boolean;
+}
+
+export interface ParsedSkillFrontmatter {
+  name?: string;
+  description?: string;
+  disableModelInvocation: boolean;
+  userInvocable: boolean;
 }
 
 export interface CommandResult {
@@ -169,9 +190,140 @@ export const defaultCommandRunner: CommandRunner = (cmd, args, opts) =>
     );
   });
 
+function stripYamlQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+export function parseSkillFrontmatter(markdown: string): ParsedSkillFrontmatter {
+  const normalized = markdown.replace(/\r\n/g, '\n');
+  const match = normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+  if (!match) {
+    return { disableModelInvocation: false, userInvocable: true };
+  }
+
+  const lines = match[1].split('\n');
+  let name: string | undefined;
+  let description: string | undefined;
+  let disableModelInvocation = false;
+  let userInvocable = true;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const kvMatch = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (!kvMatch) {
+      continue;
+    }
+    const key = kvMatch[1];
+    const rawVal = kvMatch[2].trim();
+
+    if (rawVal === '>' || rawVal === '>-' || rawVal === '|' || rawVal === '|-') {
+      const blockLines: string[] = [];
+      while (i + 1 < lines.length && /^[ \t]+/.test(lines[i + 1])) {
+        i += 1;
+        blockLines.push(lines[i].trim());
+      }
+      const joined = blockLines.join(' ').trim();
+      if (key === 'description' && joined) {
+        description = joined;
+      } else if (key === 'name' && joined) {
+        name = joined;
+      }
+      continue;
+    }
+
+    const val = stripYamlQuotes(rawVal);
+    if (key === 'name' && val) {
+      name = val;
+    } else if (key === 'description' && val) {
+      description = val;
+    } else if (key === 'disable-model-invocation') {
+      disableModelInvocation = val.toLowerCase() === 'true';
+    } else if (key === 'user-invocable') {
+      userInvocable = val.toLowerCase() !== 'false';
+    }
+  }
+
+  return {
+    name,
+    description,
+    disableModelInvocation,
+    userInvocable,
+  };
+}
+
+export async function setSkillInvocationMode(opts: {
+  skillPath: string;
+  mode: 'auto' | 'manual';
+  writable?: boolean;
+}): Promise<void> {
+  if (opts.writable === false) {
+    throw new Error('Cannot change invocation mode for read-only built-in or plugin skill');
+  }
+  const resolved = resolve(opts.skillPath);
+  if (
+    resolved.startsWith('/opt/antigravity/builtin/') ||
+    resolved.startsWith('/opt/antigravity/plugins/')
+  ) {
+    throw new Error('Cannot change invocation mode for read-only built-in or plugin skill');
+  }
+
+  const targetFile = resolved.endsWith('.md') ? resolved : join(resolved, SKILL_MD);
+  let raw: string;
+  try {
+    raw = await readFile(targetFile, 'utf8');
+  } catch (err) {
+    if (isEnoent(err)) {
+      throw new Error(`SKILL.md not found at ${targetFile}`);
+    }
+    throw err;
+  }
+
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  const normalized = raw.replace(/\r\n/g, '\n');
+  const match = normalized.match(/^---\n([\s\S]*?)\n---(\n[\s\S]*)?$/);
+
+  let updated: string;
+  if (!match) {
+    if (opts.mode === 'manual') {
+      updated = `---\ndisable-model-invocation: true\n---\n${normalized}`;
+    } else {
+      updated = normalized;
+    }
+  } else {
+    const fmLines = match[1].split('\n').filter((line) => !/^disable-model-invocation\s*:/.test(line));
+    if (opts.mode === 'manual') {
+      fmLines.push('disable-model-invocation: true');
+    }
+    const body = match[2] ?? '\n';
+    updated = `---\n${fmLines.join('\n')}\n---${body}`;
+  }
+
+  const finalContent = eol === '\r\n' ? updated.replace(/\n/g, '\r\n') : updated;
+  const dir = dirname(targetFile);
+  const tmpPath = join(dir, `.tmp-skill-${process.pid}-${Date.now()}`);
+  try {
+    await writeFile(tmpPath, finalContent, 'utf8');
+    await rename(tmpPath, targetFile);
+  } catch (err) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
 async function scanSkillsRoot(
   rootDir: string,
   scope: ResourceScope,
+  meta: { origin: SkillOrigin; writable: boolean; pluginName?: string } = {
+    origin: scope,
+    writable: true,
+  },
 ): Promise<InstalledSkill[]> {
   let entries;
   try {
@@ -185,17 +337,96 @@ async function scanSkillsRoot(
 
   const results: InstalledSkill[] = [];
   for (const entry of entries) {
+    if (entry.name.startsWith('.')) {
+      continue;
+    }
     const fullPath = join(rootDir, entry.name);
     const dir = entry.isDirectory() || (entry.isSymbolicLink() && (await isDirectory(fullPath)));
     if (!dir) {
       continue;
     }
-    const hasSkillMd = await isFile(join(fullPath, SKILL_MD));
+    const skillMdPath = join(fullPath, SKILL_MD);
+    const hasSkillMd = await isFile(skillMdPath);
+    let parsed: ParsedSkillFrontmatter = {
+      disableModelInvocation: false,
+      userInvocable: true,
+    };
+    if (hasSkillMd) {
+      try {
+        const content = await readFile(skillMdPath, 'utf8');
+        parsed = parseSkillFrontmatter(content);
+      } catch {
+        // Ignore unreadable SKILL.md
+      }
+    }
+
+    const invocationMode: SkillInvocationMode =
+      meta.origin === 'builtin' || meta.origin === 'plugin'
+        ? 'builtin'
+        : parsed.disableModelInvocation
+          ? 'manual'
+          : 'auto';
+
     results.push({
       name: entry.name,
       path: fullPath,
       scope,
       hasSkillMd,
+      origin: meta.origin,
+      invocationMode,
+      description: parsed.description,
+      writable: meta.writable,
+      ...(meta.pluginName ? { pluginName: meta.pluginName } : {}),
+      disableModelInvocation: parsed.disableModelInvocation,
+      userInvocable: parsed.userInvocable,
+    });
+  }
+  return results;
+}
+
+async function scanWorkflowsRoot(
+  rootDir: string,
+): Promise<InstalledSkill[]> {
+  let entries;
+  try {
+    entries = await readdir(rootDir, { withFileTypes: true });
+  } catch (err) {
+    if (isEnoent(err)) {
+      return [];
+    }
+    throw err;
+  }
+
+  const results: InstalledSkill[] = [];
+  for (const entry of entries) {
+    if (!entry.name.endsWith('.md') || entry.name.startsWith('.')) {
+      continue;
+    }
+    const fullPath = join(rootDir, entry.name);
+    if (!(await isFile(fullPath))) {
+      continue;
+    }
+    let parsed: ParsedSkillFrontmatter = {
+      disableModelInvocation: true,
+      userInvocable: true,
+    };
+    try {
+      const content = await readFile(fullPath, 'utf8');
+      parsed = parseSkillFrontmatter(content);
+    } catch {
+      // Ignore unreadable workflow
+    }
+    results.push({
+      name: entry.name.slice(0, -'.md'.length),
+      path: fullPath,
+      scope: 'project',
+      hasSkillMd: true,
+      origin: 'workflow',
+      invocationMode: 'manual',
+      description: parsed.description,
+      writable: false,
+      disableModelInvocation: true,
+      userInvocable: true,
     });
   }
   return results;
@@ -204,13 +435,20 @@ async function scanSkillsRoot(
 export async function listSkills(opts: {
   projectDir?: string;
   geminiHome: string;
+  agentsHome?: string;
 }): Promise<InstalledSkill[]> {
-  const roots: Array<{ dir: string; scope: ResourceScope }> = [];
+  const roots: Array<{ dir: string; scope: ResourceScope; origin: SkillOrigin }> = [];
   if (opts.projectDir) {
-    roots.push({ dir: join(opts.projectDir, '.gemini', 'skills'), scope: 'project' });
-    roots.push({ dir: join(opts.projectDir, '.agent', 'skills'), scope: 'project' });
+    roots.push({ dir: join(opts.projectDir, '.agents', 'skills'), scope: 'project', origin: 'project' });
+    roots.push({ dir: join(opts.projectDir, '.gemini', 'skills'), scope: 'project', origin: 'project' });
+    roots.push({ dir: join(opts.projectDir, '.agent', 'skills'), scope: 'project', origin: 'project' });
   }
-  roots.push({ dir: join(opts.geminiHome, 'skills'), scope: 'global' });
+  roots.push({ dir: join(opts.geminiHome, 'antigravity', 'skills'), scope: 'global', origin: 'global' });
+  roots.push({ dir: join(opts.geminiHome, 'antigravity-cli', 'skills'), scope: 'global', origin: 'global' });
+  roots.push({ dir: join(opts.geminiHome, 'skills'), scope: 'global', origin: 'global' });
+  if (opts.agentsHome) {
+    roots.push({ dir: join(opts.agentsHome, 'skills'), scope: 'global', origin: 'global' });
+  }
 
   const seenPaths = new Set<string>();
   const allSkills: InstalledSkill[] = [];
@@ -220,10 +458,87 @@ export async function listSkills(opts: {
       continue;
     }
     seenPaths.add(resolvedRoot);
-    const skills = await scanSkillsRoot(root.dir, root.scope);
+    const skills = await scanSkillsRoot(root.dir, root.scope, {
+      origin: root.origin,
+      writable: true,
+    });
     allSkills.push(...skills);
   }
   return allSkills;
+}
+
+export async function listAllCallableSkills(opts: {
+  projectDir?: string;
+  geminiHome: string;
+  agentsHome?: string;
+  builtinSkillsRoot?: string;
+  pluginsRoot?: string;
+}): Promise<InstalledSkill[]> {
+  const baseSkills = await listSkills({
+    projectDir: opts.projectDir,
+    geminiHome: opts.geminiHome,
+    agentsHome: opts.agentsHome,
+  });
+
+  const all: InstalledSkill[] = [...baseSkills];
+  const seenPaths = new Set<string>(baseSkills.map((s) => resolve(s.path)));
+
+  if (opts.projectDir) {
+    const workflowDirs = [
+      join(opts.projectDir, '.agents', 'workflows'),
+      join(opts.projectDir, '.agent', 'workflows'),
+    ];
+    for (const wfDir of workflowDirs) {
+      const workflows = await scanWorkflowsRoot(wfDir);
+      for (const wf of workflows) {
+        const key = resolve(wf.path);
+        if (!seenPaths.has(key)) {
+          seenPaths.add(key);
+          all.push(wf);
+        }
+      }
+    }
+  }
+
+  const builtinRoot = opts.builtinSkillsRoot ?? DEFAULT_BUILTIN_SKILLS_ROOT;
+  const builtinSkills = await scanSkillsRoot(builtinRoot, 'global', {
+    origin: 'builtin',
+    writable: false,
+  });
+  for (const bs of builtinSkills) {
+    const key = resolve(bs.path);
+    if (!seenPaths.has(key)) {
+      seenPaths.add(key);
+      all.push(bs);
+    }
+  }
+
+  if (opts.pluginsRoot) {
+    let pluginEntries: string[] = [];
+    try {
+      pluginEntries = await readdir(opts.pluginsRoot);
+    } catch {
+      pluginEntries = [];
+    }
+    for (const pluginName of pluginEntries.sort()) {
+      if (pluginName.startsWith('.')) continue;
+      const pluginSkillsDir = join(opts.pluginsRoot, pluginName, 'skills');
+      const pluginSkills = await scanSkillsRoot(pluginSkillsDir, 'global', {
+        origin: 'plugin',
+        writable: false,
+        pluginName,
+      });
+      for (const ps of pluginSkills) {
+        const key = resolve(ps.path);
+        if (!seenPaths.has(key)) {
+          seenPaths.add(key);
+          all.push(ps);
+        }
+      }
+    }
+  }
+
+  return all;
 }
 
 export async function installSkillFromLocal(opts: {
