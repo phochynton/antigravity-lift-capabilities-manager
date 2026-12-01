@@ -61,6 +61,7 @@ import {
   getLiftHome,
   loadProfile,
   readLocalSecrets,
+  readRegistry,
   registerProject,
   saveProfile,
   writeLocalSecrets,
@@ -505,7 +506,23 @@ export async function dispatchApi(
           readMergedMcpConfigWithSource(mcpPaths),
           listDisabledMcps(paths.liftHome),
           readLocalSecrets(paths.liftHome),
-          projectDir ? inspectProjectConfig(projectDir, 'workspace') : Promise.resolve(null),
+          projectDir
+            ? existsSync(projectDir)
+              ? inspectProjectConfig(projectDir, 'workspace')
+              : readRegistry(paths.liftHome).then((reg) => {
+                  const saved = reg.projectDetails?.[projectDir];
+                  return saved
+                    ? {
+                        path: projectDir,
+                        name: saved.name,
+                        hasProjectConfig: saved.hasProjectConfig,
+                        inheritsGlobal: saved.inheritsGlobal,
+                        detectedDirs: saved.detectedDirs,
+                        source: saved.source,
+                      }
+                    : inspectProjectConfig(projectDir, 'workspace');
+                })
+            : Promise.resolve(null),
         ]);
 
         let bundle: BundleManifest | null = null;

@@ -114,4 +114,60 @@ describe('Project Detection & Folder Settings', () => {
     const paths = projects.map((p) => p.path);
     expect(paths.indexOf(wsNewProj)).toBeLessThan(paths.indexOf(wsOldProj));
   });
+
+  it('auto-loads full project name from bundle.json, package.json, pyproject.toml, and Cargo.toml', async () => {
+    const pkgProj = makeTempDir('lift-pkg-');
+    writeFileSync(
+      join(pkgProj, 'package.json'),
+      JSON.stringify({ name: '@my-org/very-long-package-name' }),
+      'utf8',
+    );
+    const pkgInfo = await inspectProjectConfig(pkgProj, 'workspace');
+    expect(pkgInfo.name).toBe('@my-org/very-long-package-name');
+
+    // bundle.json takes precedence over package.json
+    mkdirSync(join(pkgProj, '.antigravity'), { recursive: true });
+    writeFileSync(
+      join(pkgProj, '.antigravity', 'bundle.json'),
+      JSON.stringify({ name: 'bundle-custom-name', skills: [], plugins: [], mcps: [] }),
+      'utf8',
+    );
+    const bundleInfo = await inspectProjectConfig(pkgProj, 'workspace');
+    expect(bundleInfo.name).toBe('bundle-custom-name');
+
+    const pyProj = makeTempDir('lift-py-');
+    writeFileSync(join(pyProj, 'pyproject.toml'), '[project]\nname = "my-python-app"\n', 'utf8');
+    expect((await inspectProjectConfig(pyProj, 'workspace')).name).toBe('my-python-app');
+
+    const cargoProj = makeTempDir('lift-cargo-');
+    writeFileSync(join(cargoProj, 'Cargo.toml'), '[package]\nname = "my-rust-crate"\n', 'utf8');
+    expect((await inspectProjectConfig(cargoProj, 'workspace')).name).toBe('my-rust-crate');
+  });
+
+  it('persists detected conversation projects and preserves projects without local folders', async () => {
+    const liftHome = makeTempDir('lift-home-');
+    const emptyStorageDir = makeTempDir('lift-empty-storage-');
+    const wsProj = makeTempDir('lift-ws-persist-');
+    writeFileSync(join(wsProj, 'package.json'), JSON.stringify({ name: '@team/chat-project' }), 'utf8');
+
+    // First detection persists to registry.json
+    const first = await scanLocalProjects({
+      workspaceFolders: [wsProj],
+      antigravityStorageDirs: [emptyStorageDir],
+      liftHome,
+    });
+    expect(first.find((p) => p.path === wsProj)?.name).toBe('@team/chat-project');
+
+    // Remove the folder from disk; subsequent scan without workspaceFolders should still preserve it
+    rmSync(wsProj, { recursive: true, force: true });
+    const second = await scanLocalProjects({
+      workspaceFolders: [],
+      antigravityStorageDirs: [emptyStorageDir],
+      liftHome,
+    });
+    const preserved = second.find((p) => p.path === wsProj);
+    expect(preserved).toBeDefined();
+    expect(preserved?.name).toBe('@team/chat-project');
+    expect(preserved?.source).toBe('registered');
+  });
 });

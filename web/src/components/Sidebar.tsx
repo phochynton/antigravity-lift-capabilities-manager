@@ -1,4 +1,4 @@
-import { Bookmark, FolderGit2, Globe, Plus, RefreshCw, Sparkles } from 'lucide-react';
+import { Bookmark, FolderGit2, Globe, MessageSquareText, Plus, Sparkles } from 'lucide-react';
 import { useState } from 'react';
 import type { Messages } from '../i18n';
 import type { LiftProfile, ProjectInfo } from '../types';
@@ -9,7 +9,6 @@ interface SidebarProps {
   selectedProject: string | null;
   t: Messages;
   onSelectProject: (project: string | null) => void;
-  onRescanProjects: () => Promise<void>;
   onRegisterProject: (path: string) => Promise<void>;
   onSaveProfile: (name: string) => Promise<void>;
   onApplyProfile: (name: string) => Promise<void>;
@@ -21,7 +20,6 @@ export function Sidebar({
   selectedProject,
   t,
   onSelectProject,
-  onRescanProjects,
   onRegisterProject,
   onSaveProfile,
   onApplyProfile,
@@ -31,7 +29,6 @@ export function Sidebar({
   const [addingProfile, setAddingProfile] = useState(false);
   const [profileName, setProfileName] = useState('');
   const [showProfiles, setShowProfiles] = useState(false);
-  const [scanning, setScanning] = useState(false);
 
   const handleAddProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,15 +44,6 @@ export function Sidebar({
     await onSaveProfile(profileName.trim());
     setProfileName('');
     setAddingProfile(false);
-  };
-
-  const handleRescan = async () => {
-    setScanning(true);
-    try {
-      await onRescanProjects();
-    } finally {
-      setScanning(false);
-    }
   };
 
   const sourceTag = (proj: ProjectInfo): string => {
@@ -87,19 +75,10 @@ export function Sidebar({
             <button
               type="button"
               className="btn btn-sm"
-              onClick={handleRescan}
-              disabled={scanning}
-              title={t.rescanProjects}
-            >
-              <RefreshCw size={11} className={scanning ? 'spin' : ''} />
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
               onClick={() => setAddingProject((v) => !v)}
               title={t.addProject}
             >
-              <Plus size={11} />
+              <Plus size={12} />
             </button>
             <button
               type="button"
@@ -107,9 +86,14 @@ export function Sidebar({
               onClick={() => setShowProfiles((v) => !v)}
               title={t.profiles}
             >
-              <Bookmark size={11} />
+              <Bookmark size={12} />
             </button>
           </div>
+        </div>
+
+        <div className="project-load-hint" role="note">
+          <MessageSquareText size={13} style={{ flexShrink: 0 }} aria-hidden="true" />
+          <span>{t.readChatProjectHint}</span>
         </div>
 
         {addingProject && (
@@ -133,8 +117,8 @@ export function Sidebar({
             onClick={() => onSelectProject(null)}
           >
             <span className="nav-item-label">
-              <Globe size={13} />
-              <span>{t.globalScope}</span>
+              <Globe size={14} style={{ flexShrink: 0 }} />
+              <span className="nav-item-text">{t.globalScope}</span>
             </span>
           </button>
 
@@ -147,11 +131,11 @@ export function Sidebar({
                 type="button"
                 className={`nav-item ${selectedProject === proj.path ? 'active' : ''}`}
                 onClick={() => onSelectProject(proj.path)}
-                title={proj.path}
+                title={`${proj.name}\n${proj.path}`}
               >
                 <span className="nav-item-label">
-                  <FolderGit2 size={13} />
-                  <span>{proj.name}</span>
+                  <FolderGit2 size={14} style={{ flexShrink: 0 }} />
+                  <span className="nav-item-text">{proj.name}</span>
                 </span>
                 <span className="nav-item-badges">
                   <span className="mini-tag">{sourceTag(proj)}</span>

@@ -1,7 +1,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { readRegistry } from './state.js';
+import { readRegistry, upsertProjectRegistry } from './state.js';
 
 export interface ProjectInfo {
   path: string;
@@ -33,6 +33,72 @@ async function isFile(targetPath: string): Promise<boolean> {
   }
 }
 
+function extractTomlSectionName(raw: string, sectionHeader: string): string | null {
+  const lines = raw.split(/\r?\n/);
+  let inSection = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (trimmed.startsWith('[')) {
+      inSection = trimmed === `[${sectionHeader}]`;
+      continue;
+    }
+    if (inSection) {
+      const match = /^name\s*=\s*["']([^"']+)["']/.exec(trimmed);
+      if (match?.[1]?.trim()) {
+        return match[1].trim();
+      }
+    }
+  }
+  return null;
+}
+
+export async function resolveProjectName(projectDir: string): Promise<string> {
+  const resolved = resolve(projectDir);
+
+  // 1. .antigravity/bundle.json -> name
+  try {
+    const raw = await readFile(join(resolved, '.antigravity', 'bundle.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { name?: unknown };
+    if (typeof parsed.name === 'string' && parsed.name.trim()) {
+      return parsed.name.trim();
+    }
+  } catch {
+    // ignore missing/invalid bundle.json
+  }
+
+  // 2. package.json -> name (keep full name)
+  try {
+    const raw = await readFile(join(resolved, 'package.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { name?: unknown };
+    if (typeof parsed.name === 'string' && parsed.name.trim()) {
+      return parsed.name.trim();
+    }
+  } catch {
+    // ignore missing/invalid package.json
+  }
+
+  // 3. pyproject.toml -> [project] name
+  try {
+    const raw = await readFile(join(resolved, 'pyproject.toml'), 'utf8');
+    const name = extractTomlSectionName(raw, 'project');
+    if (name) return name;
+  } catch {
+    // ignore missing pyproject.toml
+  }
+
+  // 4. Cargo.toml -> [package] name
+  try {
+    const raw = await readFile(join(resolved, 'Cargo.toml'), 'utf8');
+    const name = extractTomlSectionName(raw, 'package');
+    if (name) return name;
+  } catch {
+    // ignore missing Cargo.toml
+  }
+
+  return basename(resolved) || resolved;
+}
+
 export async function inspectProjectConfig(
   projectDir: string,
   source: ProjectInfo['source'] = 'antigravity',
@@ -52,9 +118,10 @@ export async function inspectProjectConfig(
   }
 
   const hasProjectConfig = detectedDirs.length > 0;
+  const name = await resolveProjectName(resolved);
   return {
     path: resolved,
-    name: basename(resolved) || resolved,
+    name,
     hasProjectConfig,
     inheritsGlobal: !hasProjectConfig,
     detectedDirs,
@@ -268,10 +335,10 @@ export async function scanLocalProjects(opts: {
   const byPath = new Map<string, ProjectInfo['source']>();
 
   for (const ws of opts.workspaceFolders ?? []) {
-    const resolved = resolve(ws);
-    if (await isDir(resolved)) {
-      byPath.set(resolved, 'workspace');
-    }
+    const trimmed = ws.trim();
+    if (!trimmed) continue;
+    const resolved = resolve(trimmed);
+    byPath.set(resolved, 'workspace');
   }
 
   const antigravityProjects = await readAntigravityRecentProjects(
@@ -286,14 +353,41 @@ export async function scanLocalProjects(opts: {
   const registry = await readRegistry(opts.liftHome);
   for (const reg of registry.projects) {
     const resolved = resolve(reg);
-    if (!byPath.has(resolved) && (await isDir(resolved))) {
+    if (!byPath.has(resolved)) {
       byPath.set(resolved, 'registered');
     }
   }
 
   const results: ProjectInfo[] = [];
   for (const [projPath, source] of byPath.entries()) {
-    results.push(await inspectProjectConfig(projPath, source));
+    if (await isDir(projPath)) {
+      results.push(await inspectProjectConfig(projPath, source));
+    } else {
+      const saved = registry.projectDetails?.[projPath];
+      results.push(
+        saved
+          ? {
+              path: projPath,
+              name: saved.name,
+              hasProjectConfig: saved.hasProjectConfig,
+              inheritsGlobal: saved.inheritsGlobal,
+              detectedDirs: saved.detectedDirs,
+              source,
+            }
+          : {
+              path: projPath,
+              name: basename(projPath) || projPath,
+              hasProjectConfig: false,
+              inheritsGlobal: true,
+              detectedDirs: [],
+              source,
+            },
+      );
+    }
+  }
+
+  if (results.length > 0) {
+    await upsertProjectRegistry(opts.liftHome, results);
   }
 
   const priority: Record<ProjectInfo['source'], number> = {

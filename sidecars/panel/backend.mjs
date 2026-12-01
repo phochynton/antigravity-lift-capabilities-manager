@@ -1419,9 +1419,13 @@ function validateProfileName(name) {
 async function readRegistry(liftHome) {
   const filePath = join4(liftHome, REGISTRY_FILE);
   const data = await readJsonFile(filePath, { projects: [] });
-  return {
+  const registry = {
     projects: Array.isArray(data.projects) ? data.projects : []
   };
+  if (data.projectDetails && typeof data.projectDetails === "object") {
+    registry.projectDetails = data.projectDetails;
+  }
+  return registry;
 }
 async function registerProject(liftHome, projectPath) {
   const normalized = resolve3(projectPath);
@@ -1430,6 +1434,41 @@ async function registerProject(liftHome, projectPath) {
     registry.projects.push(normalized);
   }
   await atomicWriteJson2(join4(liftHome, REGISTRY_FILE), registry);
+  return registry;
+}
+async function upsertProjectRegistry(liftHome, items) {
+  if (items.length === 0) {
+    return readRegistry(liftHome);
+  }
+  const registry = await readRegistry(liftHome);
+  const details = { ...registry.projectDetails ?? {} };
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  let changed = false;
+  for (const item of items) {
+    const normalized = resolve3(item.path);
+    if (!registry.projects.includes(normalized)) {
+      registry.projects.push(normalized);
+      changed = true;
+    }
+    const prev = details[normalized];
+    const nextMeta = {
+      path: normalized,
+      name: item.name,
+      hasProjectConfig: item.hasProjectConfig,
+      inheritsGlobal: item.inheritsGlobal,
+      detectedDirs: item.detectedDirs,
+      source: item.source,
+      updatedAt: now
+    };
+    if (!prev || prev.name !== nextMeta.name || prev.hasProjectConfig !== nextMeta.hasProjectConfig || prev.inheritsGlobal !== nextMeta.inheritsGlobal || prev.source !== nextMeta.source || JSON.stringify(prev.detectedDirs) !== JSON.stringify(nextMeta.detectedDirs)) {
+      details[normalized] = nextMeta;
+      changed = true;
+    }
+  }
+  if (changed) {
+    registry.projectDetails = details;
+    await atomicWriteJson2(join4(liftHome, REGISTRY_FILE), registry);
+  }
   return registry;
 }
 async function saveProfile(liftHome, profile) {
@@ -2042,6 +2081,57 @@ async function isFile2(targetPath) {
     return false;
   }
 }
+function extractTomlSectionName(raw, sectionHeader) {
+  const lines = raw.split(/\r?\n/);
+  let inSection = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (trimmed.startsWith("[")) {
+      inSection = trimmed === `[${sectionHeader}]`;
+      continue;
+    }
+    if (inSection) {
+      const match = /^name\s*=\s*["']([^"']+)["']/.exec(trimmed);
+      if (match?.[1]?.trim()) {
+        return match[1].trim();
+      }
+    }
+  }
+  return null;
+}
+async function resolveProjectName(projectDir) {
+  const resolved = resolve5(projectDir);
+  try {
+    const raw = await readFile7(join6(resolved, ".antigravity", "bundle.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    if (typeof parsed.name === "string" && parsed.name.trim()) {
+      return parsed.name.trim();
+    }
+  } catch {
+  }
+  try {
+    const raw = await readFile7(join6(resolved, "package.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    if (typeof parsed.name === "string" && parsed.name.trim()) {
+      return parsed.name.trim();
+    }
+  } catch {
+  }
+  try {
+    const raw = await readFile7(join6(resolved, "pyproject.toml"), "utf8");
+    const name = extractTomlSectionName(raw, "project");
+    if (name) return name;
+  } catch {
+  }
+  try {
+    const raw = await readFile7(join6(resolved, "Cargo.toml"), "utf8");
+    const name = extractTomlSectionName(raw, "package");
+    if (name) return name;
+  } catch {
+  }
+  return basename3(resolved) || resolved;
+}
 async function inspectProjectConfig(projectDir, source = "antigravity") {
   const resolved = resolve5(projectDir);
   const detectedDirs = [];
@@ -2056,9 +2146,10 @@ async function inspectProjectConfig(projectDir, source = "antigravity") {
     }
   }
   const hasProjectConfig = detectedDirs.length > 0;
+  const name = await resolveProjectName(resolved);
   return {
     path: resolved,
-    name: basename3(resolved) || resolved,
+    name,
     hasProjectConfig,
     inheritsGlobal: !hasProjectConfig,
     detectedDirs,
@@ -2208,10 +2299,10 @@ async function readAntigravityRecentProjects(storageDirs = getAntigravityStorage
 async function scanLocalProjects(opts) {
   const byPath = /* @__PURE__ */ new Map();
   for (const ws of opts.workspaceFolders ?? []) {
-    const resolved = resolve5(ws);
-    if (await isDir(resolved)) {
-      byPath.set(resolved, "workspace");
-    }
+    const trimmed = ws.trim();
+    if (!trimmed) continue;
+    const resolved = resolve5(trimmed);
+    byPath.set(resolved, "workspace");
   }
   const antigravityProjects = await readAntigravityRecentProjects(
     opts.antigravityStorageDirs ?? getAntigravityStorageDirs()
@@ -2224,13 +2315,37 @@ async function scanLocalProjects(opts) {
   const registry = await readRegistry(opts.liftHome);
   for (const reg of registry.projects) {
     const resolved = resolve5(reg);
-    if (!byPath.has(resolved) && await isDir(resolved)) {
+    if (!byPath.has(resolved)) {
       byPath.set(resolved, "registered");
     }
   }
   const results = [];
   for (const [projPath, source] of byPath.entries()) {
-    results.push(await inspectProjectConfig(projPath, source));
+    if (await isDir(projPath)) {
+      results.push(await inspectProjectConfig(projPath, source));
+    } else {
+      const saved = registry.projectDetails?.[projPath];
+      results.push(
+        saved ? {
+          path: projPath,
+          name: saved.name,
+          hasProjectConfig: saved.hasProjectConfig,
+          inheritsGlobal: saved.inheritsGlobal,
+          detectedDirs: saved.detectedDirs,
+          source
+        } : {
+          path: projPath,
+          name: basename3(projPath) || projPath,
+          hasProjectConfig: false,
+          inheritsGlobal: true,
+          detectedDirs: [],
+          source
+        }
+      );
+    }
+  }
+  if (results.length > 0) {
+    await upsertProjectRegistry(opts.liftHome, results);
   }
   const priority = {
     workspace: 0,
@@ -3171,7 +3286,17 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           readMergedMcpConfigWithSource(mcpPaths),
           listDisabledMcps(paths.liftHome),
           readLocalSecrets(paths.liftHome),
-          projectDir ? inspectProjectConfig(projectDir, "workspace") : Promise.resolve(null)
+          projectDir ? existsSync2(projectDir) ? inspectProjectConfig(projectDir, "workspace") : readRegistry(paths.liftHome).then((reg) => {
+            const saved = reg.projectDetails?.[projectDir];
+            return saved ? {
+              path: projectDir,
+              name: saved.name,
+              hasProjectConfig: saved.hasProjectConfig,
+              inheritsGlobal: saved.inheritsGlobal,
+              detectedDirs: saved.detectedDirs,
+              source: saved.source
+            } : inspectProjectConfig(projectDir, "workspace");
+          }) : Promise.resolve(null)
         ]);
         let bundle = null;
         if (projectDir) {

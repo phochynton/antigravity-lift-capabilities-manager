@@ -1,7 +1,7 @@
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import type { LiftProfile, LiftRegistry } from './types.js';
+import type { LiftProfile, LiftRegistry, SavedProjectMeta } from './types.js';
 
 const REGISTRY_FILE = 'registry.json';
 const PROFILES_DIR = 'profiles';
@@ -83,9 +83,13 @@ function validateProfileName(name: string): string {
 export async function readRegistry(liftHome: string): Promise<LiftRegistry> {
   const filePath = join(liftHome, REGISTRY_FILE);
   const data = await readJsonFile<Partial<LiftRegistry>>(filePath, { projects: [] });
-  return {
+  const registry: LiftRegistry = {
     projects: Array.isArray(data.projects) ? data.projects : [],
   };
+  if (data.projectDetails && typeof data.projectDetails === 'object') {
+    registry.projectDetails = data.projectDetails;
+  }
+  return registry;
 }
 
 export async function registerProject(
@@ -98,6 +102,54 @@ export async function registerProject(
     registry.projects.push(normalized);
   }
   await atomicWriteJson(join(liftHome, REGISTRY_FILE), registry);
+  return registry;
+}
+
+export async function upsertProjectRegistry(
+  liftHome: string,
+  items: Array<Omit<SavedProjectMeta, 'updatedAt'>>,
+): Promise<LiftRegistry> {
+  if (items.length === 0) {
+    return readRegistry(liftHome);
+  }
+  const registry = await readRegistry(liftHome);
+  const details: Record<string, SavedProjectMeta> = { ...(registry.projectDetails ?? {}) };
+  const now = new Date().toISOString();
+  let changed = false;
+
+  for (const item of items) {
+    const normalized = resolve(item.path);
+    if (!registry.projects.includes(normalized)) {
+      registry.projects.push(normalized);
+      changed = true;
+    }
+    const prev = details[normalized];
+    const nextMeta: SavedProjectMeta = {
+      path: normalized,
+      name: item.name,
+      hasProjectConfig: item.hasProjectConfig,
+      inheritsGlobal: item.inheritsGlobal,
+      detectedDirs: item.detectedDirs,
+      source: item.source,
+      updatedAt: now,
+    };
+    if (
+      !prev ||
+      prev.name !== nextMeta.name ||
+      prev.hasProjectConfig !== nextMeta.hasProjectConfig ||
+      prev.inheritsGlobal !== nextMeta.inheritsGlobal ||
+      prev.source !== nextMeta.source ||
+      JSON.stringify(prev.detectedDirs) !== JSON.stringify(nextMeta.detectedDirs)
+    ) {
+      details[normalized] = nextMeta;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    registry.projectDetails = details;
+    await atomicWriteJson(join(liftHome, REGISTRY_FILE), registry);
+  }
   return registry;
 }
 

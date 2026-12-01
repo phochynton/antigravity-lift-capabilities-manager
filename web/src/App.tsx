@@ -1,4 +1,4 @@
-import { Globe, Layers, Puzzle, RefreshCw, Server, Settings, Terminal } from 'lucide-react';
+import { FolderGit2, Layers, Puzzle, RefreshCw, Server, Settings, Terminal } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
   applyProfile,
@@ -161,21 +161,6 @@ export function App() {
       await loadResources(project);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to load resources', true);
-    }
-  };
-
-  const handleRescanProjects = async () => {
-    try {
-      const data = await rescanProjects();
-      setProjects(data.projects);
-      setProfiles(data.profiles);
-      if (data.activeWorkspace && data.activeWorkspace !== selectedProject) {
-        setSelectedProject(data.activeWorkspace);
-        await loadResources(data.activeWorkspace);
-      }
-      showToast(t.toastProjectsRescanned);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Detection failed', true);
     }
   };
 
@@ -406,7 +391,6 @@ export function App() {
         selectedProject={selectedProject}
         t={t}
         onSelectProject={handleSelectProject}
-        onRescanProjects={handleRescanProjects}
         onRegisterProject={handleRegisterProject}
         onSaveProfile={handleSaveProfile}
         onApplyProfile={handleApplyProfile}
@@ -416,8 +400,11 @@ export function App() {
         {resources?.projectInfo && (
           <div className={`context-banner ${resources.projectInfo.inheritsGlobal ? 'warn' : 'ok'}`}>
             <div className="context-banner-title">
-              <Globe size={13} />
-              <span>
+              <FolderGit2 size={14} style={{ flexShrink: 0 }} aria-hidden="true" />
+              <span className="nav-item-text" title={resources.projectInfo.name}>
+                {resources.projectInfo.name}
+              </span>
+              <span className="mini-tag" style={{ flexShrink: 0 }}>
                 {resources.projectInfo.inheritsGlobal
                   ? t.inheritsGlobalBadge
                   : `${t.projectConfigBadge} (${resources.projectInfo.detectedDirs.join(', ')})`}

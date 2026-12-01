@@ -1,10 +1,6 @@
-import { MessageSquare, Play, Send, Terminal } from 'lucide-react';
-import { useState } from 'react';
-import {
-  isAgentBridgeAvailable,
-  runLiftCommand,
-  sendToAgentChat,
-} from '../api';
+import { Play, Terminal } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { runLiftCommand } from '../api';
 import type { Messages } from '../i18n';
 
 interface CommandsTabProps {
@@ -21,14 +17,6 @@ interface CommandLogEntry {
   output: string;
 }
 
-const AGENT_PRESETS = [
-  '/lift',
-  '/using-superpowers',
-  '/brainstorming',
-  '/plan',
-  '/systematic-debugging',
-];
-
 const RUNNER_PRESETS = [
   'status',
   'list skills',
@@ -41,121 +29,57 @@ export function CommandsTab({
   selectedProject,
   t,
   onRefresh,
-  onNotify,
 }: CommandsTabProps) {
-  const [agentPrompt, setAgentPrompt] = useState('');
-  const [sendingAgent, setSendingAgent] = useState(false);
-
   const [runnerInput, setRunnerInput] = useState('');
   const [runningCmd, setRunningCmd] = useState(false);
   const [logs, setLogs] = useState<CommandLogEntry[]>([]);
+  const autoHelpRanRef = useRef(false);
 
-  const agentBridgeReady = isAgentBridgeAvailable();
-
-  const handleSendAgent = async (text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    setSendingAgent(true);
-    try {
-      await sendToAgentChat(trimmed);
-      setAgentPrompt('');
-      onNotify(t.toastSentToChat);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to send to Agent chat', true);
-    } finally {
-      setSendingAgent(false);
-    }
-  };
-
-  const handleRunCommand = async (cmd: string) => {
-    const trimmed = cmd.trim();
-    if (!trimmed) return;
-    setRunningCmd(true);
-    try {
-      const res = await runLiftCommand({
-        command: trimmed,
-        project: selectedProject,
-      });
-      setLogs((prev) => [
-        { id: Date.now(), command: trimmed, ok: res.ok, output: res.output },
-        ...prev.slice(0, 19),
-      ]);
-      if (res.ok) {
-        setRunnerInput('');
-        if (res.refresh) {
-          await onRefresh();
+  const handleRunCommand = useCallback(
+    async (cmd: string) => {
+      const trimmed = cmd.trim();
+      if (!trimmed) return;
+      setRunningCmd(true);
+      try {
+        const res = await runLiftCommand({
+          command: trimmed,
+          project: selectedProject,
+        });
+        setLogs((prev) => [
+          { id: Date.now(), command: trimmed, ok: res.ok, output: res.output },
+          ...prev.slice(0, 19),
+        ]);
+        if (res.ok) {
+          setRunnerInput('');
+          if (res.refresh) {
+            await onRefresh();
+          }
         }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Command execution failed';
+        setLogs((prev) => [
+          { id: Date.now(), command: trimmed, ok: false, output: msg },
+          ...prev.slice(0, 19),
+        ]);
+      } finally {
+        setRunningCmd(false);
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Command execution failed';
-      setLogs((prev) => [
-        { id: Date.now(), command: trimmed, ok: false, output: msg },
-        ...prev.slice(0, 19),
-      ]);
-    } finally {
-      setRunningCmd(false);
-    }
-  };
+    },
+    [onRefresh, selectedProject],
+  );
+
+  useEffect(() => {
+    if (autoHelpRanRef.current) return;
+    autoHelpRanRef.current = true;
+    void handleRunCommand('help');
+  }, [handleRunCommand]);
 
   return (
     <div className="grid">
-      {/* A. Send Command / Prompt to Agent Chat */}
       <div className="card">
         <div className="card-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <MessageSquare size={14} aria-hidden="true" />
-            <h3 className="card-title">{t.sendToAgentTitle}</h3>
-          </div>
-          <span className={`badge ${agentBridgeReady ? 'success' : 'warning'}`}>
-            {agentBridgeReady ? t.bridgeReady : t.sidePaneOnly}
-          </span>
-        </div>
-
-        <div className="card-desc">{t.sendToAgentDesc}</div>
-
-        <div className="filter-pills" style={{ marginBottom: 0 }}>
-          {AGENT_PRESETS.map((preset) => (
-            <button
-              key={preset}
-              type="button"
-              className="pill-btn"
-              disabled={sendingAgent}
-              onClick={() => handleSendAgent(preset)}
-            >
-              {preset}
-            </button>
-          ))}
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleSendAgent(agentPrompt);
-          }}
-          style={{ display: 'flex', gap: 6 }}
-        >
-          <input
-            className="input"
-            style={{ flex: 1 }}
-            placeholder={t.agentPromptPlaceholder}
-            value={agentPrompt}
-            onChange={(e) => setAgentPrompt(e.target.value)}
-          />
-          <button
-            type="submit"
-            className="btn btn-primary btn-sm"
-            disabled={sendingAgent || !agentPrompt.trim()}
-          >
-            <Send size={12} aria-hidden="true" /> {t.sendBtn}
-          </button>
-        </form>
-      </div>
-
-      {/* B. Built-in Quick Command Runner */}
-      <div className="card">
-        <div className="card-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Terminal size={14} aria-hidden="true" />
+            <Terminal size={14} aria-hidden="true" style={{ flexShrink: 0 }} />
             <h3 className="card-title">{t.quickRunnerTitle}</h3>
           </div>
           <span className="badge accent">
@@ -213,7 +137,7 @@ export function CommandsTab({
                   borderRadius: 6,
                   padding: '6px 8px',
                   fontFamily: 'monospace',
-                  fontSize: 11,
+                  fontSize: 12.5,
                 }}
               >
                 <div style={{ color: 'var(--accent)', marginBottom: 4 }}>

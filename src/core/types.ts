@@ -36,8 +36,19 @@ export interface BundleManifest {
   mcps: McpEntry[];
 }
 
+export interface SavedProjectMeta {
+  path: string;
+  name: string;
+  hasProjectConfig: boolean;
+  inheritsGlobal: boolean;
+  detectedDirs: string[];
+  source: 'workspace' | 'antigravity' | 'registered';
+  updatedAt: string;
+}
+
 export interface LiftRegistry {
   projects: string[];
+  projectDetails?: Record<string, SavedProjectMeta>;
 }
 
 export interface LiftProfile {

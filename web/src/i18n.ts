@@ -5,6 +5,7 @@ export interface Messages {
   brandSub: string;
   globalScope: string;
   projects: string;
+  readChatProjectHint: string;
   rescanProjects: string;
   addProject: string;
   addProjectPlaceholder: string;
@@ -135,6 +136,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     brandSub: '擴充能力管理',
     globalScope: '全域設定 (Global)',
     projects: '專案列表',
+    readChatProjectHint: '讀取專案內對話以載入專案',
     rescanProjects: '重新偵測對話專案',
     addProject: '手動加入專案',
     addProjectPlaceholder: '/path/to/project',
@@ -260,6 +262,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     brandSub: '扩展能力管理',
     globalScope: '全局配置 (Global)',
     projects: '项目列表',
+    readChatProjectHint: '读取项目内对话以加载项目',
     rescanProjects: '重新检测对话项目',
     addProject: '手动添加项目',
     addProjectPlaceholder: '/path/to/project',
@@ -385,6 +388,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     brandSub: 'Capabilities Manager',
     globalScope: 'Global Scope',
     projects: 'Projects',
+    readChatProjectHint: 'Open a conversation inside a project to load it',
     rescanProjects: 'Refresh conversation projects',
     addProject: 'Add project path',
     addProjectPlaceholder: '/path/to/project',
@@ -500,7 +504,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     sidePaneOnly: 'Side Pane Only',
     agentPromptPlaceholder: '/using-superpowers or custom prompt...',
     sendBtn: 'Send',
-    quickRunnerTitle: 'B. Lift Quick Command Runner',
+    quickRunnerTitle: 'Lift Quick Command Runner',
     quickRunnerDesc: 'Run Lift CLI-style commands directly (e.g. skill enable ..., plugin install owner/repo, bundle sync).',
     runnerInputPlaceholder: 'help | status | skill enable <name> | mcp remove <name>',
     runBtn: 'Run',
