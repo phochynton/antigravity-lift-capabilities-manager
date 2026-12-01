@@ -3,6 +3,11 @@ import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
+  buildContextBudget,
+  estimateMcpTokens,
+  estimateSkillTokens,
+} from '../../../src/core/budget.js';
+import {
   exportProjectToBundle,
   readBundle,
   resolvePathWithTilde,
@@ -11,6 +16,7 @@ import {
 } from '../../../src/core/bundle.js';
 import { resolveLocale, type SupportedLocale } from '../../../src/core/i18n.js';
 import {
+  moveMcpServer,
   readMergedMcpConfigWithSource,
   removeMcpServer,
   resolveMcpConfigPaths,
@@ -22,6 +28,7 @@ import {
   DEFAULT_PLUGINS_ROOT,
   installPluginFromSource,
   listDisabledPlugins,
+  movePlugin,
   removePlugin,
   resolvePluginRoots,
   scanPluginsFromRoots,
@@ -37,6 +44,7 @@ import {
   getSkillStashRoot,
   installSkillFromGitHub,
   listAllCallableSkills,
+  moveSkill,
   setSkillInvocationMode,
   toggleSkill,
   validateSkillName,
@@ -330,32 +338,65 @@ export async function dispatchApi(
             ? resolve(projectParam)
             : undefined;
 
-        const pluginRoots = await resolvePluginRoots({
+        const isUnderDir = (targetPath: string, baseDir: string): boolean => {
+          const resolvedTarget = resolve(targetPath);
+          const resolvedBase = resolve(baseDir);
+          return (
+            resolvedTarget === resolvedBase ||
+            resolvedTarget.startsWith(`${resolvedBase}/`) ||
+            resolvedTarget.startsWith(`${resolvedBase}\\`)
+          );
+        };
+
+        const isGlobalResourcePath = (targetPath: string): boolean => {
+          const resolvedTarget = resolve(targetPath);
+          return (
+            isUnderDir(resolvedTarget, paths.geminiHome) ||
+            isUnderDir(resolvedTarget, paths.agentsHome)
+          );
+        };
+
+        const allPluginRoots = await resolvePluginRoots({
           geminiHome: paths.geminiHome,
           projectDir,
           envPluginsRoot: process.env.LIFT_PLUGINS_ROOT,
         });
-        const activePlugins = await scanPluginsFromRoots(pluginRoots);
-        const disabledPlugins = await listDisabledPlugins(paths.liftHome);
+        const userPluginRoots = allPluginRoots.filter(
+          (r) => !resolve(r).startsWith('/opt/antigravity/'),
+        );
+        const activePlugins = await scanPluginsFromRoots(userPluginRoots);
+        const allDisabledPlugins = await listDisabledPlugins(paths.liftHome);
+        const scopedDisabledPlugins = allDisabledPlugins.filter((p) => {
+          if (projectDir && isUnderDir(p.path, projectDir)) return true;
+          return isGlobalResourcePath(p.path);
+        });
         const activePluginNames = new Set(activePlugins.map((p) => p.name));
-        const plugins = [
+        const rawPlugins = [
           ...activePlugins,
-          ...disabledPlugins.filter((p) => !activePluginNames.has(p.name)),
-        ].sort((a, b) => a.name.localeCompare(b.name));
+          ...scopedDisabledPlugins.filter((p) => !activePluginNames.has(p.name)),
+        ].map((p) => ({
+          ...p,
+          scope: (projectDir && isUnderDir(p.path, projectDir)
+            ? 'project'
+            : 'global') as ResourceScope,
+        }));
 
         const mcpPaths = resolveMcpConfigPaths(paths.geminiHome, projectDir);
         if (!mcpPaths.includes(paths.mcpConfigPath)) {
           mcpPaths.push(paths.mcpConfigPath);
         }
+        const pluginMcpConfigMap = new Map<string, string>();
         for (const plugin of activePlugins) {
-          mcpPaths.push(join(plugin.path, 'mcp_config.json'));
+          const pluginMcpPath = join(plugin.path, 'mcp_config.json');
+          pluginMcpConfigMap.set(resolve(pluginMcpPath), plugin.name);
+          mcpPaths.push(pluginMcpPath);
         }
 
         const [
           activeSkills,
           disabledSkills,
           activeMcps,
-          disabledMcps,
+          allDisabledMcps,
           allSecrets,
           projectInfo,
         ] = await Promise.all([
@@ -364,7 +405,8 @@ export async function dispatchApi(
             geminiHome: paths.geminiHome,
             agentsHome: paths.agentsHome,
             builtinSkillsRoot: paths.builtinSkillsRoot,
-            pluginsRoots: pluginRoots,
+            pluginsRoots: userPluginRoots,
+            includeSystem: false,
           }),
           listDisabledSkills(paths.liftHome, projectDir),
           readMergedMcpConfigWithSource(mcpPaths),
@@ -383,7 +425,7 @@ export async function dispatchApi(
         }
 
         const activeKeys = new Set(activeSkills.map((s) => `${s.scope}:${s.name}`));
-        const skills = [
+        const rawSkills = [
           ...activeSkills.map((s) => ({ ...s, enabled: true })),
           ...disabledSkills.filter((d) => !activeKeys.has(`${d.scope}:${d.name}`)),
         ];
@@ -395,6 +437,16 @@ export async function dispatchApi(
         for (const m of bundle?.mcps ?? []) {
           bundleMcpMap.set(m.name, m);
         }
+
+        const inferMcpScope = (configPath?: string, fallback?: ResourceScope): ResourceScope => {
+          if (configPath && projectDir && isUnderDir(configPath, projectDir)) {
+            return 'project';
+          }
+          if (configPath && isGlobalResourcePath(configPath)) {
+            return 'global';
+          }
+          return fallback ?? 'global';
+        };
 
         const formatMcp = (
           name: string,
@@ -413,9 +465,12 @@ export async function dispatchApi(
             const val = rawEnv[key] ?? localSecrets[key];
             if (val !== undefined) maskedEnv[key] = maskSecret(val);
           }
+          const pluginName = configPath
+            ? pluginMcpConfigMap.get(resolve(configPath))
+            : undefined;
           return {
             name,
-            scope: bundleEntry?.scope ?? ('project' as ResourceScope),
+            scope: inferMcpScope(configPath, bundleEntry?.scope),
             transport: bundleEntry?.transport ?? inferTransport(raw),
             command: raw.command,
             args: raw.args,
@@ -424,17 +479,74 @@ export async function dispatchApi(
             envKeys: Array.from(keySet).sort(),
             maskedEnv,
             enabled,
+            ...(pluginName ? { pluginName } : {}),
           };
         };
 
-        const mcps = [
+        const scopedDisabledMcps = allDisabledMcps.filter(({ configPath }) => {
+          if (!configPath) return true;
+          if (projectDir && isUnderDir(configPath, projectDir)) return true;
+          return isGlobalResourcePath(configPath);
+        });
+
+        const rawMcps = [
           ...Object.entries(activeMcps).map(([name, entry]) =>
             formatMcp(name, entry.server, true, entry.configPath),
           ),
-          ...disabledMcps
+          ...scopedDisabledMcps
             .filter(({ name }) => !(name in activeMcps))
             .map(({ name, configPath, server }) => formatMcp(name, server, false, configPath)),
-        ].sort((a, b) => a.name.localeCompare(b.name));
+        ];
+
+        const budget = buildContextBudget({
+          skills: rawSkills,
+          mcps: rawMcps,
+        });
+
+        const toPct = (tokens: number): number =>
+          budget.totalTokens > 0 ? Math.round((tokens / budget.totalTokens) * 1000) / 10 : 0;
+
+        const skills = rawSkills
+          .map((s) => {
+            const estimatedTokens = estimateSkillTokens(s);
+            return {
+              ...s,
+              estimatedTokens,
+              budgetPercent: toPct(estimatedTokens),
+            };
+          })
+          .sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
+
+        const mcps = rawMcps
+          .map((m) => {
+            const estimatedTokens = estimateMcpTokens(m);
+            return {
+              ...m,
+              estimatedTokens,
+              budgetPercent: toPct(estimatedTokens),
+            };
+          })
+          .sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
+
+        const plugins = rawPlugins
+          .map((p) => {
+            if (p.enabled === false) {
+              return { ...p, estimatedTokens: 0, budgetPercent: 0, bundledMcpCount: 0 };
+            }
+            const skillTokens = skills
+              .filter((s) => s.pluginName === p.name)
+              .reduce((sum, s) => sum + s.estimatedTokens, 0);
+            const bundledMcps = mcps.filter((m) => m.pluginName === p.name);
+            const mcpTokens = bundledMcps.reduce((sum, m) => sum + m.estimatedTokens, 0);
+            const estimatedTokens = skillTokens + mcpTokens;
+            return {
+              ...p,
+              estimatedTokens,
+              budgetPercent: toPct(estimatedTokens),
+              bundledMcpCount: bundledMcps.length,
+            };
+          })
+          .sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
 
         return {
           status: 200,
@@ -445,6 +557,7 @@ export async function dispatchApi(
             plugins,
             mcps,
             bundle,
+            budget,
           },
         };
       }
@@ -640,6 +753,66 @@ export async function dispatchApi(
         if (!name) return { status: 400, body: { error: 'Missing MCP name' } };
         await removeMcpServer(configPath, paths.liftHome, name);
         return { status: 200, body: { ok: true } };
+      }
+
+      case '/api/skills/move': {
+        const name = validateSkillName(String(payload.name ?? ''));
+        const sourcePath = String(payload.path ?? '').trim();
+        const toScope = payload.toScope === 'project' ? 'project' : 'global';
+        const projectParam = typeof payload.project === 'string' ? payload.project : null;
+        if (!sourcePath) return { status: 400, body: { error: 'Missing skill path' } };
+        if (toScope === 'project' && (!projectParam || projectParam === 'global')) {
+          return { status: 400, body: { error: 'Project is required to move to project scope' } };
+        }
+        let targetRoot = join(paths.geminiHome, 'skills');
+        if (toScope === 'project' && projectParam) {
+          const resolvedProj = resolve(projectParam);
+          targetRoot =
+            !existsSync(join(resolvedProj, '.agents', 'skills')) &&
+            existsSync(join(resolvedProj, '.gemini', 'skills'))
+              ? join(resolvedProj, '.gemini', 'skills')
+              : join(resolvedProj, '.agents', 'skills');
+        }
+        const result = await moveSkill({ name, sourcePath, targetRoot });
+        return { status: 200, body: { ok: true, path: result.path } };
+      }
+
+      case '/api/plugins/move': {
+        const name = String(payload.name ?? '').trim();
+        const sourcePath = String(payload.path ?? '').trim();
+        const toScope = payload.toScope === 'project' ? 'project' : 'global';
+        const projectParam = typeof payload.project === 'string' ? payload.project : null;
+        if (!name || !sourcePath) {
+          return { status: 400, body: { error: 'Missing plugin name or path' } };
+        }
+        if (toScope === 'project' && (!projectParam || projectParam === 'global')) {
+          return { status: 400, body: { error: 'Project is required to move to project scope' } };
+        }
+        const targetRoot =
+          toScope === 'project' && projectParam
+            ? join(resolve(projectParam), '.agents', 'plugins')
+            : join(paths.geminiHome, 'config', 'plugins');
+        const result = await movePlugin({ name, sourcePath, targetRoot });
+        return { status: 200, body: { ok: true, path: result.path } };
+      }
+
+      case '/api/mcps/move': {
+        const name = String(payload.name ?? '').trim();
+        const sourceConfigPath = String(payload.configPath ?? '').trim();
+        const toScope = payload.toScope === 'project' ? 'project' : 'global';
+        const projectParam = typeof payload.project === 'string' ? payload.project : null;
+        if (!name || !sourceConfigPath) {
+          return { status: 400, body: { error: 'Missing MCP name or configPath' } };
+        }
+        if (toScope === 'project' && (!projectParam || projectParam === 'global')) {
+          return { status: 400, body: { error: 'Project is required to move to project scope' } };
+        }
+        const targetConfigPath =
+          toScope === 'project' && projectParam
+            ? join(resolve(projectParam), '.agents', 'mcp_config.json')
+            : paths.mcpConfigPath;
+        await moveMcpServer({ name, sourceConfigPath, targetConfigPath });
+        return { status: 200, body: { ok: true, configPath: targetConfigPath } };
       }
 
       case '/api/marketplace/search': {
