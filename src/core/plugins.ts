@@ -391,6 +391,30 @@ export async function removePlugin(opts: {
   }
 }
 
+export async function movePlugin(opts: {
+  name: string;
+  sourcePath: string;
+  targetRoot: string;
+}): Promise<{ path: string }> {
+  const safeName = validatePluginName(opts.name);
+  const resolvedSource = resolve(opts.sourcePath);
+  if (resolvedSource.startsWith('/opt/antigravity/')) {
+    throw new Error('Cannot move read-only system plugin');
+  }
+  if (!(await isDirectory(resolvedSource))) {
+    throw new Error(`Plugin "${safeName}" not found at ${resolvedSource}`);
+  }
+  const destPath = join(resolve(opts.targetRoot), safeName);
+  if (destPath === resolvedSource) {
+    return { path: destPath };
+  }
+  if (await isDirectory(destPath)) {
+    throw new Error(`Plugin "${safeName}" already exists at ${destPath}`);
+  }
+  await movePluginDir(resolvedSource, destPath);
+  return { path: destPath };
+}
+
 export function verifyRequiredPlugins(
   required: PluginEntry[],
   installed: InstalledPlugin[],

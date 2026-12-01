@@ -18,6 +18,7 @@ import {
   installSkillFromGitHub,
   vendorSkill,
   toggleSkill,
+  moveSkill,
   type CommandRunner,
 } from '../../src/core/skills.js';
 
@@ -505,5 +506,74 @@ describe('Skill Manager', () => {
       setSkillInvocationMode({ skillPath: skillDir, mode: 'manual', writable: false }),
     ).rejects.toThrow(/read-only/i);
   });
+
+  it('listAllCallableSkills with includeSystem: false excludes builtin/system skills and inherits scope/mode for user plugin skills', async () => {
+    const root = makeTempDir('lift-filter-system-');
+    const projectDir = join(root, 'proj');
+    const geminiHome = join(root, 'gemini');
+    const builtinRoot = join(root, 'opt', 'antigravity', 'builtin', 'skills');
+    const sysPluginRoot = join(root, 'opt', 'antigravity', 'plugins');
+    const userProjPluginRoot = join(projectDir, '.agents', 'plugins');
+
+    createSkillDir(join(projectDir, '.agents', 'skills'), 'proj-skill', true);
+    createSkillDir(builtinRoot, 'sys-builtin', true);
+    createSkillDir(join(sysPluginRoot, 'github', 'skills'), 'sys-gh', true);
+
+    const userPluginSkillDir = createSkillDir(
+      join(userProjPluginRoot, 'my-plugin', 'skills'),
+      'plugin-manual-skill',
+      false,
+    );
+    writeFileSync(
+      join(userPluginSkillDir, 'SKILL.md'),
+      '---\nname: plugin-manual-skill\ndisable-model-invocation: true\n---\n',
+      'utf8',
+    );
+
+    const filtered = await listAllCallableSkills({
+      projectDir,
+      geminiHome,
+      builtinSkillsRoot: builtinRoot,
+      pluginsRoots: [userProjPluginRoot, sysPluginRoot],
+      systemPrefixes: [join(root, 'opt', 'antigravity')],
+      includeSystem: false,
+    });
+
+    const names = filtered.map((s) => s.name);
+    expect(names).toContain('proj-skill');
+    expect(names).toContain('plugin-manual-skill');
+    expect(names).not.toContain('sys-builtin');
+    expect(names).not.toContain('sys-gh');
+
+    const pSkill = filtered.find((s) => s.name === 'plugin-manual-skill')!;
+    expect(pSkill.scope).toBe('project');
+    expect(pSkill.invocationMode).toBe('manual');
+    expect(pSkill.pluginName).toBe('my-plugin');
+    expect(pSkill.writable).toBe(false);
+  });
+
+  it('moveSkill moves a skill between Global and Project roots and refuses collisions', async () => {
+    const root = makeTempDir('lift-move-skill-');
+    const globalRoot = join(root, 'gemini', 'skills');
+    const projectRoot = join(root, 'proj', '.agents', 'skills');
+
+    const srcDir = createSkillDir(globalRoot, 'portable-skill', true);
+    const moved = await moveSkill({
+      name: 'portable-skill',
+      sourcePath: srcDir,
+      targetRoot: projectRoot,
+    });
+
+    expect(moved.path).toBe(join(projectRoot, 'portable-skill'));
+    expect(existsSync(srcDir)).toBe(false);
+    expect(existsSync(join(moved.path, 'SKILL.md'))).toBe(true);
+
+    // Collision check
+    const dupSrc = createSkillDir(globalRoot, 'portable-skill', true);
+    await expect(
+      moveSkill({ name: 'portable-skill', sourcePath: dupSrc, targetRoot: projectRoot }),
+    ).rejects.toThrow(/already exists/i);
+  });
 });
+
 

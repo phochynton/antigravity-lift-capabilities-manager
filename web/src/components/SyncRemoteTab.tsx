@@ -23,8 +23,8 @@ export function SyncRemoteTab({
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<SyncReport | null>(null);
 
-  const strictCmd = 'npx antigravity-lift sync';
-  const additiveCmd = 'npx antigravity-lift sync --additive';
+  const strictCmd = 'npx antigravity-lift-capabilities-manager sync';
+  const additiveCmd = 'npx antigravity-lift-capabilities-manager sync --additive';
 
   const copyCommand = async (cmd: string) => {
     await navigator.clipboard.writeText(cmd);

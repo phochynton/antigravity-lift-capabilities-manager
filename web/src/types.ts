@@ -25,17 +25,23 @@ export interface SkillResource {
   pluginName?: string;
   disableModelInvocation?: boolean;
   userInvocable?: boolean;
+  estimatedTokens?: number;
+  budgetPercent?: number;
 }
 
 export interface PluginResource {
   name: string;
   path: string;
   skills: string[];
+  scope?: ResourceScope;
   displayName?: string;
   version?: string;
   description?: string;
   writable?: boolean;
   enabled?: boolean;
+  estimatedTokens?: number;
+  budgetPercent?: number;
+  bundledMcpCount?: number;
 }
 
 export interface McpResource {
@@ -49,6 +55,27 @@ export interface McpResource {
   envKeys: string[];
   maskedEnv: Record<string, string>;
   enabled: boolean;
+  pluginName?: string;
+  estimatedTokens?: number;
+  budgetPercent?: number;
+}
+
+export interface ContextBudgetItem {
+  kind: 'skill' | 'mcp';
+  name: string;
+  scope: ResourceScope;
+  tokens: number;
+  percentOfTotal: number;
+  percentOfWindow: number;
+  estimated: boolean;
+  pluginName?: string;
+}
+
+export interface ContextBudgetSummary {
+  totalTokens: number;
+  windowTokens: number;
+  windowPercent: number;
+  breakdown: ContextBudgetItem[];
 }
 
 export interface BundleManifest {
@@ -82,6 +109,7 @@ export interface ResourcesResponse {
   plugins: PluginResource[];
   mcps: McpResource[];
   bundle: BundleManifest | null;
+  budget?: ContextBudgetSummary;
 }
 
 export interface SyncReport {

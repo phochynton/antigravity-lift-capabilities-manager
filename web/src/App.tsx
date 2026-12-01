@@ -5,6 +5,9 @@ import {
   exportBundle,
   fetchInitState,
   fetchResources,
+  moveMcp,
+  movePlugin,
+  moveSkill,
   registerProject,
   removeMcp,
   removePlugin,
@@ -20,6 +23,7 @@ import {
   toggleSkill,
 } from './api';
 import { CommandsTab } from './components/CommandsTab';
+import { ContextBudgetBar } from './components/ContextBudgetBar';
 import { MarketplaceTab } from './components/MarketplaceTab';
 import { McpServersTab } from './components/McpServersTab';
 import { PluginsTab } from './components/PluginsTab';
@@ -32,6 +36,7 @@ import type {
   McpResource,
   PluginResource,
   ProjectInfo,
+  ResourceScope,
   ResourcesResponse,
   SkillResource,
 } from './types';
@@ -240,6 +245,52 @@ export function App() {
     }
   };
 
+  const handleMoveSkill = async (skill: SkillResource, toScope: ResourceScope) => {
+    try {
+      await moveSkill({
+        name: skill.name,
+        path: skill.path,
+        toScope,
+        project: selectedProject,
+      });
+      await loadResources(selectedProject);
+      showToast(toScope === 'project' ? t.toastMovedToProject : t.toastMovedToGlobal);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to move skill', true);
+    }
+  };
+
+  const handleMovePlugin = async (plugin: PluginResource, toScope: ResourceScope) => {
+    try {
+      await movePlugin({
+        name: plugin.name,
+        path: plugin.path,
+        toScope,
+        project: selectedProject,
+      });
+      await loadResources(selectedProject);
+      showToast(toScope === 'project' ? t.toastMovedToProject : t.toastMovedToGlobal);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to move plugin', true);
+    }
+  };
+
+  const handleMoveMcp = async (mcp: McpResource, toScope: ResourceScope) => {
+    if (!mcp.configPath) return;
+    try {
+      await moveMcp({
+        name: mcp.name,
+        configPath: mcp.configPath,
+        toScope,
+        project: selectedProject,
+      });
+      await loadResources(selectedProject);
+      showToast(toScope === 'project' ? t.toastMovedToProject : t.toastMovedToGlobal);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to move MCP', true);
+    }
+  };
+
   const handleSaveSecrets = async (env: Record<string, string>) => {
     try {
       await saveMcpSecrets({ project: selectedProject, env });
@@ -308,6 +359,8 @@ export function App() {
           </div>
         )}
 
+        <ContextBudgetBar budget={resources?.budget} t={t} />
+
         <nav className="tabs">
           <button
             type="button"
@@ -373,21 +426,26 @@ export function App() {
               t={t}
               onToggle={handleToggleSkill}
               onChangeInvocationMode={handleChangeInvocationMode}
+              onMove={handleMoveSkill}
             />
           ) : activeTab === 'plugins' ? (
             <PluginsTab
               plugins={resources.plugins}
+              selectedProject={selectedProject}
               t={t}
               onToggle={handleTogglePlugin}
               onRemove={handleRemovePlugin}
+              onMove={handleMovePlugin}
             />
           ) : activeTab === 'mcps' ? (
             <McpServersTab
               mcps={resources.mcps}
+              selectedProject={selectedProject}
               t={t}
               onToggle={handleToggleMcp}
               onSaveSecrets={handleSaveSecrets}
               onRemove={handleRemoveMcp}
+              onMove={handleMoveMcp}
             />
           ) : activeTab === 'marketplace' ? (
             <MarketplaceTab

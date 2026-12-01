@@ -1,22 +1,35 @@
-import { KeyRound, Save, Server, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRightLeft,
+  FolderGit2,
+  Globe,
+  KeyRound,
+  Save,
+  Server,
+  Trash2,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
 import type { Messages } from '../i18n';
-import type { McpResource } from '../types';
+import type { McpResource, ResourceScope } from '../types';
 
 interface McpServersTabProps {
   mcps: McpResource[];
+  selectedProject: string | null;
   t: Messages;
   onToggle: (mcp: McpResource) => Promise<void>;
   onSaveSecrets: (env: Record<string, string>) => Promise<void>;
   onRemove: (mcp: McpResource) => Promise<void>;
+  onMove: (mcp: McpResource, toScope: ResourceScope) => Promise<void>;
 }
 
 export function McpServersTab({
   mcps,
+  selectedProject,
   t,
   onToggle,
   onSaveSecrets,
   onRemove,
+  onMove,
 }: McpServersTabProps) {
   const [editingMcp, setEditingMcp] = useState<string | null>(null);
   const [draftEnv, setDraftEnv] = useState<Record<string, string>>({});
@@ -24,6 +37,16 @@ export function McpServersTab({
   const [newVal, setNewVal] = useState('');
   const [busyName, setBusyName] = useState<string | null>(null);
   const [confirmName, setConfirmName] = useState<string | null>(null);
+  const [confirmDisableName, setConfirmDisableName] = useState<string | null>(null);
+
+  const projectMcps = useMemo(
+    () => (selectedProject ? mcps.filter((m) => m.scope === 'project') : []),
+    [mcps, selectedProject],
+  );
+  const globalMcps = useMemo(
+    () => mcps.filter((m) => m.scope !== 'project'),
+    [mcps],
+  );
 
   const openEditor = (mcp: McpResource) => {
     if (editingMcp === mcp.name) {
@@ -63,58 +86,133 @@ export function McpServersTab({
     }
   };
 
+  const executeToggle = async (mcp: McpResource) => {
+    setBusyName(mcp.name);
+    try {
+      await onToggle(mcp);
+    } finally {
+      setBusyName(null);
+      setConfirmDisableName(null);
+    }
+  };
+
   if (mcps.length === 0) {
     return <div className="empty">{t.noMcps}</div>;
   }
 
-  return (
-    <div className="grid">
-      {mcps.map((mcp) => {
-        const isEditing = editingMcp === mcp.name;
-        const targetText = mcp.command
-          ? `${mcp.command} ${(mcp.args ?? []).join(' ')}`.trim()
-          : mcp.url ?? '—';
+  const renderCard = (mcp: McpResource) => {
+    const isEditing = editingMcp === mcp.name;
+    const isPluginManaged = Boolean(mcp.pluginName);
+    const scope: ResourceScope = mcp.scope === 'project' ? 'project' : 'global';
+    const canMove = Boolean(selectedProject) && mcp.enabled && !isPluginManaged && Boolean(mcp.configPath);
+    const isConfirmingDisable = confirmDisableName === mcp.name;
+    const tokens = mcp.estimatedTokens ?? 0;
+    const pct = mcp.budgetPercent ?? 0;
+    const targetText = mcp.command
+      ? `${mcp.command} ${(mcp.args ?? []).join(' ')}`.trim()
+      : mcp.url ?? '—';
 
-        return (
-          <div key={mcp.name} className="card">
-            <div className="card-header">
-              <div style={{ minWidth: 0 }}>
-                <h3 className="card-title">{mcp.name}</h3>
-                <div className="card-meta">{targetText}</div>
-              </div>
+    return (
+      <div key={mcp.name} className="card">
+        <div className="card-header">
+          <div style={{ minWidth: 0 }}>
+            <h3 className="card-title">{mcp.name}</h3>
+            <div className="card-meta" title={targetText}>
+              {targetText}
+            </div>
+          </div>
+          {!isPluginManaged && (
+            <button
+              type="button"
+              className={`switch ${mcp.enabled ? 'on' : ''}`}
+              disabled={busyName === mcp.name}
+              onClick={() => {
+                if (mcp.enabled && scope === 'global') {
+                  setConfirmDisableName((cur) => (cur === mcp.name ? null : mcp.name));
+                  return;
+                }
+                void executeToggle(mcp);
+              }}
+              aria-label={`Toggle ${mcp.name}`}
+            >
+              <span className="switch-thumb" />
+            </button>
+          )}
+        </div>
+
+        <div className="badge-row">
+          <span className="badge accent">
+            {scope === 'project' ? t.originProject : t.originGlobal}
+          </span>
+          <span className="badge">
+            <Server size={11} /> {mcp.transport}
+          </span>
+          <span className={`badge ${mcp.enabled ? 'success' : 'warning'}`}>
+            {mcp.enabled ? t.enabled : t.stashed}
+          </span>
+          {tokens > 0 && (
+            <span className="badge token-badge tabular-nums">
+              ~{tokens.toLocaleString()} {t.tokensEstUnit} · {pct.toFixed(1)}%
+            </span>
+          )}
+          {mcp.envKeys.map((key) => (
+            <span key={key} className="badge">
+              <KeyRound size={11} /> {key}: {mcp.maskedEnv[key] ?? t.unset}
+            </span>
+          ))}
+        </div>
+
+        {isConfirmingDisable && (
+          <div className="global-warn-box">
+            <div className="global-warn-text">
+              <AlertTriangle size={13} />
+              <span>{t.globalDisableWarning}</span>
+            </div>
+            <div className="global-warn-actions">
               <button
                 type="button"
-                className={`switch ${mcp.enabled ? 'on' : ''}`}
-                disabled={busyName === mcp.name}
-                onClick={async () => {
-                  setBusyName(mcp.name);
-                  try {
-                    await onToggle(mcp);
-                  } finally {
-                    setBusyName(null);
-                  }
-                }}
-                aria-label={`Toggle ${mcp.name}`}
+                className="btn btn-sm"
+                onClick={() => setConfirmDisableName(null)}
               >
-                <span className="switch-thumb" />
+                {t.cancelBtn}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                disabled={busyName === mcp.name}
+                onClick={() => executeToggle(mcp)}
+              >
+                {t.confirmDisableBtn}
               </button>
             </div>
+          </div>
+        )}
 
-            <div className="badge-row">
-              <span className="badge accent">
-                <Server size={11} /> {mcp.transport}
-              </span>
-              <span className={`badge ${mcp.enabled ? 'success' : 'warning'}`}>
-                {mcp.enabled ? t.enabled : t.stashed}
-              </span>
-              {mcp.envKeys.map((key) => (
-                <span key={key} className="badge">
-                  <KeyRound size={11} /> {key}: {mcp.maskedEnv[key] ?? t.unset}
-                </span>
-              ))}
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+        <div className="card-actions">
+          {isPluginManaged && mcp.pluginName ? (
+            <span className="readonly-note">
+              {t.managedByPlugin}: {mcp.pluginName}
+            </span>
+          ) : (
+            <>
+              {canMove && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busyName === mcp.name}
+                  onClick={async () => {
+                    setBusyName(mcp.name);
+                    try {
+                      await onMove(mcp, scope === 'global' ? 'project' : 'global');
+                    } finally {
+                      setBusyName(null);
+                    }
+                  }}
+                >
+                  <ArrowRightLeft size={12} />
+                  {scope === 'global' ? t.moveToProject : t.moveToGlobal}
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-sm"
@@ -127,7 +225,10 @@ export function McpServersTab({
                 onClick={async () => {
                   if (confirmName !== mcp.name) {
                     setConfirmName(mcp.name);
-                    setTimeout(() => setConfirmName((cur) => (cur === mcp.name ? null : cur)), 3500);
+                    setTimeout(
+                      () => setConfirmName((cur) => (cur === mcp.name ? null : cur)),
+                      3500,
+                    );
                     return;
                   }
                   setConfirmName(null);
@@ -142,65 +243,89 @@ export function McpServersTab({
                 <Trash2 size={12} />
                 {confirmName === mcp.name ? t.confirmDeleteBtn : t.deleteBtn}
               </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => openEditor(mcp)}
-              >
-                <KeyRound size={12} />
-                {isEditing ? t.closeSecrets : t.editSecrets}
-              </button>
+            </>
+          )}
+          <button type="button" className="btn btn-sm" onClick={() => openEditor(mcp)}>
+            <KeyRound size={12} />
+            {isEditing ? t.closeSecrets : t.editSecrets}
+          </button>
+        </div>
+
+        {isEditing && (
+          <div className="secret-editor">
+            {mcp.envKeys.map((key) => (
+              <label key={key} className="secret-row">
+                <span>{key}</span>
+                <input
+                  type="password"
+                  className="input"
+                  placeholder={mcp.maskedEnv[key] || t.newValPlaceholder}
+                  value={draftEnv[key] ?? ''}
+                  onChange={(e) =>
+                    setDraftEnv((prev) => ({ ...prev, [key]: e.target.value }))
+                  }
+                />
+              </label>
+            ))}
+
+            <div className="secret-new-row">
+              <input
+                className="input"
+                placeholder={t.newKeyPlaceholder}
+                value={newKey}
+                onChange={(e) => setNewKey(e.target.value)}
+              />
+              <input
+                type="password"
+                className="input"
+                placeholder={t.newValPlaceholder}
+                value={newVal}
+                onChange={(e) => setNewVal(e.target.value)}
+              />
             </div>
 
-            {isEditing && (
-              <div className="secret-editor">
-                {mcp.envKeys.map((key) => (
-                  <label key={key} className="secret-row">
-                    <span>{key}</span>
-                    <input
-                      type="password"
-                      className="input"
-                      placeholder={mcp.maskedEnv[key] || t.newValPlaceholder}
-                      value={draftEnv[key] ?? ''}
-                      onChange={(e) =>
-                        setDraftEnv((prev) => ({ ...prev, [key]: e.target.value }))
-                      }
-                    />
-                  </label>
-                ))}
-
-                <div className="secret-new-row">
-                  <input
-                    className="input"
-                    placeholder={t.newKeyPlaceholder}
-                    value={newKey}
-                    onChange={(e) => setNewKey(e.target.value)}
-                  />
-                  <input
-                    type="password"
-                    className="input"
-                    placeholder={t.newValPlaceholder}
-                    value={newVal}
-                    onChange={(e) => setNewVal(e.target.value)}
-                  />
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={busyName === mcp.name}
-                    onClick={() => handleSave(mcp)}
-                  >
-                    <Save size={13} />
-                    {t.saveSecrets}
-                  </button>
-                </div>
-              </div>
-            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={busyName === mcp.name}
+                onClick={() => handleSave(mcp)}
+              >
+                <Save size={13} />
+                {t.saveSecrets}
+              </button>
+            </div>
           </div>
-        );
-      })}
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="scope-sections">
+      {selectedProject && projectMcps.length > 0 && (
+        <div className="scope-section">
+          <div className="scope-section-header">
+            <FolderGit2 size={13} />
+            <span>
+              {t.sectionProject} ({projectMcps.length})
+            </span>
+          </div>
+          <div className="grid">{projectMcps.map(renderCard)}</div>
+        </div>
+      )}
+
+      {globalMcps.length > 0 && (
+        <div className="scope-section">
+          <div className="scope-section-header">
+            <Globe size={13} />
+            <span>
+              {t.sectionGlobal} ({globalMcps.length})
+            </span>
+          </div>
+          <div className="grid">{globalMcps.map(renderCard)}</div>
+        </div>
+      )}
     </div>
   );
 }

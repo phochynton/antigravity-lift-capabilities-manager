@@ -1,0 +1,133 @@
+import type { ResourceScope } from './types.js';
+
+export const DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000;
+export const DEFAULT_MCP_BASELINE_TOKENS = 500;
+export const SKILL_PROMPT_OVERHEAD_TOKENS = 15;
+
+export interface BudgetSkillInput {
+  name: string;
+  description?: string;
+  scope: ResourceScope;
+  invocationMode?: string;
+  enabled?: boolean;
+  pluginName?: string;
+}
+
+export interface BudgetMcpInput {
+  name: string;
+  scope: ResourceScope;
+  enabled: boolean;
+  pluginName?: string;
+}
+
+export interface ContextBudgetItem {
+  kind: 'skill' | 'mcp';
+  name: string;
+  scope: ResourceScope;
+  tokens: number;
+  percentOfTotal: number;
+  percentOfWindow: number;
+  estimated: boolean;
+  pluginName?: string;
+}
+
+export interface ContextBudgetSummary {
+  totalTokens: number;
+  windowTokens: number;
+  windowPercent: number;
+  breakdown: ContextBudgetItem[];
+}
+
+const CJK_CHAR_REGEX = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g;
+
+export function estimateTokens(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return 0;
+  }
+  const cjkMatches = trimmed.match(CJK_CHAR_REGEX);
+  const cjkChars = cjkMatches ? cjkMatches.length : 0;
+  const nonCjkChars = trimmed.length - cjkChars;
+  return Math.ceil(nonCjkChars / 4 + cjkChars / 1.5);
+}
+
+export function estimateSkillTokens(skill: {
+  name: string;
+  description?: string;
+  invocationMode?: string;
+  enabled?: boolean;
+}): number {
+  if (skill.enabled === false) {
+    return 0;
+  }
+  const mode = skill.invocationMode ?? 'auto';
+  if (mode !== 'auto') {
+    return 0;
+  }
+  const text = `${skill.name} ${skill.description ?? ''}`.trim();
+  return estimateTokens(text) + SKILL_PROMPT_OVERHEAD_TOKENS;
+}
+
+export function estimateMcpTokens(mcp: { enabled: boolean }): number {
+  return mcp.enabled ? DEFAULT_MCP_BASELINE_TOKENS : 0;
+}
+
+function roundPct(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+export function buildContextBudget(input: {
+  skills: BudgetSkillInput[];
+  mcps: BudgetMcpInput[];
+  windowTokens?: number;
+}): ContextBudgetSummary {
+  const windowTokens = input.windowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
+  const rawItems: Array<Omit<ContextBudgetItem, 'percentOfTotal' | 'percentOfWindow'>> = [];
+
+  for (const skill of input.skills) {
+    const tokens = estimateSkillTokens(skill);
+    if (tokens > 0) {
+      rawItems.push({
+        kind: 'skill',
+        name: skill.name,
+        scope: skill.scope,
+        tokens,
+        estimated: false,
+        ...(skill.pluginName ? { pluginName: skill.pluginName } : {}),
+      });
+    }
+  }
+
+  for (const mcp of input.mcps) {
+    const tokens = estimateMcpTokens(mcp);
+    if (tokens > 0) {
+      rawItems.push({
+        kind: 'mcp',
+        name: mcp.name,
+        scope: mcp.scope,
+        tokens,
+        estimated: true,
+        ...(mcp.pluginName ? { pluginName: mcp.pluginName } : {}),
+      });
+    }
+  }
+
+  const totalTokens = rawItems.reduce((sum, item) => sum + item.tokens, 0);
+  const breakdown: ContextBudgetItem[] = rawItems
+    .map((item) => ({
+      ...item,
+      percentOfTotal: totalTokens > 0 ? roundPct((item.tokens / totalTokens) * 100) : 0,
+      percentOfWindow: windowTokens > 0 ? roundPct((item.tokens / windowTokens) * 100) : 0,
+    }))
+    .sort((a, b) => {
+      if (b.tokens !== a.tokens) return b.tokens - a.tokens;
+      return a.name.localeCompare(b.name);
+    });
+
+  return {
+    totalTokens,
+    windowTokens,
+    windowPercent: windowTokens > 0 ? roundPct((totalTokens / windowTokens) * 100) : 0,
+    breakdown,
+  };
+}

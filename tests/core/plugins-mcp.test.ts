@@ -9,11 +9,12 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { scanPlugins, verifyRequiredPlugins } from '../../src/core/plugins.js';
+import { scanPlugins, verifyRequiredPlugins, movePlugin } from '../../src/core/plugins.js';
 import {
   readMcpConfig,
   upsertMcpServer,
   toggleMcpServer,
+  moveMcpServer,
 } from '../../src/core/mcp.js';
 
 describe('Plugin Inspector & MCP Manager', () => {
@@ -93,6 +94,31 @@ describe('Plugin Inspector & MCP Manager', () => {
         installed,
       );
       expect(okResult).toEqual({ ok: true, missing: [] });
+    });
+
+    it('movePlugin moves a plugin directory between Global and Project roots and refuses collisions', async () => {
+      const root = makeTempDir('lift-move-plugin-');
+      const globalRoot = join(root, 'gemini', 'config', 'plugins');
+      const projectRoot = join(root, 'proj', '.agents', 'plugins');
+      const srcDir = join(globalRoot, 'my-plugin');
+      mkdirSync(join(srcDir, 'skills', 's1'), { recursive: true });
+      writeFileSync(join(srcDir, 'plugin.json'), JSON.stringify({ name: 'my-plugin' }), 'utf8');
+
+      const moved = await movePlugin({
+        name: 'my-plugin',
+        sourcePath: srcDir,
+        targetRoot: projectRoot,
+      });
+
+      expect(moved.path).toBe(join(projectRoot, 'my-plugin'));
+      expect(existsSync(srcDir)).toBe(false);
+      expect(existsSync(join(moved.path, 'plugin.json'))).toBe(true);
+
+      const dupDir = join(globalRoot, 'my-plugin');
+      mkdirSync(dupDir, { recursive: true });
+      await expect(
+        movePlugin({ name: 'my-plugin', sourcePath: dupDir, targetRoot: projectRoot }),
+      ).rejects.toThrow(/already exists/i);
     });
   });
 
@@ -206,6 +232,51 @@ describe('Plugin Inspector & MCP Manager', () => {
       expect(activeAfterEnable.target).toEqual(initial.mcpServers.target);
       expect(activeAfterEnable.keepme).toEqual(initial.mcpServers.keepme);
       expect(existsSync(stashFile)).toBe(false);
+    });
+
+    it('moveMcpServer moves an MCP entry between Global and Project configs and refuses collisions', async () => {
+      const dir = makeTempDir('lift-mcp-move-');
+      const globalConfig = join(dir, 'global', 'mcp_config.json');
+      const projectConfig = join(dir, 'proj', '.agents', 'mcp_config.json');
+      mkdirSync(join(dir, 'global'), { recursive: true });
+      writeFileSync(
+        globalConfig,
+        JSON.stringify({
+          mcpServers: {
+            portable: { command: 'npx', args: ['-y', 'mcp-srv'], env: { API_KEY: 'secret' } },
+          },
+        }),
+        'utf8',
+      );
+
+      await moveMcpServer({
+        name: 'portable',
+        sourceConfigPath: globalConfig,
+        targetConfigPath: projectConfig,
+      });
+
+      const afterGlobal = await readMcpConfig(globalConfig);
+      const afterProj = await readMcpConfig(projectConfig);
+      expect(afterGlobal.portable).toBeUndefined();
+      expect(afterProj.portable).toEqual({
+        command: 'npx',
+        args: ['-y', 'mcp-srv'],
+        env: { API_KEY: 'secret' },
+      });
+
+      // Collision check
+      writeFileSync(
+        globalConfig,
+        JSON.stringify({ mcpServers: { portable: { command: 'node' } } }),
+        'utf8',
+      );
+      await expect(
+        moveMcpServer({
+          name: 'portable',
+          sourceConfigPath: globalConfig,
+          targetConfigPath: projectConfig,
+        }),
+      ).rejects.toThrow(/already exists/i);
     });
   });
 });
