@@ -1,4 +1,4 @@
-export type SupportedLocale = 'zh-TW' | 'en';
+export type SupportedLocale = 'zh-TW' | 'zh-CN' | 'en';
 
 export function resolveLocale(raw?: string): SupportedLocale {
   const candidate =
@@ -10,6 +10,13 @@ export function resolveLocale(raw?: string): SupportedLocale {
     'en';
 
   const normalized = candidate.toLowerCase().replace(/_/g, '-').split('.')[0];
+  if (
+    normalized.startsWith('zh-cn') ||
+    normalized.startsWith('zh-sg') ||
+    normalized.startsWith('zh-hans')
+  ) {
+    return 'zh-CN';
+  }
   if (
     normalized === 'zh' ||
     normalized.startsWith('zh-tw') ||

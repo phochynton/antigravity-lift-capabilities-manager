@@ -1,6 +1,8 @@
 import {
   AlertTriangle,
   ArrowRightLeft,
+  ChevronDown,
+  ChevronRight,
   FolderGit2,
   Globe,
   Info,
@@ -31,6 +33,16 @@ export function PluginsTab({
   const [busyName, setBusyName] = useState<string | null>(null);
   const [confirmName, setConfirmName] = useState<string | null>(null);
   const [confirmDisableName, setConfirmDisableName] = useState<string | null>(null);
+  const [expandedNames, setExpandedNames] = useState<Set<string>>(() => new Set());
+
+  const toggleExpanded = (name: string) => {
+    setExpandedNames((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
 
   const projectPlugins = useMemo(
     () => (selectedProject ? plugins.filter((p) => p.scope === 'project') : []),
@@ -60,20 +72,43 @@ export function PluginsTab({
     const scope: ResourceScope = plugin.scope === 'project' ? 'project' : 'global';
     const isConfirmingDelete = confirmName === plugin.name;
     const isConfirmingDisable = confirmDisableName === plugin.name;
+    const isExpanded = expandedNames.has(plugin.name);
     const canMove = Boolean(selectedProject) && isEnabled && plugin.writable !== false;
     const tokens = plugin.estimatedTokens ?? 0;
     const pct = plugin.budgetPercent ?? 0;
     const hasBundledItems = plugin.skills.length > 0 || (plugin.bundledMcpCount ?? 0) > 0;
 
     return (
-      <div key={plugin.name} className="card">
+      <div key={plugin.name} className={`card ${isExpanded ? 'expanded' : 'collapsed'}`}>
         <div className="card-header">
-          <div style={{ minWidth: 0 }}>
-            <h3 className="card-title">{plugin.displayName ?? plugin.name}</h3>
-            <div className="card-meta" title={plugin.path}>
-              {plugin.path}
+          <button
+            type="button"
+            className="card-toggle-btn"
+            aria-expanded={isExpanded}
+            aria-label={`${isExpanded ? t.collapseDetails : t.expandDetails}: ${plugin.displayName ?? plugin.name}`}
+            onClick={() => toggleExpanded(plugin.name)}
+          >
+            <span className="card-chevron" aria-hidden="true">
+              {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </span>
+            <div className="card-summary-main">
+              <h3 className="card-title">{plugin.displayName ?? plugin.name}</h3>
+              <div className="badge-row">
+                <span className="badge accent">
+                  {scope === 'project' ? t.originProject : t.originGlobal}
+                </span>
+                <span className={`badge ${isEnabled ? 'success' : 'warning'}`}>
+                  <Puzzle size={11} aria-hidden="true" /> {isEnabled ? t.enabled : t.disabled}
+                </span>
+                {plugin.version && <span className="badge">v{plugin.version}</span>}
+                {tokens > 0 && (
+                  <span className="badge token-badge tabular-nums">
+                    ~{tokens.toLocaleString()} {t.tokensUnit} · {pct.toFixed(1)}%
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
+          </button>
           <button
             type="button"
             className={`switch ${isEnabled ? 'on' : ''}`}
@@ -91,39 +126,10 @@ export function PluginsTab({
           </button>
         </div>
 
-        {plugin.description && <div className="card-desc">{plugin.description}</div>}
-
-        <div className="badge-row">
-          <span className="badge accent">
-            {scope === 'project' ? t.originProject : t.originGlobal}
-          </span>
-          <span className={`badge ${isEnabled ? 'success' : 'warning'}`}>
-            <Puzzle size={11} /> {isEnabled ? t.enabled : t.disabled}
-          </span>
-          {plugin.version && <span className="badge">v{plugin.version}</span>}
-          {tokens > 0 && (
-            <span className="badge token-badge tabular-nums">
-              ~{tokens.toLocaleString()} {t.tokensUnit} · {pct.toFixed(1)}%
-            </span>
-          )}
-          {plugin.skills.map((skill) => (
-            <span key={skill} className="badge">
-              {skill}
-            </span>
-          ))}
-        </div>
-
-        {hasBundledItems && (
-          <div className="plugin-budget-note">
-            <Info size={12} />
-            <span>{t.pluginBudgetNote}</span>
-          </div>
-        )}
-
         {isConfirmingDisable && (
           <div className="global-warn-box">
             <div className="global-warn-text">
-              <AlertTriangle size={13} />
+              <AlertTriangle size={13} aria-hidden="true" />
               <span>{t.globalDisableWarning}</span>
             </div>
             <div className="global-warn-actions">
@@ -146,56 +152,83 @@ export function PluginsTab({
           </div>
         )}
 
-        <div className="card-actions">
-          {canMove && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busyName === plugin.name}
-              onClick={async () => {
-                setBusyName(plugin.name);
-                try {
-                  await onMove(plugin, scope === 'global' ? 'project' : 'global');
-                } finally {
-                  setBusyName(null);
+        {isExpanded && (
+          <div className="card-details">
+            <div className="card-meta" title={plugin.path}>
+              {plugin.path}
+            </div>
+
+            {plugin.description && <div className="card-desc">{plugin.description}</div>}
+
+            {plugin.skills.length > 0 && (
+              <div className="badge-row">
+                {plugin.skills.map((skill) => (
+                  <span key={skill} className="badge">
+                    {skill}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {hasBundledItems && (
+              <div className="plugin-budget-note">
+                <Info size={12} aria-hidden="true" />
+                <span>{t.pluginBudgetNote}</span>
+              </div>
+            )}
+
+            <div className="card-actions">
+              {canMove && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busyName === plugin.name}
+                  onClick={async () => {
+                    setBusyName(plugin.name);
+                    try {
+                      await onMove(plugin, scope === 'global' ? 'project' : 'global');
+                    } finally {
+                      setBusyName(null);
+                    }
+                  }}
+                >
+                  <ArrowRightLeft size={12} aria-hidden="true" />
+                  {scope === 'global' ? t.moveToProject : t.moveToGlobal}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={
+                  isConfirmingDelete
+                    ? { borderColor: 'var(--danger)', color: 'var(--danger)' }
+                    : undefined
                 }
-              }}
-            >
-              <ArrowRightLeft size={12} />
-              {scope === 'global' ? t.moveToProject : t.moveToGlobal}
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-sm"
-            style={
-              isConfirmingDelete
-                ? { borderColor: 'var(--danger)', color: 'var(--danger)' }
-                : undefined
-            }
-            disabled={busyName === plugin.name}
-            onClick={async () => {
-              if (!isConfirmingDelete) {
-                setConfirmName(plugin.name);
-                setTimeout(
-                  () => setConfirmName((cur) => (cur === plugin.name ? null : cur)),
-                  3500,
-                );
-                return;
-              }
-              setConfirmName(null);
-              setBusyName(plugin.name);
-              try {
-                await onRemove(plugin);
-              } finally {
-                setBusyName(null);
-              }
-            }}
-          >
-            <Trash2 size={12} />
-            {isConfirmingDelete ? t.confirmDeleteBtn : t.deleteBtn}
-          </button>
-        </div>
+                disabled={busyName === plugin.name}
+                onClick={async () => {
+                  if (!isConfirmingDelete) {
+                    setConfirmName(plugin.name);
+                    setTimeout(
+                      () => setConfirmName((cur) => (cur === plugin.name ? null : cur)),
+                      3500,
+                    );
+                    return;
+                  }
+                  setConfirmName(null);
+                  setBusyName(plugin.name);
+                  try {
+                    await onRemove(plugin);
+                  } finally {
+                    setBusyName(null);
+                  }
+                }}
+              >
+                <Trash2 size={12} aria-hidden="true" />
+                {isConfirmingDelete ? t.confirmDeleteBtn : t.deleteBtn}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     );
   };

@@ -1,4 +1,4 @@
-export type SupportedLocale = 'zh-TW' | 'en';
+export type SupportedLocale = 'zh-TW' | 'zh-CN' | 'en';
 
 export interface Messages {
   brandTitle: string;
@@ -96,12 +96,37 @@ export interface Messages {
   toastSecretsSaved: string;
   toastBundleExported: string;
   langLabel: string;
+  // Expand / collapse cards
+  expandDetails: string;
+  collapseDetails: string;
+  closeModal: string;
+  // Marketplace tab
+  marketplaceTitle: string;
+  marketplaceSearchPlaceholder: string;
+  searchBtn: string;
+  filterAll: string;
+  directInstallPlaceholder: string;
+  installBtn: string;
+  reinstallBtn: string;
+  registryUrlPlaceholder: string;
+  noMarketplaceItems: string;
+  // Commands tab
+  sendToAgentTitle: string;
+  sendToAgentDesc: string;
+  bridgeReady: string;
+  sidePaneOnly: string;
+  agentPromptPlaceholder: string;
+  sendBtn: string;
+  quickRunnerTitle: string;
+  quickRunnerDesc: string;
+  runnerInputPlaceholder: string;
+  runBtn: string;
 }
 
 export const MESSAGES: Record<SupportedLocale, Messages> = {
   'zh-TW': {
     brandTitle: 'Antigravity Lift',
-    brandSub: '擴充能力管理（Capabilities）',
+    brandSub: '擴充能力管理',
     globalScope: '全域設定 (Global)',
     projects: '專案列表',
     rescanProjects: '重新掃描專案',
@@ -195,6 +220,147 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     toastSecretsSaved: '金鑰已安全儲存至 ~/.lift/secrets.local.json',
     toastBundleExported: '已匯出 .antigravity/bundle.json',
     langLabel: '語系',
+    expandDetails: '展開詳情',
+    collapseDetails: '收合詳情',
+    closeModal: '關閉預覽',
+    marketplaceTitle: '市集與直接安裝',
+    marketplaceSearchPlaceholder: '搜尋 Plugins、Skills、MCP（或 GitHub）…',
+    searchBtn: '搜尋',
+    filterAll: '全部',
+    directInstallPlaceholder: 'owner/repo 或 https://github.com/...',
+    installBtn: '安裝',
+    reinstallBtn: '重新安裝',
+    registryUrlPlaceholder: '選填自訂 Registry JSON 網址（https://...）',
+    noMarketplaceItems: '找不到符合的項目。',
+    sendToAgentTitle: '傳送至 Agent 對話',
+    sendToAgentDesc: '透過側邊面板橋接將斜線指令或提示詞直接送入目前對話。',
+    bridgeReady: '橋接已就緒',
+    sidePaneOnly: '僅限側邊面板',
+    agentPromptPlaceholder: '/using-superpowers 或輸入自訂提示詞…',
+    sendBtn: '傳送',
+    quickRunnerTitle: 'Lift 快速指令執行器',
+    quickRunnerDesc: '直接執行 Lift CLI 指令（例如 skill enable ...、plugin install owner/repo、bundle sync）。',
+    runnerInputPlaceholder: 'help | status | skill enable <name> | mcp remove <name>',
+    runBtn: '執行',
+  },
+  'zh-CN': {
+    brandTitle: 'Antigravity Lift',
+    brandSub: '扩展能力管理',
+    globalScope: '全局配置 (Global)',
+    projects: '项目列表',
+    rescanProjects: '重新扫描项目',
+    addProject: '手动添加项目',
+    addProjectPlaceholder: '/path/to/project',
+    addBtn: '添加',
+    profiles: '配置文件 (Profiles)',
+    saveProfilePlaceholder: '配置文件名称',
+    saveBtn: '保存',
+    applyBtn: '应用',
+    noProjects: '尚未检测到项目',
+    noProfiles: '暂无已保存的配置文件',
+    inheritsGlobalBadge: '继承全局配置',
+    inheritsGlobalHint: '此项目无独立配置目录（.agents / .gemini），当前直接继承全局配置。',
+    projectConfigBadge: '独立项目配置',
+    sourceWorkspace: '当前工作区',
+    sourceRegistered: '已注册',
+    sourceScanned: '自动扫描',
+    tabSkills: 'Skills',
+    tabPlugins: 'Plugins',
+    tabMcps: 'MCP',
+    tabSync: '同步',
+    tabMarketplace: '市场',
+    tabCommands: '指令',
+    deleteBtn: '删除',
+    confirmDeleteBtn: '确认删除？',
+    toastPluginRemoved: '已删除 Plugin',
+    toastMcpRemoved: '已删除 MCP',
+    toastInstalled: '安装完成',
+    toastSentToChat: '已发送指令到对话',
+    toastMovedToProject: '已移至项目范围',
+    toastMovedToGlobal: '已移至全局范围',
+    loading: '正在加载扩展能力面板…',
+    skillFilterAll: '全部',
+    skillFilterAuto: '自动触发 (Auto-invoked)',
+    skillFilterManual: '手动指令 (/cmd)',
+    skillModeAuto: '自动触发',
+    skillModeManual: '手动指令 (/)',
+    originProject: '项目',
+    originGlobal: '全局',
+    originPlugin: '插件',
+    originWorkflow: 'Workflow',
+    sectionProject: '项目范围 (Project)',
+    sectionGlobal: '全局范围 (Global)',
+    moveToProject: '移至项目',
+    moveToGlobal: '移至全局',
+    globalDisableTitle: '全局停用提醒',
+    globalDisableWarning: '停用全局项目将影响所有项目。若只想在此项目停用，建议改用“移至项目”。',
+    confirmDisableBtn: '确认全局停用',
+    cancelBtn: '取消',
+    contextBudgetTitle: 'Context 预算',
+    contextBudgetSub: '常驻扩展能力估算（由高到低）',
+    contextBudgetEmpty: '当前没有常驻 Context 消耗（均为手动触发或已停用）。',
+    contextBudgetBreakdown: '用量明细',
+    tokensUnit: 'tokens',
+    tokensEstUnit: 'tokens (估算)',
+    onDemandZeroTokens: '0 tokens · 按需加载',
+    pluginBudgetNote: '含内置技能与 MCP 估算（已并入对应分类计算，不重复计入总预算）',
+    managedByPlugin: '由插件管理',
+    enabled: '已启用',
+    stashed: '已停用',
+    previewSkillMd: '查看 SKILL.md',
+    switchToManual: '改为手动指令 (/)',
+    switchToAuto: '改为自动触发',
+    noSkillsInFilter: '此分类下未找到匹配的 Skill。',
+    noPlugins: '尚未安装任何用户插件。',
+    installed: '已安装',
+    disabled: '已停用',
+    noMcps: '尚未在 mcp_config.json 或 ~/.lift/disabled/mcps/ 配置任何 MCP 服务器。',
+    editSecrets: '配置环境变量 / 密钥',
+    closeSecrets: '关闭密钥配置',
+    saveSecrets: '保存至本地',
+    newKeyPlaceholder: '新环境变量名称',
+    newValPlaceholder: '变量值',
+    unset: '未设置',
+    syncSelectProject: '请先选择一个项目，即可导出或同步 .antigravity/bundle.json。',
+    remoteSyncTitle: '远程与团队同步指令',
+    remoteSyncDesc: '在任何本地或远程开发环境的项目根目录执行，即可按 .antigravity/bundle.json 还原 Skills、校验 Plugins 并配置 MCP。',
+    copy: '复制',
+    copied: '已复制',
+    bundleActionsTitle: '项目 Bundle 操作',
+    exportBundle: '导出 bundle.json',
+    runSync: '执行同步 (Sync)',
+    additiveSync: '仅新增不暂存多余项目（--additive）',
+    noBundleYet: '此项目尚未创建 .antigravity/bundle.json。请点击“导出 bundle.json”创建，或从上方应用 Profile。',
+    syncComplete: '同步完成',
+    syncWarnings: '同步完成（含警告）',
+    toastProjectAdded: '已添加项目',
+    toastProjectsRescanned: '已完成项目自动扫描',
+    toastModeUpdated: '已更新 Skill 调用模式',
+    toastSecretsSaved: '密钥已安全保存至 ~/.lift/secrets.local.json',
+    toastBundleExported: '已导出 .antigravity/bundle.json',
+    langLabel: '语言',
+    expandDetails: '展开详情',
+    collapseDetails: '收起详情',
+    closeModal: '关闭预览',
+    marketplaceTitle: '市场与直接安装',
+    marketplaceSearchPlaceholder: '搜索 Plugins、Skills、MCP（或 GitHub）…',
+    searchBtn: '搜索',
+    filterAll: '全部',
+    directInstallPlaceholder: 'owner/repo 或 https://github.com/...',
+    installBtn: '安装',
+    reinstallBtn: '重新安装',
+    registryUrlPlaceholder: '可选自定义 Registry JSON 地址（https://...）',
+    noMarketplaceItems: '未找到匹配的项目。',
+    sendToAgentTitle: '发送至 Agent 对话',
+    sendToAgentDesc: '通过侧边面板桥接将斜线指令或提示词直接发送至当前对话。',
+    bridgeReady: '桥接已就绪',
+    sidePaneOnly: '仅限侧边面板',
+    agentPromptPlaceholder: '/using-superpowers 或输入自定义提示词…',
+    sendBtn: '发送',
+    quickRunnerTitle: 'Lift 快速指令执行器',
+    quickRunnerDesc: '直接运行 Lift CLI 指令（如 skill enable ...、plugin install owner/repo、bundle sync）。',
+    runnerInputPlaceholder: 'help | status | skill enable <name> | mcp remove <name>',
+    runBtn: '运行',
   },
   en: {
     brandTitle: 'Antigravity Lift',
@@ -292,11 +458,36 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     toastSecretsSaved: 'Secrets saved to ~/.lift/secrets.local.json',
     toastBundleExported: 'Exported .antigravity/bundle.json',
     langLabel: 'Lang',
+    expandDetails: 'Expand details',
+    collapseDetails: 'Collapse details',
+    closeModal: 'Close preview',
+    marketplaceTitle: 'Marketplace & Direct Install',
+    marketplaceSearchPlaceholder: 'Search plugins, skills, MCPs (or GitHub)...',
+    searchBtn: 'Search',
+    filterAll: 'All',
+    directInstallPlaceholder: 'owner/repo or https://github.com/...',
+    installBtn: 'Install',
+    reinstallBtn: 'Reinstall',
+    registryUrlPlaceholder: 'Optional custom Registry JSON URL (https://...)',
+    noMarketplaceItems: 'No matching items found.',
+    sendToAgentTitle: 'A. Send to Agent Chat',
+    sendToAgentDesc: 'Send slash commands or prompts directly into the active Antigravity conversation via sidecar bridge.',
+    bridgeReady: 'Bridge Ready',
+    sidePaneOnly: 'Side Pane Only',
+    agentPromptPlaceholder: '/using-superpowers or custom prompt...',
+    sendBtn: 'Send',
+    quickRunnerTitle: 'B. Lift Quick Command Runner',
+    quickRunnerDesc: 'Run Lift CLI-style commands directly (e.g. skill enable ..., plugin install owner/repo, bundle sync).',
+    runnerInputPlaceholder: 'help | status | skill enable <name> | mcp remove <name>',
+    runBtn: 'Run',
   },
 };
 
 export function detectBrowserLocale(): SupportedLocale {
   if (typeof navigator === 'undefined') return 'en';
-  const lang = navigator.language || '';
-  return lang.toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
+  const lang = (navigator.language || '').toLowerCase();
+  if (lang.startsWith('zh-cn') || lang.startsWith('zh-sg') || lang.startsWith('zh-hans')) {
+    return 'zh-CN';
+  }
+  return lang.startsWith('zh') ? 'zh-TW' : 'en';
 }

@@ -2010,6 +2010,9 @@ async function syncProject(opts) {
 function resolveLocale(raw) {
   const candidate = raw?.trim() || process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || Intl.DateTimeFormat().resolvedOptions().locale || "en";
   const normalized = candidate.toLowerCase().replace(/_/g, "-").split(".")[0];
+  if (normalized.startsWith("zh-cn") || normalized.startsWith("zh-sg") || normalized.startsWith("zh-hans")) {
+    return "zh-CN";
+  }
   if (normalized === "zh" || normalized.startsWith("zh-tw") || normalized.startsWith("zh-hant") || normalized.startsWith("zh-hk") || normalized.startsWith("zh-mo")) {
     return "zh-TW";
   }
@@ -2678,7 +2681,7 @@ async function readSavedLocale(liftHome) {
   try {
     const raw = await readFile6(join7(liftHome, "preferences.json"), "utf8");
     const parsed = JSON.parse(raw);
-    if (parsed.locale === "zh-TW" || parsed.locale === "en") {
+    if (parsed.locale === "zh-TW" || parsed.locale === "zh-CN" || parsed.locale === "en") {
       return parsed.locale;
     }
   } catch {
@@ -2754,7 +2757,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       }
       case "/api/locale": {
         const nextLocale = String(payload.locale ?? "auto");
-        if (nextLocale === "auto" || nextLocale === "zh-TW" || nextLocale === "en") {
+        if (nextLocale === "auto" || nextLocale === "zh-TW" || nextLocale === "zh-CN" || nextLocale === "en") {
           await writeSavedLocale(paths.liftHome, nextLocale);
         }
         const saved = await readSavedLocale(paths.liftHome);

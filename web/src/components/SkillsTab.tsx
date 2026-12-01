@@ -2,6 +2,8 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   Bot,
+  ChevronDown,
+  ChevronRight,
   Eye,
   FileText,
   FolderGit2,
@@ -9,7 +11,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { fetchSkillContent } from '../api';
 import type { Messages } from '../i18n';
 import type { ResourceScope, SkillInvocationMode, SkillResource } from '../types';
@@ -40,6 +42,25 @@ export function SkillsTab({
   const [preview, setPreview] = useState<{ name: string; content: string } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmGlobalDisableKey, setConfirmGlobalDisableKey] = useState<string | null>(null);
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
+
+  const toggleExpanded = (key: string) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!preview) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreview(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [preview]);
 
   const counts = useMemo(() => {
     let auto = 0;
@@ -154,16 +175,41 @@ export function SkillsTab({
     const tokens = skill.estimatedTokens ?? 0;
     const pct = skill.budgetPercent ?? 0;
     const isConfirmingDisable = confirmGlobalDisableKey === key;
+    const isExpanded = expandedKeys.has(key);
 
     return (
-      <div key={`${key}:${skill.enabled}`} className="card">
+      <div key={`${key}:${skill.enabled}`} className={`card ${isExpanded ? 'expanded' : 'collapsed'}`}>
         <div className="card-header">
-          <div style={{ minWidth: 0 }}>
-            <h3 className="card-title">{skill.name}</h3>
-            <div className="card-meta" title={skill.path}>
-              {skill.path}
+          <button
+            type="button"
+            className="card-toggle-btn"
+            aria-expanded={isExpanded}
+            aria-label={`${isExpanded ? t.collapseDetails : t.expandDetails}: ${skill.name}`}
+            onClick={() => toggleExpanded(key)}
+          >
+            <span className="card-chevron" aria-hidden="true">
+              {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </span>
+            <div className="card-summary-main">
+              <h3 className="card-title">{skill.name}</h3>
+              <div className="badge-row">
+                <span className="badge accent">{originLabel(skill)}</span>
+                <span className={`badge ${mode === 'auto' ? 'success' : 'warning'}`}>
+                  {mode === 'auto' ? t.skillModeAuto : t.skillModeManual}
+                </span>
+                {canToggleEnable && (
+                  <span className={`badge ${skill.enabled ? 'success' : 'warning'}`}>
+                    {skill.enabled ? t.enabled : t.stashed}
+                  </span>
+                )}
+                <span className="badge token-badge tabular-nums">
+                  {tokens > 0
+                    ? `~${tokens.toLocaleString()} ${t.tokensUnit} · ${pct.toFixed(1)}%`
+                    : t.onDemandZeroTokens}
+                </span>
+              </div>
             </div>
-          </div>
+          </button>
           {canToggleEnable && (
             <button
               type="button"
@@ -177,29 +223,10 @@ export function SkillsTab({
           )}
         </div>
 
-        {skill.description && <div className="card-desc">{skill.description}</div>}
-
-        <div className="badge-row">
-          <span className="badge accent">{originLabel(skill)}</span>
-          <span className={`badge ${mode === 'auto' ? 'success' : 'warning'}`}>
-            {mode === 'auto' ? t.skillModeAuto : t.skillModeManual}
-          </span>
-          {canToggleEnable && (
-            <span className={`badge ${skill.enabled ? 'success' : 'warning'}`}>
-              {skill.enabled ? t.enabled : t.stashed}
-            </span>
-          )}
-          <span className="badge token-badge tabular-nums">
-            {tokens > 0
-              ? `~${tokens.toLocaleString()} ${t.tokensUnit} · ${pct.toFixed(1)}%`
-              : t.onDemandZeroTokens}
-          </span>
-        </div>
-
         {isConfirmingDisable && (
           <div className="global-warn-box">
             <div className="global-warn-text">
-              <AlertTriangle size={13} />
+              <AlertTriangle size={13} aria-hidden="true" />
               <span>{t.globalDisableWarning}</span>
             </div>
             <div className="global-warn-actions">
@@ -222,58 +249,68 @@ export function SkillsTab({
           </div>
         )}
 
-        <div className="card-actions">
-          {canSwitchMode ? (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busyKey === key}
-              onClick={() => handleModeChange(skill, mode === 'auto' ? 'manual' : 'auto')}
-            >
-              {mode === 'auto' ? (
-                <>
-                  <Terminal size={12} /> {t.switchToManual}
-                </>
+        {isExpanded && (
+          <div className="card-details">
+            <div className="card-meta" title={skill.path}>
+              {skill.path}
+            </div>
+
+            {skill.description && <div className="card-desc">{skill.description}</div>}
+
+            <div className="card-actions">
+              {canSwitchMode ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busyKey === key}
+                  onClick={() => handleModeChange(skill, mode === 'auto' ? 'manual' : 'auto')}
+                >
+                  {mode === 'auto' ? (
+                    <>
+                      <Terminal size={12} aria-hidden="true" /> {t.switchToManual}
+                    </>
+                  ) : (
+                    <>
+                      <Bot size={12} aria-hidden="true" /> {t.switchToAuto}
+                    </>
+                  )}
+                </button>
               ) : (
-                <>
-                  <Bot size={12} /> {t.switchToAuto}
-                </>
+                <span className="readonly-note">
+                  {isPluginManaged && skill.pluginName
+                    ? `${t.managedByPlugin}: ${skill.pluginName}`
+                    : t.originWorkflow}
+                </span>
               )}
-            </button>
-          ) : (
-            <span className="readonly-note">
-              {isPluginManaged && skill.pluginName
-                ? `${t.managedByPlugin}: ${skill.pluginName}`
-                : t.originWorkflow}
-            </span>
-          )}
 
-          {canMove && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busyKey === key}
-              onClick={() =>
-                handleMove(skill, skill.scope === 'global' ? 'project' : 'global')
-              }
-            >
-              <ArrowRightLeft size={12} />
-              {skill.scope === 'global' ? t.moveToProject : t.moveToGlobal}
-            </button>
-          )}
+              {canMove && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busyKey === key}
+                  onClick={() =>
+                    handleMove(skill, skill.scope === 'global' ? 'project' : 'global')
+                  }
+                >
+                  <ArrowRightLeft size={12} aria-hidden="true" />
+                  {skill.scope === 'global' ? t.moveToProject : t.moveToGlobal}
+                </button>
+              )}
 
-          {skill.hasSkillMd && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => handlePreview(skill)}
-            >
-              <Eye size={12} />
-              <FileText size={12} />
-              {t.previewSkillMd}
-            </button>
-          )}
-        </div>
+              {skill.hasSkillMd && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => handlePreview(skill)}
+                >
+                  <Eye size={12} aria-hidden="true" />
+                  <FileText size={12} aria-hidden="true" />
+                  {t.previewSkillMd}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     );
   };
@@ -293,7 +330,7 @@ export function SkillsTab({
           className={`pill-btn ${filter === 'auto' ? 'active' : ''}`}
           onClick={() => setFilter('auto')}
         >
-          <Bot size={12} />
+          <Bot size={12} aria-hidden="true" />
           {t.skillFilterAuto} ({counts.auto})
         </button>
         <button
@@ -301,7 +338,7 @@ export function SkillsTab({
           className={`pill-btn ${filter === 'manual' ? 'active' : ''}`}
           onClick={() => setFilter('manual')}
         >
-          <Terminal size={12} />
+          <Terminal size={12} aria-hidden="true" />
           {t.skillFilterManual} ({counts.manual})
         </button>
       </div>
@@ -313,7 +350,7 @@ export function SkillsTab({
           {selectedProject && projectSkills.length > 0 && (
             <div className="scope-section">
               <div className="scope-section-header">
-                <FolderGit2 size={13} />
+                <FolderGit2 size={13} aria-hidden="true" />
                 <span>
                   {t.sectionProject} ({projectSkills.length})
                 </span>
@@ -325,7 +362,7 @@ export function SkillsTab({
           {globalSkills.length > 0 && (
             <div className="scope-section">
               <div className="scope-section-header">
-                <Globe size={13} />
+                <Globe size={13} aria-hidden="true" />
                 <span>
                   {t.sectionGlobal} ({globalSkills.length})
                 </span>
@@ -337,16 +374,25 @@ export function SkillsTab({
       )}
 
       {preview && (
-        <div className="modal-backdrop" onClick={() => setPreview(null)}>
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="skill-preview-title"
+          onClick={() => setPreview(null)}
+        >
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="card-header">
-              <h3 className="card-title">{preview.name} — SKILL.md</h3>
+              <h3 id="skill-preview-title" className="card-title">
+                {preview.name} — SKILL.md
+              </h3>
               <button
                 type="button"
                 className="btn btn-sm"
+                aria-label={t.closeModal}
                 onClick={() => setPreview(null)}
               >
-                <X size={14} />
+                <X size={14} aria-hidden="true" />
               </button>
             </div>
             <pre className="pre-box">{preview.content}</pre>

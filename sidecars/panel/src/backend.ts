@@ -222,7 +222,7 @@ async function readSavedLocale(liftHome: string): Promise<'auto' | SupportedLoca
   try {
     const raw = await readFile(join(liftHome, 'preferences.json'), 'utf8');
     const parsed = JSON.parse(raw) as { locale?: string };
-    if (parsed.locale === 'zh-TW' || parsed.locale === 'en') {
+    if (parsed.locale === 'zh-TW' || parsed.locale === 'zh-CN' || parsed.locale === 'en') {
       return parsed.locale;
     }
   } catch {
@@ -322,7 +322,7 @@ export async function dispatchApi(
 
       case '/api/locale': {
         const nextLocale = String(payload.locale ?? 'auto');
-        if (nextLocale === 'auto' || nextLocale === 'zh-TW' || nextLocale === 'en') {
+        if (nextLocale === 'auto' || nextLocale === 'zh-TW' || nextLocale === 'zh-CN' || nextLocale === 'en') {
           await writeSavedLocale(paths.liftHome, nextLocale);
         }
         const saved = await readSavedLocale(paths.liftHome);

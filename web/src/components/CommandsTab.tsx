@@ -103,25 +103,22 @@ export function CommandsTab({
       <div className="card">
         <div className="card-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <MessageSquare size={14} />
-            <h3 className="card-title">A. Send to Agent Chat</h3>
+            <MessageSquare size={14} aria-hidden="true" />
+            <h3 className="card-title">{t.sendToAgentTitle}</h3>
           </div>
           <span className={`badge ${agentBridgeReady ? 'success' : 'warning'}`}>
-            {agentBridgeReady ? 'Bridge Ready' : 'Side Pane Only'}
+            {agentBridgeReady ? t.bridgeReady : t.sidePaneOnly}
           </span>
         </div>
 
-        <div className="card-desc">
-          Send slash commands or prompts directly into the active Antigravity conversation via{' '}
-          <code>window.sidecar.agent.sendMessage</code>.
-        </div>
+        <div className="card-desc">{t.sendToAgentDesc}</div>
 
-        <div className="filter-bar">
+        <div className="filter-pills" style={{ marginBottom: 0 }}>
           {AGENT_PRESETS.map((preset) => (
             <button
               key={preset}
               type="button"
-              className="filter-chip"
+              className="pill-btn"
               disabled={sendingAgent}
               onClick={() => handleSendAgent(preset)}
             >
@@ -140,7 +137,7 @@ export function CommandsTab({
           <input
             className="input"
             style={{ flex: 1 }}
-            placeholder="/using-superpowers or custom prompt..."
+            placeholder={t.agentPromptPlaceholder}
             value={agentPrompt}
             onChange={(e) => setAgentPrompt(e.target.value)}
           />
@@ -149,7 +146,7 @@ export function CommandsTab({
             className="btn btn-primary btn-sm"
             disabled={sendingAgent || !agentPrompt.trim()}
           >
-            <Send size={12} /> Send
+            <Send size={12} aria-hidden="true" /> {t.sendBtn}
           </button>
         </form>
       </div>
@@ -158,24 +155,22 @@ export function CommandsTab({
       <div className="card">
         <div className="card-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Terminal size={14} />
-            <h3 className="card-title">B. Lift Quick Command Runner</h3>
+            <Terminal size={14} aria-hidden="true" />
+            <h3 className="card-title">{t.quickRunnerTitle}</h3>
           </div>
-          <span className="badge accent">{selectedProject ? 'Project' : 'Global'}</span>
+          <span className="badge accent">
+            {selectedProject ? t.originProject : t.originGlobal}
+          </span>
         </div>
 
-        <div className="card-desc">
-          Run Lift CLI-style commands directly (e.g. <code>skill enable ...</code>,{' '}
-          <code>plugin install owner/repo</code>, <code>mcp add name npx -y ...</code>,{' '}
-          <code>bundle sync</code>).
-        </div>
+        <div className="card-desc">{t.quickRunnerDesc}</div>
 
-        <div className="filter-bar">
+        <div className="filter-pills" style={{ marginBottom: 0 }}>
           {RUNNER_PRESETS.map((preset) => (
             <button
               key={preset}
               type="button"
-              className="filter-chip"
+              className="pill-btn"
               disabled={runningCmd}
               onClick={() => handleRunCommand(preset)}
             >
@@ -194,7 +189,7 @@ export function CommandsTab({
           <input
             className="input"
             style={{ flex: 1, fontFamily: 'monospace' }}
-            placeholder="help | status | skill enable <name> | mcp remove <name>"
+            placeholder={t.runnerInputPlaceholder}
             value={runnerInput}
             onChange={(e) => setRunnerInput(e.target.value)}
           />
@@ -203,7 +198,7 @@ export function CommandsTab({
             className="btn btn-primary btn-sm"
             disabled={runningCmd || !runnerInput.trim()}
           >
-            <Play size={12} /> Run
+            <Play size={12} aria-hidden="true" /> {t.runBtn}
           </button>
         </form>
 

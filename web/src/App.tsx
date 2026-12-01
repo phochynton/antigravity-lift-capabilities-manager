@@ -93,7 +93,10 @@ export function App() {
     const unsub = subscribeExtensionEvents((event, data) => {
       if (event === 'projectsUpdated' && Array.isArray(data.projects)) {
         setProjects(data.projects as ProjectInfo[]);
-      } else if (event === 'localeUpdated' && (data.locale === 'zh-TW' || data.locale === 'en')) {
+      } else if (
+        event === 'localeUpdated' &&
+        (data.locale === 'zh-TW' || data.locale === 'zh-CN' || data.locale === 'en')
+      ) {
         setLocale(data.locale);
       }
     });
@@ -103,6 +106,12 @@ export function App() {
       unsub();
     };
   }, [loadResources, showToast]);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = locale;
+    }
+  }, [locale]);
 
   const handleSelectProject = async (project: string | null) => {
     setSelectedProject(project);
@@ -361,58 +370,76 @@ export function App() {
 
         <ContextBudgetBar budget={resources?.budget} t={t} />
 
-        <nav className="tabs">
+        <nav className="tabs" role="tablist" aria-label={t.brandSub}>
           <button
             type="button"
+            id="tab-skills"
+            role="tab"
+            aria-selected={activeTab === 'skills'}
             className={`tab-btn ${activeTab === 'skills' ? 'active' : ''}`}
             onClick={() => setActiveTab('skills')}
           >
-            <Layers size={13} />
-            {t.tabSkills} ({resources?.skills.length ?? 0})
+            <Layers size={13} aria-hidden="true" />
+            <span>{t.tabSkills} ({resources?.skills.length ?? 0})</span>
           </button>
           <button
             type="button"
+            id="tab-plugins"
+            role="tab"
+            aria-selected={activeTab === 'plugins'}
             className={`tab-btn ${activeTab === 'plugins' ? 'active' : ''}`}
             onClick={() => setActiveTab('plugins')}
           >
-            <Puzzle size={13} />
-            {t.tabPlugins} ({resources?.plugins.length ?? 0})
+            <Puzzle size={13} aria-hidden="true" />
+            <span>{t.tabPlugins} ({resources?.plugins.length ?? 0})</span>
           </button>
           <button
             type="button"
+            id="tab-mcps"
+            role="tab"
+            aria-selected={activeTab === 'mcps'}
             className={`tab-btn ${activeTab === 'mcps' ? 'active' : ''}`}
             onClick={() => setActiveTab('mcps')}
           >
-            <Server size={13} />
-            {t.tabMcps} ({resources?.mcps.length ?? 0})
+            <Server size={13} aria-hidden="true" />
+            <span>{t.tabMcps} ({resources?.mcps.length ?? 0})</span>
           </button>
           <button
             type="button"
+            id="tab-marketplace"
+            role="tab"
+            aria-selected={activeTab === 'marketplace'}
             className={`tab-btn ${activeTab === 'marketplace' ? 'active' : ''}`}
             onClick={() => setActiveTab('marketplace')}
           >
-            <Store size={13} />
-            {t.tabMarketplace}
+            <Store size={13} aria-hidden="true" />
+            <span>{t.tabMarketplace}</span>
           </button>
           <button
             type="button"
+            id="tab-commands"
+            role="tab"
+            aria-selected={activeTab === 'commands'}
             className={`tab-btn ${activeTab === 'commands' ? 'active' : ''}`}
             onClick={() => setActiveTab('commands')}
           >
-            <Terminal size={13} />
-            {t.tabCommands}
+            <Terminal size={13} aria-hidden="true" />
+            <span>{t.tabCommands}</span>
           </button>
           <button
             type="button"
+            id="tab-sync"
+            role="tab"
+            aria-selected={activeTab === 'sync'}
             className={`tab-btn ${activeTab === 'sync' ? 'active' : ''}`}
             onClick={() => setActiveTab('sync')}
           >
-            <RefreshCw size={13} />
-            {t.tabSync}
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>{t.tabSync}</span>
           </button>
         </nav>
 
-        <section className="content">
+        <section className="content" role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
           {loadError ? (
             <div className="empty" style={{ color: 'var(--danger)' }}>
               {loadError}
@@ -477,7 +504,11 @@ export function App() {
       </main>
 
       {toast && (
-        <div className={`toast ${toast.error ? 'error' : ''}`}>
+        <div
+          className={`toast ${toast.error ? 'error' : ''}`}
+          role="status"
+          aria-live="polite"
+        >
           {toast.message}
         </div>
       )}

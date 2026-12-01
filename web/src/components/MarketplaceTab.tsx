@@ -154,24 +154,24 @@ export function MarketplaceTab({
       <div className="card">
         <div className="card-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Store size={14} />
-            <h3 className="card-title">Marketplace & Direct Install</h3>
+            <Store size={14} aria-hidden="true" />
+            <h3 className="card-title">{t.marketplaceTitle}</h3>
           </div>
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <div className="segmented-mini" role="group" aria-label={t.globalScope}>
             <button
               type="button"
-              className={`filter-chip ${installScope === 'global' ? 'active' : ''}`}
+              className={`pill-btn ${installScope === 'global' ? 'active' : ''}`}
               onClick={() => setInstallScope('global')}
             >
-              Global
+              {t.originGlobal}
             </button>
             <button
               type="button"
-              className={`filter-chip ${installScope === 'project' ? 'active' : ''}`}
+              className={`pill-btn ${installScope === 'project' ? 'active' : ''}`}
               disabled={!selectedProject}
               onClick={() => setInstallScope('project')}
             >
-              Project
+              {t.originProject}
             </button>
           </div>
         </div>
@@ -186,33 +186,33 @@ export function MarketplaceTab({
           <input
             className="input"
             style={{ flex: 1, minWidth: 160 }}
-            placeholder="Search plugins, skills, MCPs (or GitHub)..."
+            placeholder={t.marketplaceSearchPlaceholder}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
           <button type="submit" className="btn btn-primary btn-sm" disabled={loading}>
-            <Search size={12} /> Search
+            <Search size={12} aria-hidden="true" /> {t.searchBtn}
           </button>
         </form>
 
-        <div className="filter-bar">
+        <div className="filter-pills" style={{ marginBottom: 0 }}>
           {(['all', 'plugin', 'skill', 'mcp'] as const).map((cat) => (
             <button
               key={cat}
               type="button"
-              className={`filter-chip ${category === cat ? 'active' : ''}`}
+              className={`pill-btn ${category === cat ? 'active' : ''}`}
               onClick={() => {
                 setCategory(cat);
                 void runSearch(query, cat, registryUrl);
               }}
             >
               {cat === 'all'
-                ? 'All'
+                ? t.filterAll
                 : cat === 'plugin'
-                  ? 'Plugins'
+                  ? t.tabPlugins
                   : cat === 'skill'
-                    ? 'Skills'
-                    : 'MCP'}
+                    ? t.tabSkills
+                    : t.tabMcps}
             </button>
           ))}
         </div>
@@ -230,7 +230,7 @@ export function MarketplaceTab({
           <input
             className="input"
             style={{ flex: 1, minWidth: 160 }}
-            placeholder="owner/repo or https://github.com/..."
+            placeholder={t.directInstallPlaceholder}
             value={directSource}
             onChange={(e) => setDirectSource(e.target.value)}
           />
@@ -239,13 +239,13 @@ export function MarketplaceTab({
             className="btn btn-sm"
             disabled={busyId === 'direct' || !directSource.trim()}
           >
-            <Download size={12} /> Install
+            <Download size={12} aria-hidden="true" /> {t.installBtn}
           </button>
         </form>
 
         <input
           className="input"
-          placeholder="Optional custom Registry JSON URL (https://...)"
+          placeholder={t.registryUrlPlaceholder}
           value={registryUrl}
           onChange={(e) => setRegistryUrl(e.target.value)}
         />
@@ -254,7 +254,7 @@ export function MarketplaceTab({
       {loading ? (
         <div className="empty">{t.loading}</div>
       ) : items.length === 0 ? (
-        <div className="empty">No matching items found.</div>
+        <div className="empty">{t.noMarketplaceItems}</div>
       ) : (
         items.map((item) => {
           const installed = isItemInstalled(item);
@@ -271,12 +271,12 @@ export function MarketplaceTab({
                   disabled={busyId === item.id}
                   onClick={() => handleInstallItem(item)}
                 >
-                  <Download size={12} />
+                  <Download size={12} aria-hidden="true" />
                   {busyId === item.id
                     ? '...'
                     : installed
-                      ? 'Reinstall'
-                      : 'Install'}
+                      ? t.reinstallBtn
+                      : t.installBtn}
                 </button>
               </div>
 
