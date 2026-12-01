@@ -2,10 +2,12 @@ import type { SupportedLocale } from './i18n';
 import type {
   BundleManifest,
   LiftProfile,
+  LiftSettings,
   ProjectInfo,
   ResourceScope,
   ResourcesResponse,
   SyncReport,
+  UpdateCheckResult,
 } from './types';
 
 type SidecarGlobal = {
@@ -88,6 +90,9 @@ export async function fetchInitState(): Promise<{
   projects: ProjectInfo[];
   profiles: LiftProfile[];
   activeWorkspace: string | null;
+  settings?: LiftSettings;
+  version?: string;
+  autoUpdateResult?: UpdateCheckResult | null;
 }> {
   const workspaceUris = await getHostWorkspacePaths();
   return postApi('/api/init', { workspaceUris });
@@ -109,8 +114,28 @@ export async function registerProject(
 
 export async function setLocaleSetting(
   locale: 'auto' | SupportedLocale,
-): Promise<{ locale: SupportedLocale }> {
+): Promise<{ locale: SupportedLocale; settings?: LiftSettings }> {
   return postApi('/api/locale', { locale });
+}
+
+export async function updateSettings(
+  patch: Partial<LiftSettings>,
+): Promise<{ settings: LiftSettings; locale: SupportedLocale }> {
+  return postApi('/api/settings/update', patch as Record<string, unknown>);
+}
+
+export async function checkForUpdates(): Promise<{
+  result: UpdateCheckResult;
+  settings: LiftSettings;
+}> {
+  return postApi('/api/update/check', {});
+}
+
+export async function applyUpdate(): Promise<{
+  result: UpdateCheckResult;
+  settings: LiftSettings;
+}> {
+  return postApi('/api/update/apply', {});
 }
 
 export async function fetchResources(project: string | null): Promise<ResourcesResponse> {

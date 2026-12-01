@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   buildContextBudget,
   estimateMcpTokens,
@@ -39,6 +40,14 @@ import {
   inspectProjectConfig,
   scanLocalProjects,
 } from '../../../src/core/projects.js';
+import {
+  applyPluginUpdate,
+  checkPluginUpdate,
+  isWeeklyUpdateDue,
+  readLiftSettings,
+  readPluginVersion,
+  writeLiftSettings,
+} from '../../../src/core/settings.js';
 import {
   DEFAULT_BUILTIN_SKILLS_ROOT,
   getSkillStashRoot,
@@ -218,26 +227,27 @@ function getEnvPaths() {
   };
 }
 
-async function readSavedLocale(liftHome: string): Promise<'auto' | SupportedLocale> {
-  try {
-    const raw = await readFile(join(liftHome, 'preferences.json'), 'utf8');
-    const parsed = JSON.parse(raw) as { locale?: string };
-    if (parsed.locale === 'zh-TW' || parsed.locale === 'zh-CN' || parsed.locale === 'en') {
-      return parsed.locale;
-    }
-  } catch {
-    // Default to auto
+function resolvePluginRepoRoot(): string {
+  if (process.env.LIFT_PLUGIN_ROOT?.trim()) {
+    return resolve(process.env.LIFT_PLUGIN_ROOT.trim());
   }
-  return 'auto';
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(here, '../..'),
+    resolve(here, '../../..'),
+    process.cwd(),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(join(candidate, 'plugin.json'))) {
+      return candidate;
+    }
+  }
+  return resolve(here, '../..');
 }
 
-async function writeSavedLocale(
-  liftHome: string,
-  locale: 'auto' | SupportedLocale,
-): Promise<void> {
-  const filePath = join(liftHome, 'preferences.json');
-  await mkdir(dirname(filePath), { recursive: true });
-  await writeFile(filePath, `${JSON.stringify({ locale }, null, 2)}\n`, 'utf8');
+function getEffectiveScanRoots(customScanRoots: string[]): string[] {
+  const expandedCustom = customScanRoots.map((r) => resolvePathWithTilde(homedir(), r));
+  return Array.from(new Set([...getDefaultScanRoots(), ...expandedCustom]));
 }
 
 function parseWorkspaceHints(payload?: Record<string, unknown>): string[] {
@@ -267,18 +277,25 @@ export async function dispatchApi(
     switch (pathname) {
       case '/api/init': {
         const workspaceHints = parseWorkspaceHints(payload);
-        const [projects, profiles, savedLocale] = await Promise.all([
+        let settings = await readLiftSettings(paths.liftHome);
+        const repoDir = resolvePluginRepoRoot();
+        let autoUpdateResult = null;
+        if (isWeeklyUpdateDue(settings)) {
+          autoUpdateResult = await applyPluginUpdate({ repoDir, liftHome: paths.liftHome });
+          settings = await readLiftSettings(paths.liftHome);
+        }
+        const [projects, profiles, version] = await Promise.all([
           scanLocalProjects({
             workspaceFolders: workspaceHints,
-            scanRoots: getDefaultScanRoots(),
+            scanRoots: getEffectiveScanRoots(settings.customScanRoots),
             liftHome: paths.liftHome,
             maxDepth: 2,
           }),
           listProfiles(paths.liftHome),
-          readSavedLocale(paths.liftHome),
+          readPluginVersion(repoDir),
         ]);
         const locale: SupportedLocale =
-          savedLocale === 'auto' ? resolveLocale(acceptLanguage) : savedLocale;
+          settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
         return {
           status: 200,
           body: {
@@ -286,16 +303,20 @@ export async function dispatchApi(
             projects,
             profiles,
             activeWorkspace: workspaceHints[0] ?? null,
+            settings,
+            version,
+            autoUpdateResult,
           },
         };
       }
 
       case '/api/projects/rescan': {
         const workspaceHints = parseWorkspaceHints(payload);
+        const settings = await readLiftSettings(paths.liftHome);
         const [projects, profiles] = await Promise.all([
           scanLocalProjects({
             workspaceFolders: workspaceHints,
-            scanRoots: getDefaultScanRoots(),
+            scanRoots: getEffectiveScanRoots(settings.customScanRoots),
             liftHome: paths.liftHome,
             maxDepth: 2,
           }),
@@ -311,9 +332,10 @@ export async function dispatchApi(
         }
         const resolved = resolvePathWithTilde(homedir(), rawPath);
         await registerProject(paths.liftHome, resolved);
+        const settings = await readLiftSettings(paths.liftHome);
         const projects = await scanLocalProjects({
           workspaceFolders: parseWorkspaceHints(),
-          scanRoots: getDefaultScanRoots(),
+          scanRoots: getEffectiveScanRoots(settings.customScanRoots),
           liftHome: paths.liftHome,
           maxDepth: 2,
         });
@@ -322,13 +344,65 @@ export async function dispatchApi(
 
       case '/api/locale': {
         const nextLocale = String(payload.locale ?? 'auto');
-        if (nextLocale === 'auto' || nextLocale === 'zh-TW' || nextLocale === 'zh-CN' || nextLocale === 'en') {
-          await writeSavedLocale(paths.liftHome, nextLocale);
+        if (
+          nextLocale === 'auto' ||
+          nextLocale === 'zh-TW' ||
+          nextLocale === 'zh-CN' ||
+          nextLocale === 'en'
+        ) {
+          await writeLiftSettings(paths.liftHome, { locale: nextLocale });
         }
-        const saved = await readSavedLocale(paths.liftHome);
+        const settings = await readLiftSettings(paths.liftHome);
         const locale: SupportedLocale =
-          saved === 'auto' ? resolveLocale(acceptLanguage) : saved;
-        return { status: 200, body: { locale } };
+          settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
+        return { status: 200, body: { locale, settings } };
+      }
+
+      case '/api/settings/get': {
+        const repoDir = resolvePluginRepoRoot();
+        const [settings, version] = await Promise.all([
+          readLiftSettings(paths.liftHome),
+          readPluginVersion(repoDir),
+        ]);
+        const locale: SupportedLocale =
+          settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
+        return { status: 200, body: { settings, locale, version } };
+      }
+
+      case '/api/settings/update': {
+        const patch: Record<string, unknown> = {};
+        if (
+          payload.locale === 'auto' ||
+          payload.locale === 'zh-TW' ||
+          payload.locale === 'zh-CN' ||
+          payload.locale === 'en'
+        ) {
+          patch.locale = payload.locale;
+        }
+        if (typeof payload.autoUpdateWeekly === 'boolean') {
+          patch.autoUpdateWeekly = payload.autoUpdateWeekly;
+        }
+        if (Array.isArray(payload.customScanRoots)) {
+          patch.customScanRoots = payload.customScanRoots;
+        }
+        const settings = await writeLiftSettings(paths.liftHome, patch);
+        const locale: SupportedLocale =
+          settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
+        return { status: 200, body: { settings, locale } };
+      }
+
+      case '/api/update/check': {
+        const repoDir = resolvePluginRepoRoot();
+        const result = await checkPluginUpdate({ repoDir, liftHome: paths.liftHome });
+        const settings = await readLiftSettings(paths.liftHome);
+        return { status: 200, body: { result, settings } };
+      }
+
+      case '/api/update/apply': {
+        const repoDir = resolvePluginRepoRoot();
+        const result = await applyPluginUpdate({ repoDir, liftHome: paths.liftHome });
+        const settings = await readLiftSettings(paths.liftHome);
+        return { status: 200, body: { result, settings } };
       }
 
       case '/api/resources': {

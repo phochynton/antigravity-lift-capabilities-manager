@@ -9,7 +9,7 @@ export interface ProjectInfo {
   hasProjectConfig: boolean;
   inheritsGlobal: boolean;
   detectedDirs: string[];
-  source: 'workspace' | 'registered' | 'scanned';
+  source: 'workspace' | 'antigravity' | 'registered' | 'scanned';
 }
 
 export interface SkillResource {
@@ -139,4 +139,24 @@ export interface MarketplaceItem {
   mcpArgs?: string[];
   mcpUrl?: string;
   mcpTransport?: McpTransport;
+}
+
+export interface LiftSettings {
+  locale: 'auto' | 'zh-TW' | 'zh-CN' | 'en';
+  autoUpdateWeekly: boolean;
+  lastUpdateCheckAt?: string;
+  lastUpdateStatus?: 'up-to-date' | 'update-available' | 'updated' | 'error';
+  lastUpdateMessage?: string;
+  customScanRoots: string[];
+}
+
+export interface UpdateCheckResult {
+  ok: boolean;
+  status: 'up-to-date' | 'update-available' | 'updated' | 'error';
+  currentCommit?: string;
+  remoteCommit?: string;
+  commitsBehind: number;
+  version?: string;
+  checkedAt: string;
+  message: string;
 }

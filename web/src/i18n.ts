@@ -19,13 +19,14 @@ export interface Messages {
   inheritsGlobalHint: string;
   projectConfigBadge: string;
   sourceWorkspace: string;
+  sourceAntigravity: string;
   sourceRegistered: string;
   sourceScanned: string;
   tabSkills: string;
   tabPlugins: string;
   tabMcps: string;
   tabSync: string;
-  tabMarketplace: string;
+  tabSettings: string;
   tabCommands: string;
   deleteBtn: string;
   confirmDeleteBtn: string;
@@ -100,16 +101,26 @@ export interface Messages {
   expandDetails: string;
   collapseDetails: string;
   closeModal: string;
-  // Marketplace tab
-  marketplaceTitle: string;
-  marketplaceSearchPlaceholder: string;
-  searchBtn: string;
-  filterAll: string;
-  directInstallPlaceholder: string;
-  installBtn: string;
-  reinstallBtn: string;
-  registryUrlPlaceholder: string;
-  noMarketplaceItems: string;
+  // Settings tab
+  settingsLanguageTitle: string;
+  settingsLanguageDesc: string;
+  langAuto: string;
+  settingsUpdateTitle: string;
+  settingsUpdateDesc: string;
+  currentVersion: string;
+  weeklyAutoUpdate: string;
+  weeklyAutoUpdateDesc: string;
+  checkUpdateBtn: string;
+  checkingUpdate: string;
+  applyUpdateBtn: string;
+  updatingNow: string;
+  lastChecked: string;
+  neverChecked: string;
+  settingsScanRootsTitle: string;
+  settingsScanRootsDesc: string;
+  scanRootPlaceholder: string;
+  noCustomScanRoots: string;
+  toastSettingsSaved: string;
   // Commands tab
   sendToAgentTitle: string;
   sendToAgentDesc: string;
@@ -143,13 +154,14 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     inheritsGlobalHint: '此專案無獨立設定目錄（.agents / .gemini），目前直接套用全域設定。',
     projectConfigBadge: '獨立專案設定',
     sourceWorkspace: '目前工作區',
+    sourceAntigravity: 'Antigravity 列表',
     sourceRegistered: '已註冊',
     sourceScanned: '自動掃描',
     tabSkills: 'Skills',
     tabPlugins: 'Plugins',
     tabMcps: 'MCP',
     tabSync: '同步',
-    tabMarketplace: '市集',
+    tabSettings: '設定',
     tabCommands: '指令',
     deleteBtn: '刪除',
     confirmDeleteBtn: '確認刪除？',
@@ -223,15 +235,25 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     expandDetails: '展開詳情',
     collapseDetails: '收合詳情',
     closeModal: '關閉預覽',
-    marketplaceTitle: '市集與直接安裝',
-    marketplaceSearchPlaceholder: '搜尋 Plugins、Skills、MCP（或 GitHub）…',
-    searchBtn: '搜尋',
-    filterAll: '全部',
-    directInstallPlaceholder: 'owner/repo 或 https://github.com/...',
-    installBtn: '安裝',
-    reinstallBtn: '重新安裝',
-    registryUrlPlaceholder: '選填自訂 Registry JSON 網址（https://...）',
-    noMarketplaceItems: '找不到符合的項目。',
+    settingsLanguageTitle: '介面語言',
+    settingsLanguageDesc: '選擇面板顯示語系，或自動跟隨 Antigravity / 系統語系。',
+    langAuto: '自動偵測 (Auto)',
+    settingsUpdateTitle: '外掛更新',
+    settingsUpdateDesc: '從 GitHub 遠端檢查並套用 Antigravity Lift 最新版本。',
+    currentVersion: '目前版本',
+    weeklyAutoUpdate: '每週自動更新',
+    weeklyAutoUpdateDesc: '每 7 天開啟面板時自動檢查並拉取最新更新。',
+    checkUpdateBtn: '手動檢查更新',
+    checkingUpdate: '檢查中…',
+    applyUpdateBtn: '立即更新',
+    updatingNow: '更新中…',
+    lastChecked: '上次檢查',
+    neverChecked: '尚未檢查',
+    settingsScanRootsTitle: '自訂專案掃描目錄',
+    settingsScanRootsDesc: '除了 Antigravity 左側列表與預設路徑外，額外掃描的本機資料夾。',
+    scanRootPlaceholder: '例如 D:\\Work 或 ~/Documents/Projects',
+    noCustomScanRoots: '尚未設定額外掃描目錄。',
+    toastSettingsSaved: '設定已儲存',
     sendToAgentTitle: '傳送至 Agent 對話',
     sendToAgentDesc: '透過側邊面板橋接將斜線指令或提示詞直接送入目前對話。',
     bridgeReady: '橋接已就緒',
@@ -262,13 +284,14 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     inheritsGlobalHint: '此项目无独立配置目录（.agents / .gemini），当前直接继承全局配置。',
     projectConfigBadge: '独立项目配置',
     sourceWorkspace: '当前工作区',
+    sourceAntigravity: 'Antigravity 列表',
     sourceRegistered: '已注册',
     sourceScanned: '自动扫描',
     tabSkills: 'Skills',
     tabPlugins: 'Plugins',
     tabMcps: 'MCP',
     tabSync: '同步',
-    tabMarketplace: '市场',
+    tabSettings: '设置',
     tabCommands: '指令',
     deleteBtn: '删除',
     confirmDeleteBtn: '确认删除？',
@@ -342,15 +365,25 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     expandDetails: '展开详情',
     collapseDetails: '收起详情',
     closeModal: '关闭预览',
-    marketplaceTitle: '市场与直接安装',
-    marketplaceSearchPlaceholder: '搜索 Plugins、Skills、MCP（或 GitHub）…',
-    searchBtn: '搜索',
-    filterAll: '全部',
-    directInstallPlaceholder: 'owner/repo 或 https://github.com/...',
-    installBtn: '安装',
-    reinstallBtn: '重新安装',
-    registryUrlPlaceholder: '可选自定义 Registry JSON 地址（https://...）',
-    noMarketplaceItems: '未找到匹配的项目。',
+    settingsLanguageTitle: '界面语言',
+    settingsLanguageDesc: '选择面板显示语言，或自动跟随 Antigravity / 系统语言。',
+    langAuto: '自动检测 (Auto)',
+    settingsUpdateTitle: '插件更新',
+    settingsUpdateDesc: '从 GitHub 远程检查并应用 Antigravity Lift 最新版本。',
+    currentVersion: '当前版本',
+    weeklyAutoUpdate: '每周自动更新',
+    weeklyAutoUpdateDesc: '每 7 天打开面板时自动检查并拉取最新更新。',
+    checkUpdateBtn: '手动检查更新',
+    checkingUpdate: '检查中…',
+    applyUpdateBtn: '立即更新',
+    updatingNow: '更新中…',
+    lastChecked: '上次检查',
+    neverChecked: '尚未检查',
+    settingsScanRootsTitle: '自定义项目扫描目录',
+    settingsScanRootsDesc: '除 Antigravity 左侧列表与默认路径外，额外扫描的本地文件夹。',
+    scanRootPlaceholder: '例如 D:\\Work 或 ~/Documents/Projects',
+    noCustomScanRoots: '尚未设置额外扫描目录。',
+    toastSettingsSaved: '设置已保存',
     sendToAgentTitle: '发送至 Agent 对话',
     sendToAgentDesc: '通过侧边面板桥接将斜线指令或提示词直接发送至当前对话。',
     bridgeReady: '桥接已就绪',
@@ -381,13 +414,14 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     inheritsGlobalHint: 'No project-level (.agents / .gemini) config directory found; inheriting Global settings.',
     projectConfigBadge: 'Project Config',
     sourceWorkspace: 'Workspace',
+    sourceAntigravity: 'Antigravity',
     sourceRegistered: 'Registered',
     sourceScanned: 'Auto-scanned',
     tabSkills: 'Skills',
     tabPlugins: 'Plugins',
     tabMcps: 'MCP',
     tabSync: 'Sync',
-    tabMarketplace: 'Market',
+    tabSettings: 'Settings',
     tabCommands: 'Command',
     deleteBtn: 'Delete',
     confirmDeleteBtn: 'Confirm?',
@@ -461,15 +495,25 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     expandDetails: 'Expand details',
     collapseDetails: 'Collapse details',
     closeModal: 'Close preview',
-    marketplaceTitle: 'Marketplace & Direct Install',
-    marketplaceSearchPlaceholder: 'Search plugins, skills, MCPs (or GitHub)...',
-    searchBtn: 'Search',
-    filterAll: 'All',
-    directInstallPlaceholder: 'owner/repo or https://github.com/...',
-    installBtn: 'Install',
-    reinstallBtn: 'Reinstall',
-    registryUrlPlaceholder: 'Optional custom Registry JSON URL (https://...)',
-    noMarketplaceItems: 'No matching items found.',
+    settingsLanguageTitle: 'Language',
+    settingsLanguageDesc: 'Choose panel display language, or follow Antigravity / system locale automatically.',
+    langAuto: 'Auto-detect',
+    settingsUpdateTitle: 'Plugin Updates',
+    settingsUpdateDesc: 'Check for and apply the latest Antigravity Lift updates from GitHub.',
+    currentVersion: 'Current version',
+    weeklyAutoUpdate: 'Weekly auto-update',
+    weeklyAutoUpdateDesc: 'Automatically check and pull updates every 7 days when opening the panel.',
+    checkUpdateBtn: 'Check for Updates',
+    checkingUpdate: 'Checking…',
+    applyUpdateBtn: 'Update Now',
+    updatingNow: 'Updating…',
+    lastChecked: 'Last checked',
+    neverChecked: 'Never checked',
+    settingsScanRootsTitle: 'Custom Project Scan Roots',
+    settingsScanRootsDesc: 'Additional local directories to scan besides Antigravity project list and default roots.',
+    scanRootPlaceholder: 'e.g. D:\\Work or ~/Documents/Projects',
+    noCustomScanRoots: 'No custom scan directories configured.',
+    toastSettingsSaved: 'Settings saved',
     sendToAgentTitle: 'A. Send to Agent Chat',
     sendToAgentDesc: 'Send slash commands or prompts directly into the active Antigravity conversation via sidecar bridge.',
     bridgeReady: 'Bridge Ready',
