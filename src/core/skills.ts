@@ -320,7 +320,12 @@ export async function setSkillInvocationMode(opts: {
 async function scanSkillsRoot(
   rootDir: string,
   scope: ResourceScope,
-  meta: { origin: SkillOrigin; writable: boolean; pluginName?: string } = {
+  meta: {
+    origin: SkillOrigin;
+    writable: boolean;
+    pluginName?: string;
+    parsePluginInvocationMode?: boolean;
+  } = {
     origin: scope,
     writable: true,
   },
@@ -361,7 +366,7 @@ async function scanSkillsRoot(
     }
 
     const invocationMode: SkillInvocationMode =
-      meta.origin === 'builtin' || meta.origin === 'plugin'
+      meta.origin === 'builtin' || (meta.origin === 'plugin' && !meta.parsePluginInvocationMode)
         ? 'builtin'
         : parsed.disableModelInvocation
           ? 'manual'
@@ -468,6 +473,18 @@ export async function listSkills(opts: {
   return allSkills;
 }
 
+function isUnderAnyPrefix(targetPath: string, prefixes: string[]): boolean {
+  const resolvedTarget = resolve(targetPath);
+  return prefixes.some((prefix) => {
+    const resolvedPrefix = resolve(prefix);
+    return (
+      resolvedTarget === resolvedPrefix ||
+      resolvedTarget.startsWith(`${resolvedPrefix}/`) ||
+      resolvedTarget.startsWith(`${resolvedPrefix}\\`)
+    );
+  });
+}
+
 export async function listAllCallableSkills(opts: {
   projectDir?: string;
   geminiHome: string;
@@ -475,7 +492,12 @@ export async function listAllCallableSkills(opts: {
   builtinSkillsRoot?: string;
   pluginsRoot?: string;
   pluginsRoots?: string[];
+  includeSystem?: boolean;
+  systemPrefixes?: string[];
 }): Promise<InstalledSkill[]> {
+  const includeSystem = opts.includeSystem !== false;
+  const systemPrefixes = opts.systemPrefixes ?? ['/opt/antigravity'];
+
   const baseSkills = await listSkills({
     projectDir: opts.projectDir,
     geminiHome: opts.geminiHome,
@@ -502,21 +524,30 @@ export async function listAllCallableSkills(opts: {
     }
   }
 
-  const builtinRoot = opts.builtinSkillsRoot ?? DEFAULT_BUILTIN_SKILLS_ROOT;
-  const builtinSkills = await scanSkillsRoot(builtinRoot, 'global', {
-    origin: 'builtin',
-    writable: false,
-  });
-  for (const bs of builtinSkills) {
-    const key = resolve(bs.path);
-    if (!seenPaths.has(key)) {
-      seenPaths.add(key);
-      all.push(bs);
+  if (includeSystem) {
+    const builtinRoot = opts.builtinSkillsRoot ?? DEFAULT_BUILTIN_SKILLS_ROOT;
+    const builtinSkills = await scanSkillsRoot(builtinRoot, 'global', {
+      origin: 'builtin',
+      writable: false,
+    });
+    for (const bs of builtinSkills) {
+      const key = resolve(bs.path);
+      if (!seenPaths.has(key)) {
+        seenPaths.add(key);
+        all.push(bs);
+      }
     }
   }
 
   const pluginRoots = opts.pluginsRoots ?? (opts.pluginsRoot ? [opts.pluginsRoot] : []);
+  const resolvedProject = opts.projectDir ? resolve(opts.projectDir) : undefined;
   for (const pRoot of pluginRoots) {
+    if (!includeSystem && isUnderAnyPrefix(pRoot, systemPrefixes)) {
+      continue;
+    }
+    const pluginScope: ResourceScope =
+      resolvedProject && isUnderAnyPrefix(pRoot, [resolvedProject]) ? 'project' : 'global';
+
     let pluginEntries: string[] = [];
     try {
       pluginEntries = await readdir(pRoot);
@@ -526,10 +557,11 @@ export async function listAllCallableSkills(opts: {
     for (const pluginName of pluginEntries.sort()) {
       if (pluginName.startsWith('.')) continue;
       const pluginSkillsDir = join(pRoot, pluginName, 'skills');
-      const pluginSkills = await scanSkillsRoot(pluginSkillsDir, 'global', {
+      const pluginSkills = await scanSkillsRoot(pluginSkillsDir, pluginScope, {
         origin: 'plugin',
         writable: false,
         pluginName,
+        parsePluginInvocationMode: !includeSystem,
       });
       for (const ps of pluginSkills) {
         const key = resolve(ps.path);
@@ -774,6 +806,33 @@ export async function toggleSkill(opts: {
     throw new Error(`Skill "${safeName}" is already active in ${opts.activeRoot}`);
   }
   await moveDir(sourceStashPath, activePath);
+}
+
+export async function moveSkill(opts: {
+  name: string;
+  sourcePath: string;
+  targetRoot: string;
+}): Promise<{ path: string }> {
+  const safeName = validateSkillName(opts.name);
+  const resolvedSource = resolve(opts.sourcePath);
+  if (
+    resolvedSource.startsWith('/opt/antigravity/builtin/') ||
+    resolvedSource.startsWith('/opt/antigravity/plugins/')
+  ) {
+    throw new Error('Cannot move read-only system or plugin skill');
+  }
+  if (!(await isDirectory(resolvedSource))) {
+    throw new Error(`Skill "${safeName}" not found at ${resolvedSource}`);
+  }
+  const destPath = join(resolve(opts.targetRoot), safeName);
+  if (destPath === resolvedSource) {
+    return { path: destPath };
+  }
+  if (await pathExists(destPath)) {
+    throw new Error(`Skill "${safeName}" already exists at ${destPath}`);
+  }
+  await moveDir(resolvedSource, destPath);
+  return { path: destPath };
 }
 
 export function toSkillEntry(

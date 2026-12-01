@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { scanPlugins, verifyRequiredPlugins } from '../../src/core/plugins.js';
+import { scanPlugins, verifyRequiredPlugins, movePlugin } from '../../src/core/plugins.js';
 import {
   readMcpConfig,
   upsertMcpServer,
@@ -93,6 +93,31 @@ describe('Plugin Inspector & MCP Manager', () => {
         installed,
       );
       expect(okResult).toEqual({ ok: true, missing: [] });
+    });
+
+    it('movePlugin moves a plugin directory between Global and Project roots and refuses collisions', async () => {
+      const root = makeTempDir('lift-move-plugin-');
+      const globalRoot = join(root, 'gemini', 'config', 'plugins');
+      const projectRoot = join(root, 'proj', '.agents', 'plugins');
+      const srcDir = join(globalRoot, 'my-plugin');
+      mkdirSync(join(srcDir, 'skills', 's1'), { recursive: true });
+      writeFileSync(join(srcDir, 'plugin.json'), JSON.stringify({ name: 'my-plugin' }), 'utf8');
+
+      const moved = await movePlugin({
+        name: 'my-plugin',
+        sourcePath: srcDir,
+        targetRoot: projectRoot,
+      });
+
+      expect(moved.path).toBe(join(projectRoot, 'my-plugin'));
+      expect(existsSync(srcDir)).toBe(false);
+      expect(existsSync(join(moved.path, 'plugin.json'))).toBe(true);
+
+      const dupDir = join(globalRoot, 'my-plugin');
+      mkdirSync(dupDir, { recursive: true });
+      await expect(
+        movePlugin({ name: 'my-plugin', sourcePath: dupDir, targetRoot: projectRoot }),
+      ).rejects.toThrow(/already exists/i);
     });
   });
 
