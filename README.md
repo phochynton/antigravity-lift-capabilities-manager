@@ -27,6 +27,11 @@ git clone --filter=blob:none --single-branch https://github.com/phochynton/antig
 
 Enable `antigravity-lift` in Antigravity **Customizations / Plugins** to open it in the Auxiliary Pane.
 
+## Known Limitations
+
+- `movePlugin` checks for an existing directory at the destination; if a regular file with the same name exists there, the move will not be blocked upfront.
+- Setting `LIFT_MCP_CONFIG` to a custom path outside `~/.gemini` or `~/.agents` will not be auto-classified as Global scope.
+
 ## Documentation
 
 - [GLOSSARY.md](./GLOSSARY.md) — Canonical EN / zh-TW terminology
@@ -63,6 +68,11 @@ git clone --filter=blob:none --single-branch https://github.com/phochynton/antig
 ```
 
 安裝完成後，於 Antigravity 的 **Customizations / Plugins** 中啟用 `antigravity-lift` 即可在右側輔助面板開啟。
+
+## 已知限制
+
+- `movePlugin` 僅檢查目標路徑是否已有同名目錄；若目標位置存在同名一般檔案，不會預先擋下搬移。
+- 若透過環境變數 `LIFT_MCP_CONFIG` 將 MCP 設定檔指定在 `~/.gemini` 與 `~/.agents` 之外的路徑，該檔案不會自動歸類為全域範圍。
 
 ## 相關文件
 

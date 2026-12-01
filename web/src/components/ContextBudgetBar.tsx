@@ -55,7 +55,10 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
               <div className="budget-sub">{t.contextBudgetSub}</div>
               <div className="budget-list">
                 {breakdown.map((item) => (
-                  <div key={`${item.kind}:${item.scope}:${item.name}`} className="budget-row">
+                  <div
+                    key={`${item.kind}:${item.scope}:${item.pluginName ?? ''}:${item.name}`}
+                    className="budget-row"
+                  >
                     <div className="budget-row-meta">
                       <span className={`mini-tag ${item.kind === 'mcp' ? 'accent' : ''}`}>
                         {item.kind === 'mcp' ? 'MCP' : 'Skill'}
