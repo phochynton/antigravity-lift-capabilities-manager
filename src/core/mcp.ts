@@ -375,6 +375,34 @@ export async function removeMcpServer(
   }
 }
 
+export async function moveMcpServer(opts: {
+  name: string;
+  sourceConfigPath: string;
+  targetConfigPath: string;
+}): Promise<void> {
+  const safeName = validateServerName(opts.name);
+  if (opts.sourceConfigPath.startsWith('/opt/antigravity/')) {
+    throw new Error('Cannot move read-only system plugin MCP server');
+  }
+  const sourceParsed = await readParsedMcpFile(opts.sourceConfigPath);
+  const key = safeName in sourceParsed.servers ? safeName : opts.name;
+  const entry = sourceParsed.servers[key];
+  if (!entry) {
+    throw new Error(`MCP server "${opts.name}" not found in ${opts.sourceConfigPath}`);
+  }
+
+  const targetParsed = await readParsedMcpFile(opts.targetConfigPath);
+  if (key in targetParsed.servers || safeName in targetParsed.servers) {
+    throw new Error(`MCP server "${opts.name}" already exists in ${opts.targetConfigPath}`);
+  }
+
+  targetParsed.servers[key] = entry;
+  await writeMcpFile(opts.targetConfigPath, targetParsed, targetParsed.servers);
+
+  delete sourceParsed.servers[key];
+  await writeMcpFile(opts.sourceConfigPath, sourceParsed, sourceParsed.servers);
+}
+
 export function resolveMcpConfigPaths(
   geminiHome: string,
   projectDir?: string,

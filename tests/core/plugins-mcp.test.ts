@@ -14,6 +14,7 @@ import {
   readMcpConfig,
   upsertMcpServer,
   toggleMcpServer,
+  moveMcpServer,
 } from '../../src/core/mcp.js';
 
 describe('Plugin Inspector & MCP Manager', () => {
@@ -231,6 +232,51 @@ describe('Plugin Inspector & MCP Manager', () => {
       expect(activeAfterEnable.target).toEqual(initial.mcpServers.target);
       expect(activeAfterEnable.keepme).toEqual(initial.mcpServers.keepme);
       expect(existsSync(stashFile)).toBe(false);
+    });
+
+    it('moveMcpServer moves an MCP entry between Global and Project configs and refuses collisions', async () => {
+      const dir = makeTempDir('lift-mcp-move-');
+      const globalConfig = join(dir, 'global', 'mcp_config.json');
+      const projectConfig = join(dir, 'proj', '.agents', 'mcp_config.json');
+      mkdirSync(join(dir, 'global'), { recursive: true });
+      writeFileSync(
+        globalConfig,
+        JSON.stringify({
+          mcpServers: {
+            portable: { command: 'npx', args: ['-y', 'mcp-srv'], env: { API_KEY: 'secret' } },
+          },
+        }),
+        'utf8',
+      );
+
+      await moveMcpServer({
+        name: 'portable',
+        sourceConfigPath: globalConfig,
+        targetConfigPath: projectConfig,
+      });
+
+      const afterGlobal = await readMcpConfig(globalConfig);
+      const afterProj = await readMcpConfig(projectConfig);
+      expect(afterGlobal.portable).toBeUndefined();
+      expect(afterProj.portable).toEqual({
+        command: 'npx',
+        args: ['-y', 'mcp-srv'],
+        env: { API_KEY: 'secret' },
+      });
+
+      // Collision check
+      writeFileSync(
+        globalConfig,
+        JSON.stringify({ mcpServers: { portable: { command: 'node' } } }),
+        'utf8',
+      );
+      await expect(
+        moveMcpServer({
+          name: 'portable',
+          sourceConfigPath: globalConfig,
+          targetConfigPath: projectConfig,
+        }),
+      ).rejects.toThrow(/already exists/i);
     });
   });
 });
