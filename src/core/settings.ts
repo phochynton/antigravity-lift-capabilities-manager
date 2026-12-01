@@ -1,0 +1,269 @@
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import type { SupportedLocale } from './i18n.js';
+
+const execFileAsync = promisify(execFile);
+
+export type LocalePreference = 'auto' | SupportedLocale;
+
+export interface LiftSettings {
+  locale: LocalePreference;
+  autoUpdateWeekly: boolean;
+  lastUpdateCheckAt?: string;
+  lastUpdateStatus?: 'up-to-date' | 'update-available' | 'updated' | 'error';
+  lastUpdateMessage?: string;
+  customScanRoots: string[];
+}
+
+export interface UpdateCheckResult {
+  ok: boolean;
+  status: 'up-to-date' | 'update-available' | 'updated' | 'error';
+  currentCommit?: string;
+  remoteCommit?: string;
+  commitsBehind: number;
+  version?: string;
+  checkedAt: string;
+  message: string;
+}
+
+const DEFAULT_SETTINGS: LiftSettings = {
+  locale: 'auto',
+  autoUpdateWeekly: false,
+  customScanRoots: [],
+};
+
+const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isValidLocalePref(value: unknown): value is LocalePreference {
+  return value === 'auto' || value === 'zh-TW' || value === 'zh-CN' || value === 'en';
+}
+
+export async function readLiftSettings(liftHome: string): Promise<LiftSettings> {
+  const settingsPath = join(liftHome, 'settings.json');
+  try {
+    const raw = await readFile(settingsPath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<LiftSettings>;
+    return {
+      locale: isValidLocalePref(parsed.locale) ? parsed.locale : 'auto',
+      autoUpdateWeekly: Boolean(parsed.autoUpdateWeekly),
+      lastUpdateCheckAt:
+        typeof parsed.lastUpdateCheckAt === 'string' ? parsed.lastUpdateCheckAt : undefined,
+      lastUpdateStatus:
+        parsed.lastUpdateStatus === 'up-to-date' ||
+        parsed.lastUpdateStatus === 'update-available' ||
+        parsed.lastUpdateStatus === 'updated' ||
+        parsed.lastUpdateStatus === 'error'
+          ? parsed.lastUpdateStatus
+          : undefined,
+      lastUpdateMessage:
+        typeof parsed.lastUpdateMessage === 'string' ? parsed.lastUpdateMessage : undefined,
+      customScanRoots: Array.isArray(parsed.customScanRoots)
+        ? parsed.customScanRoots.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        : [],
+    };
+  } catch {
+    // Fallback: migrate legacy locale.json if it exists
+    try {
+      const legacyRaw = await readFile(join(liftHome, 'locale.json'), 'utf8');
+      const legacy = JSON.parse(legacyRaw) as { locale?: unknown };
+      if (isValidLocalePref(legacy.locale)) {
+        return { ...DEFAULT_SETTINGS, locale: legacy.locale };
+      }
+    } catch {
+      // ignore
+    }
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+export async function writeLiftSettings(
+  liftHome: string,
+  patch: Partial<LiftSettings>,
+): Promise<LiftSettings> {
+  const current = await readLiftSettings(liftHome);
+  const next: LiftSettings = {
+    ...current,
+    ...patch,
+    locale: patch.locale !== undefined && isValidLocalePref(patch.locale) ? patch.locale : current.locale,
+    autoUpdateWeekly:
+      patch.autoUpdateWeekly !== undefined ? Boolean(patch.autoUpdateWeekly) : current.autoUpdateWeekly,
+    customScanRoots:
+      patch.customScanRoots !== undefined
+        ? Array.from(
+            new Set(
+              patch.customScanRoots
+                .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+                .map((v) => v.trim()),
+            ),
+          )
+        : current.customScanRoots,
+  };
+  const settingsPath = join(liftHome, 'settings.json');
+  await mkdir(dirname(settingsPath), { recursive: true });
+  await writeFile(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+  return next;
+}
+
+export function isWeeklyUpdateDue(settings: LiftSettings, nowMs = Date.now()): boolean {
+  if (!settings.autoUpdateWeekly) return false;
+  if (!settings.lastUpdateCheckAt) return true;
+  const parsed = Date.parse(settings.lastUpdateCheckAt);
+  if (Number.isNaN(parsed)) return true;
+  return nowMs - parsed >= ONE_WEEK_MS;
+}
+
+export async function readPluginVersion(repoDir: string): Promise<string> {
+  try {
+    const raw = await readFile(join(repoDir, 'plugin.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { version?: string };
+    if (typeof parsed.version === 'string' && parsed.version.trim()) {
+      return parsed.version.trim();
+    }
+  } catch {
+    // ignore
+  }
+  return '0.1.0';
+}
+
+async function runGit(repoDir: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('git', ['-C', repoDir, ...args], {
+    timeout: 20000,
+    windowsHide: true,
+  });
+  return stdout.trim();
+}
+
+export async function checkPluginUpdate(opts: {
+  repoDir: string;
+  liftHome: string;
+}): Promise<UpdateCheckResult> {
+  const repoDir = resolve(opts.repoDir);
+  const checkedAt = new Date().toISOString();
+  const version = await readPluginVersion(repoDir);
+
+  if (!existsSync(join(repoDir, '.git'))) {
+    const msg = 'Not a git installation; automatic update check is unavailable.';
+    await writeLiftSettings(opts.liftHome, {
+      lastUpdateCheckAt: checkedAt,
+      lastUpdateStatus: 'error',
+      lastUpdateMessage: msg,
+    });
+    return {
+      ok: false,
+      status: 'error',
+      commitsBehind: 0,
+      version,
+      checkedAt,
+      message: msg,
+    };
+  }
+
+  try {
+    const branch = (await runGit(repoDir, ['rev-parse', '--abbrev-ref', 'HEAD'])) || 'main';
+    await runGit(repoDir, ['fetch', 'origin', branch, '--quiet']);
+    const currentCommit = await runGit(repoDir, ['rev-parse', '--short', 'HEAD']);
+    const remoteRef = `origin/${branch}`;
+    const remoteCommit = await runGit(repoDir, ['rev-parse', '--short', remoteRef]);
+    const behindRaw = await runGit(repoDir, ['rev-list', '--count', `HEAD..${remoteRef}`]);
+    const commitsBehind = Number.parseInt(behindRaw, 10) || 0;
+
+    const status = commitsBehind > 0 ? 'update-available' : 'up-to-date';
+    const message =
+      commitsBehind > 0
+        ? `${commitsBehind} new commit(s) available (${currentCommit} -> ${remoteCommit})`
+        : `Already up to date (${currentCommit})`;
+
+    await writeLiftSettings(opts.liftHome, {
+      lastUpdateCheckAt: checkedAt,
+      lastUpdateStatus: status,
+      lastUpdateMessage: message,
+    });
+
+    return {
+      ok: true,
+      status,
+      currentCommit,
+      remoteCommit,
+      commitsBehind,
+      version,
+      checkedAt,
+      message,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await writeLiftSettings(opts.liftHome, {
+      lastUpdateCheckAt: checkedAt,
+      lastUpdateStatus: 'error',
+      lastUpdateMessage: message,
+    });
+    return {
+      ok: false,
+      status: 'error',
+      commitsBehind: 0,
+      version,
+      checkedAt,
+      message,
+    };
+  }
+}
+
+export async function applyPluginUpdate(opts: {
+  repoDir: string;
+  liftHome: string;
+}): Promise<UpdateCheckResult> {
+  const repoDir = resolve(opts.repoDir);
+  const checkedAt = new Date().toISOString();
+
+  const check = await checkPluginUpdate(opts);
+  if (!check.ok) {
+    return check;
+  }
+  if (check.commitsBehind === 0) {
+    return check;
+  }
+
+  try {
+    const branch = (await runGit(repoDir, ['rev-parse', '--abbrev-ref', 'HEAD'])) || 'main';
+    await runGit(repoDir, ['pull', '--ff-only', 'origin', branch]);
+    const newCommit = await runGit(repoDir, ['rev-parse', '--short', 'HEAD']);
+    const version = await readPluginVersion(repoDir);
+    const message = `Updated to ${newCommit} (restart Antigravity or reload panel to apply)`;
+
+    await writeLiftSettings(opts.liftHome, {
+      lastUpdateCheckAt: checkedAt,
+      lastUpdateStatus: 'updated',
+      lastUpdateMessage: message,
+    });
+
+    return {
+      ok: true,
+      status: 'updated',
+      currentCommit: newCommit,
+      remoteCommit: check.remoteCommit,
+      commitsBehind: 0,
+      version,
+      checkedAt,
+      message,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await writeLiftSettings(opts.liftHome, {
+      lastUpdateCheckAt: checkedAt,
+      lastUpdateStatus: 'error',
+      lastUpdateMessage: message,
+    });
+    return {
+      ok: false,
+      status: 'error',
+      currentCommit: check.currentCommit,
+      remoteCommit: check.remoteCommit,
+      commitsBehind: check.commitsBehind,
+      version: check.version,
+      checkedAt,
+      message,
+    };
+  }
+}

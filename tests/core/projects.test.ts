@@ -64,4 +64,46 @@ describe('Project Scanner & Global Inheritance', () => {
     expect(paths).not.toContain(join(scanRoot, 'node_modules', 'pkg'));
     expect(projects[0].source).toBe('workspace');
   });
+
+  it('reads Antigravity left-hand project list from state.vscdb (Option B) and storage.json', async () => {
+    const storageDir = makeTempDir('lift-ag-storage-');
+    const liftHome = makeTempDir('lift-home-');
+    const agProj1 = makeTempDir('lift-ag-proj1-');
+    const agProj2 = makeTempDir('lift-ag-proj2-');
+
+    // Create real SQLite state.vscdb using Node 22 built-in node:sqlite
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(join(storageDir, 'state.vscdb'));
+    db.exec('CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);');
+    const payload = JSON.stringify({
+      entries: [{ folderUri: `file://${agProj1}` }],
+    });
+    db.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)').run(
+      'history.recentlyOpenedPathsList',
+      payload,
+    );
+    db.close();
+
+    // Also test storage.json fallback
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(
+      join(storageDir, 'storage.json'),
+      JSON.stringify({
+        openedPathsList: {
+          entries: [{ folderUri: `file://${agProj2}` }],
+        },
+      }),
+      'utf8',
+    );
+
+    const projects = await scanLocalProjects({
+      antigravityStorageDirs: [storageDir],
+      scanRoots: [],
+      liftHome,
+    });
+
+    const byPath = new Map(projects.map((p) => [p.path, p]));
+    expect(byPath.get(agProj1)?.source).toBe('antigravity');
+    expect(byPath.get(agProj2)?.source).toBe('antigravity');
+  });
 });

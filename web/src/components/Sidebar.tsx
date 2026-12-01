@@ -1,34 +1,30 @@
 import { Bookmark, FolderGit2, Globe, Plus, RefreshCw, Sparkles } from 'lucide-react';
 import { useState } from 'react';
-import type { Messages, SupportedLocale } from '../i18n';
+import type { Messages } from '../i18n';
 import type { LiftProfile, ProjectInfo } from '../types';
 
 interface SidebarProps {
   projects: ProjectInfo[];
   profiles: LiftProfile[];
   selectedProject: string | null;
-  locale: SupportedLocale;
   t: Messages;
   onSelectProject: (project: string | null) => void;
   onRescanProjects: () => Promise<void>;
   onRegisterProject: (path: string) => Promise<void>;
   onSaveProfile: (name: string) => Promise<void>;
   onApplyProfile: (name: string) => Promise<void>;
-  onChangeLocale: (locale: SupportedLocale) => Promise<void>;
 }
 
 export function Sidebar({
   projects,
   profiles,
   selectedProject,
-  locale,
   t,
   onSelectProject,
   onRescanProjects,
   onRegisterProject,
   onSaveProfile,
   onApplyProfile,
-  onChangeLocale,
 }: SidebarProps) {
   const [addingProject, setAddingProject] = useState(false);
   const [projectPath, setProjectPath] = useState('');
@@ -64,6 +60,7 @@ export function Sidebar({
 
   const sourceTag = (proj: ProjectInfo): string => {
     if (proj.source === 'workspace') return t.sourceWorkspace;
+    if (proj.source === 'antigravity') return t.sourceAntigravity;
     if (proj.source === 'registered') return t.sourceRegistered;
     return t.sourceScanned;
   };
@@ -80,17 +77,6 @@ export function Sidebar({
             <div className="brand-sub">{t.brandSub}</div>
           </div>
         </div>
-
-        <select
-          className="lang-select"
-          value={locale}
-          aria-label={t.langLabel}
-          onChange={(e) => onChangeLocale(e.target.value as SupportedLocale)}
-        >
-          <option value="zh-TW">繁體中文</option>
-          <option value="zh-CN">简体中文</option>
-          <option value="en">English</option>
-        </select>
       </div>
 
       <div className="project-controls">

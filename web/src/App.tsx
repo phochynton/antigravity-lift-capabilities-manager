@@ -1,7 +1,9 @@
-import { Globe, Layers, Puzzle, RefreshCw, Server, Store, Terminal } from 'lucide-react';
+import { Globe, Layers, Puzzle, RefreshCw, Server, Settings, Terminal } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
   applyProfile,
+  applyUpdate,
+  checkForUpdates,
   exportBundle,
   fetchInitState,
   fetchResources,
@@ -14,25 +16,26 @@ import {
   rescanProjects,
   saveMcpSecrets,
   saveProfile,
-  setLocaleSetting,
   setSkillInvocationMode,
   subscribeExtensionEvents,
   syncBundle,
   toggleMcp,
   togglePlugin,
   toggleSkill,
+  updateSettings,
 } from './api';
 import { CommandsTab } from './components/CommandsTab';
 import { ContextBudgetBar } from './components/ContextBudgetBar';
-import { MarketplaceTab } from './components/MarketplaceTab';
 import { McpServersTab } from './components/McpServersTab';
 import { PluginsTab } from './components/PluginsTab';
+import { SettingsTab } from './components/SettingsTab';
 import { Sidebar } from './components/Sidebar';
 import { SkillsTab } from './components/SkillsTab';
 import { SyncRemoteTab } from './components/SyncRemoteTab';
 import { detectBrowserLocale, MESSAGES, type SupportedLocale } from './i18n';
 import type {
   LiftProfile,
+  LiftSettings,
   McpResource,
   PluginResource,
   ProjectInfo,
@@ -41,12 +44,18 @@ import type {
   SkillResource,
 } from './types';
 
-type TabKey = 'skills' | 'plugins' | 'mcps' | 'marketplace' | 'commands' | 'sync';
+type TabKey = 'skills' | 'plugins' | 'mcps' | 'commands' | 'sync' | 'settings';
 
 export function App() {
   const [locale, setLocale] = useState<SupportedLocale>(() => detectBrowserLocale());
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [profiles, setProfiles] = useState<LiftProfile[]>([]);
+  const [settings, setSettings] = useState<LiftSettings>({
+    locale: 'auto',
+    autoUpdateWeekly: false,
+    customScanRoots: [],
+  });
+  const [version, setVersion] = useState<string>('0.1.0');
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>('skills');
   const [resources, setResources] = useState<ResourcesResponse | null>(null);
@@ -76,6 +85,11 @@ export function App() {
         setLocale(init.locale);
         setProjects(init.projects);
         setProfiles(init.profiles);
+        if (init.settings) setSettings(init.settings);
+        if (init.version) setVersion(init.version);
+        if (init.autoUpdateResult?.status === 'updated') {
+          showToast(init.autoUpdateResult.message);
+        }
         const initialProject = init.activeWorkspace ?? init.projects[0]?.path ?? null;
         setSelectedProject(initialProject);
         await loadResources(initialProject);
@@ -167,13 +181,30 @@ export function App() {
     }
   };
 
-  const handleChangeLocale = async (nextLocale: SupportedLocale) => {
-    setLocale(nextLocale);
+  const handleUpdateSettings = async (patch: Partial<LiftSettings>) => {
     try {
-      await setLocaleSetting(nextLocale);
-    } catch {
-      // Ignore if running in standalone preview
+      const res = await updateSettings(patch);
+      setSettings(res.settings);
+      setLocale(res.locale);
+      showToast(t.toastSettingsSaved);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update settings', true);
     }
+  };
+
+  const handleCheckUpdate = async () => {
+    const res = await checkForUpdates();
+    setSettings(res.settings);
+    return res.result;
+  };
+
+  const handleApplyUpdate = async () => {
+    const res = await applyUpdate();
+    setSettings(res.settings);
+    if (res.result.status === 'updated') {
+      showToast(res.result.message);
+    }
+    return res.result;
   };
 
   const handleToggleSkill = async (skill: SkillResource) => {
@@ -341,14 +372,12 @@ export function App() {
         projects={projects}
         profiles={profiles}
         selectedProject={selectedProject}
-        locale={locale}
         t={t}
         onSelectProject={handleSelectProject}
         onRescanProjects={handleRescanProjects}
         onRegisterProject={handleRegisterProject}
         onSaveProfile={handleSaveProfile}
         onApplyProfile={handleApplyProfile}
-        onChangeLocale={handleChangeLocale}
       />
 
       <main className="panel-main">
@@ -406,17 +435,6 @@ export function App() {
           </button>
           <button
             type="button"
-            id="tab-marketplace"
-            role="tab"
-            aria-selected={activeTab === 'marketplace'}
-            className={`tab-btn ${activeTab === 'marketplace' ? 'active' : ''}`}
-            onClick={() => setActiveTab('marketplace')}
-          >
-            <Store size={13} aria-hidden="true" />
-            <span>{t.tabMarketplace}</span>
-          </button>
-          <button
-            type="button"
             id="tab-commands"
             role="tab"
             aria-selected={activeTab === 'commands'}
@@ -436,6 +454,17 @@ export function App() {
           >
             <RefreshCw size={13} aria-hidden="true" />
             <span>{t.tabSync}</span>
+          </button>
+          <button
+            type="button"
+            id="tab-settings"
+            role="tab"
+            aria-selected={activeTab === 'settings'}
+            className={`tab-btn ${activeTab === 'settings' ? 'active' : ''}`}
+            onClick={() => setActiveTab('settings')}
+          >
+            <Settings size={13} aria-hidden="true" />
+            <span>{t.tabSettings}</span>
           </button>
         </nav>
 
@@ -474,16 +503,6 @@ export function App() {
               onRemove={handleRemoveMcp}
               onMove={handleMoveMcp}
             />
-          ) : activeTab === 'marketplace' ? (
-            <MarketplaceTab
-              selectedProject={selectedProject}
-              installedPluginNames={new Set(resources.plugins.map((p) => p.name))}
-              installedSkillNames={new Set(resources.skills.map((s) => s.name))}
-              installedMcpNames={new Set(resources.mcps.map((m) => m.name))}
-              t={t}
-              onInstalled={() => loadResources(selectedProject)}
-              onNotify={showToast}
-            />
           ) : activeTab === 'commands' ? (
             <CommandsTab
               selectedProject={selectedProject}
@@ -491,13 +510,23 @@ export function App() {
               onRefresh={() => loadResources(selectedProject)}
               onNotify={showToast}
             />
-          ) : (
+          ) : activeTab === 'sync' ? (
             <SyncRemoteTab
               selectedProject={selectedProject}
               bundle={resources.bundle}
               t={t}
               onExportBundle={handleExportBundle}
               onSyncBundle={handleSyncBundle}
+            />
+          ) : (
+            <SettingsTab
+              settings={settings}
+              version={version}
+              t={t}
+              onUpdateSettings={handleUpdateSettings}
+              onCheckUpdate={handleCheckUpdate}
+              onApplyUpdate={handleApplyUpdate}
+              onRescanProjects={handleRescanProjects}
             />
           )}
         </section>
