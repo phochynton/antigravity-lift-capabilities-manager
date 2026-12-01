@@ -61,8 +61,7 @@ export function Sidebar({
   const sourceTag = (proj: ProjectInfo): string => {
     if (proj.source === 'workspace') return t.sourceWorkspace;
     if (proj.source === 'antigravity') return t.sourceAntigravity;
-    if (proj.source === 'registered') return t.sourceRegistered;
-    return t.sourceScanned;
+    return t.sourceRegistered;
   };
 
   return (

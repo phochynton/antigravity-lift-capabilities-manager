@@ -23,21 +23,18 @@ describe('Lift Settings & Weekly Auto-Update', () => {
     }
   });
 
-  it('persists locale, autoUpdateWeekly, and customScanRoots in settings.json', async () => {
+  it('persists locale and autoUpdateWeekly in settings.json', async () => {
     const liftHome = makeTempDir();
     const initial = await readLiftSettings(liftHome);
     expect(initial.locale).toBe('auto');
     expect(initial.autoUpdateWeekly).toBe(false);
-    expect(initial.customScanRoots).toEqual([]);
 
     const updated = await writeLiftSettings(liftHome, {
       locale: 'zh-TW',
       autoUpdateWeekly: true,
-      customScanRoots: ['/tmp/work', '/tmp/work'],
     });
     expect(updated.locale).toBe('zh-TW');
     expect(updated.autoUpdateWeekly).toBe(true);
-    expect(updated.customScanRoots).toEqual(['/tmp/work']);
 
     const reloaded = await readLiftSettings(liftHome);
     expect(reloaded).toEqual(updated);
@@ -52,15 +49,14 @@ describe('Lift Settings & Weekly Auto-Update', () => {
 
   it('computes weekly update due state accurately', () => {
     const now = Date.parse('2026-12-01T00:00:00.000Z');
-    expect(isWeeklyUpdateDue({ locale: 'auto', autoUpdateWeekly: false, customScanRoots: [] }, now)).toBe(false);
-    expect(isWeeklyUpdateDue({ locale: 'auto', autoUpdateWeekly: true, customScanRoots: [] }, now)).toBe(true);
+    expect(isWeeklyUpdateDue({ locale: 'auto', autoUpdateWeekly: false }, now)).toBe(false);
+    expect(isWeeklyUpdateDue({ locale: 'auto', autoUpdateWeekly: true }, now)).toBe(true);
     expect(
       isWeeklyUpdateDue(
         {
           locale: 'auto',
           autoUpdateWeekly: true,
           lastUpdateCheckAt: '2026-11-28T00:00:00.000Z',
-          customScanRoots: [],
         },
         now,
       ),
@@ -71,7 +67,6 @@ describe('Lift Settings & Weekly Auto-Update', () => {
           locale: 'auto',
           autoUpdateWeekly: true,
           lastUpdateCheckAt: '2026-11-20T00:00:00.000Z',
-          customScanRoots: [],
         },
         now,
       ),

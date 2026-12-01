@@ -21,7 +21,6 @@ export interface Messages {
   sourceWorkspace: string;
   sourceAntigravity: string;
   sourceRegistered: string;
-  sourceScanned: string;
   tabSkills: string;
   tabPlugins: string;
   tabMcps: string;
@@ -116,10 +115,6 @@ export interface Messages {
   updatingNow: string;
   lastChecked: string;
   neverChecked: string;
-  settingsScanRootsTitle: string;
-  settingsScanRootsDesc: string;
-  scanRootPlaceholder: string;
-  noCustomScanRoots: string;
   toastSettingsSaved: string;
   // Commands tab
   sendToAgentTitle: string;
@@ -140,7 +135,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     brandSub: '擴充能力管理',
     globalScope: '全域設定 (Global)',
     projects: '專案列表',
-    rescanProjects: '重新掃描專案',
+    rescanProjects: '重新偵測對話專案',
     addProject: '手動加入專案',
     addProjectPlaceholder: '/path/to/project',
     addBtn: '加入',
@@ -153,10 +148,9 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     inheritsGlobalBadge: '繼承全域設定',
     inheritsGlobalHint: '此專案無獨立設定目錄（.agents / .gemini），目前直接套用全域設定。',
     projectConfigBadge: '獨立專案設定',
-    sourceWorkspace: '目前工作區',
+    sourceWorkspace: '目前對話',
     sourceAntigravity: 'Antigravity 列表',
     sourceRegistered: '已註冊',
-    sourceScanned: '自動掃描',
     tabSkills: 'Skills',
     tabPlugins: 'Plugins',
     tabMcps: 'MCP',
@@ -227,7 +221,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     syncComplete: '同步完成',
     syncWarnings: '同步完成（含警告）',
     toastProjectAdded: '已加入專案',
-    toastProjectsRescanned: '已完成專案自動掃描',
+    toastProjectsRescanned: '已更新對話專案與資料夾設定',
     toastModeUpdated: '已更新 Skill 呼叫模式',
     toastSecretsSaved: '金鑰已安全儲存至 ~/.lift/secrets.local.json',
     toastBundleExported: '已匯出 .antigravity/bundle.json',
@@ -249,10 +243,6 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     updatingNow: '更新中…',
     lastChecked: '上次檢查',
     neverChecked: '尚未檢查',
-    settingsScanRootsTitle: '自訂專案掃描目錄',
-    settingsScanRootsDesc: '除了 Antigravity 左側列表與預設路徑外，額外掃描的本機資料夾。',
-    scanRootPlaceholder: '例如 D:\\Work 或 ~/Documents/Projects',
-    noCustomScanRoots: '尚未設定額外掃描目錄。',
     toastSettingsSaved: '設定已儲存',
     sendToAgentTitle: '傳送至 Agent 對話',
     sendToAgentDesc: '透過側邊面板橋接將斜線指令或提示詞直接送入目前對話。',
@@ -270,7 +260,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     brandSub: '扩展能力管理',
     globalScope: '全局配置 (Global)',
     projects: '项目列表',
-    rescanProjects: '重新扫描项目',
+    rescanProjects: '重新检测对话项目',
     addProject: '手动添加项目',
     addProjectPlaceholder: '/path/to/project',
     addBtn: '添加',
@@ -283,10 +273,9 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     inheritsGlobalBadge: '继承全局配置',
     inheritsGlobalHint: '此项目无独立配置目录（.agents / .gemini），当前直接继承全局配置。',
     projectConfigBadge: '独立项目配置',
-    sourceWorkspace: '当前工作区',
+    sourceWorkspace: '当前对话',
     sourceAntigravity: 'Antigravity 列表',
     sourceRegistered: '已注册',
-    sourceScanned: '自动扫描',
     tabSkills: 'Skills',
     tabPlugins: 'Plugins',
     tabMcps: 'MCP',
@@ -357,7 +346,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     syncComplete: '同步完成',
     syncWarnings: '同步完成（含警告）',
     toastProjectAdded: '已添加项目',
-    toastProjectsRescanned: '已完成项目自动扫描',
+    toastProjectsRescanned: '已更新对话项目与文件夹配置',
     toastModeUpdated: '已更新 Skill 调用模式',
     toastSecretsSaved: '密钥已安全保存至 ~/.lift/secrets.local.json',
     toastBundleExported: '已导出 .antigravity/bundle.json',
@@ -379,10 +368,6 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     updatingNow: '更新中…',
     lastChecked: '上次检查',
     neverChecked: '尚未检查',
-    settingsScanRootsTitle: '自定义项目扫描目录',
-    settingsScanRootsDesc: '除 Antigravity 左侧列表与默认路径外，额外扫描的本地文件夹。',
-    scanRootPlaceholder: '例如 D:\\Work 或 ~/Documents/Projects',
-    noCustomScanRoots: '尚未设置额外扫描目录。',
     toastSettingsSaved: '设置已保存',
     sendToAgentTitle: '发送至 Agent 对话',
     sendToAgentDesc: '通过侧边面板桥接将斜线指令或提示词直接发送至当前对话。',
@@ -400,7 +385,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     brandSub: 'Capabilities Manager',
     globalScope: 'Global Scope',
     projects: 'Projects',
-    rescanProjects: 'Rescan projects',
+    rescanProjects: 'Refresh conversation projects',
     addProject: 'Add project path',
     addProjectPlaceholder: '/path/to/project',
     addBtn: 'Add',
@@ -413,10 +398,9 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     inheritsGlobalBadge: 'Inherits Global',
     inheritsGlobalHint: 'No project-level (.agents / .gemini) config directory found; inheriting Global settings.',
     projectConfigBadge: 'Project Config',
-    sourceWorkspace: 'Workspace',
+    sourceWorkspace: 'Active Chat',
     sourceAntigravity: 'Antigravity',
     sourceRegistered: 'Registered',
-    sourceScanned: 'Auto-scanned',
     tabSkills: 'Skills',
     tabPlugins: 'Plugins',
     tabMcps: 'MCP',
@@ -487,7 +471,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     syncComplete: 'Sync completed',
     syncWarnings: 'Sync completed with warnings',
     toastProjectAdded: 'Project registered',
-    toastProjectsRescanned: 'Project scan completed',
+    toastProjectsRescanned: 'Updated conversation project & folder settings',
     toastModeUpdated: 'Updated Skill invocation mode',
     toastSecretsSaved: 'Secrets saved to ~/.lift/secrets.local.json',
     toastBundleExported: 'Exported .antigravity/bundle.json',
@@ -509,10 +493,6 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     updatingNow: 'Updating…',
     lastChecked: 'Last checked',
     neverChecked: 'Never checked',
-    settingsScanRootsTitle: 'Custom Project Scan Roots',
-    settingsScanRootsDesc: 'Additional local directories to scan besides Antigravity project list and default roots.',
-    scanRootPlaceholder: 'e.g. D:\\Work or ~/Documents/Projects',
-    noCustomScanRoots: 'No custom scan directories configured.',
     toastSettingsSaved: 'Settings saved',
     sendToAgentTitle: 'A. Send to Agent Chat',
     sendToAgentDesc: 'Send slash commands or prompts directly into the active Antigravity conversation via sidecar bridge.',

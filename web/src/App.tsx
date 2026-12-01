@@ -53,7 +53,6 @@ export function App() {
   const [settings, setSettings] = useState<LiftSettings>({
     locale: 'auto',
     autoUpdateWeekly: false,
-    customScanRoots: [],
   });
   const [version, setVersion] = useState<string>('0.1.0');
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
@@ -127,6 +126,35 @@ export function App() {
     }
   }, [locale]);
 
+  useEffect(() => {
+    const syncActiveConversationProject = async () => {
+      try {
+        const data = await rescanProjects();
+        setProjects(data.projects);
+        setProfiles(data.profiles);
+        if (data.activeWorkspace && data.activeWorkspace !== selectedProject) {
+          setSelectedProject(data.activeWorkspace);
+          await loadResources(data.activeWorkspace);
+        }
+      } catch {
+        // ignore silent background sync errors
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void syncActiveConversationProject();
+      }
+    };
+
+    window.addEventListener('focus', syncActiveConversationProject);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('focus', syncActiveConversationProject);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [loadResources, selectedProject]);
+
   const handleSelectProject = async (project: string | null) => {
     setSelectedProject(project);
     try {
@@ -141,9 +169,13 @@ export function App() {
       const data = await rescanProjects();
       setProjects(data.projects);
       setProfiles(data.profiles);
+      if (data.activeWorkspace && data.activeWorkspace !== selectedProject) {
+        setSelectedProject(data.activeWorkspace);
+        await loadResources(data.activeWorkspace);
+      }
       showToast(t.toastProjectsRescanned);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Scan failed', true);
+      showToast(err instanceof Error ? err.message : 'Detection failed', true);
     }
   };
 
@@ -526,7 +558,6 @@ export function App() {
               onUpdateSettings={handleUpdateSettings}
               onCheckUpdate={handleCheckUpdate}
               onApplyUpdate={handleApplyUpdate}
-              onRescanProjects={handleRescanProjects}
             />
           )}
         </section>

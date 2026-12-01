@@ -15,7 +15,6 @@ export interface LiftSettings {
   lastUpdateCheckAt?: string;
   lastUpdateStatus?: 'up-to-date' | 'update-available' | 'updated' | 'error';
   lastUpdateMessage?: string;
-  customScanRoots: string[];
 }
 
 export interface UpdateCheckResult {
@@ -32,7 +31,6 @@ export interface UpdateCheckResult {
 const DEFAULT_SETTINGS: LiftSettings = {
   locale: 'auto',
   autoUpdateWeekly: false,
-  customScanRoots: [],
 };
 
 const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -60,9 +58,6 @@ export async function readLiftSettings(liftHome: string): Promise<LiftSettings> 
           : undefined,
       lastUpdateMessage:
         typeof parsed.lastUpdateMessage === 'string' ? parsed.lastUpdateMessage : undefined,
-      customScanRoots: Array.isArray(parsed.customScanRoots)
-        ? parsed.customScanRoots.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-        : [],
     };
   } catch {
     // Fallback: migrate legacy locale.json if it exists
@@ -90,16 +85,6 @@ export async function writeLiftSettings(
     locale: patch.locale !== undefined && isValidLocalePref(patch.locale) ? patch.locale : current.locale,
     autoUpdateWeekly:
       patch.autoUpdateWeekly !== undefined ? Boolean(patch.autoUpdateWeekly) : current.autoUpdateWeekly,
-    customScanRoots:
-      patch.customScanRoots !== undefined
-        ? Array.from(
-            new Set(
-              patch.customScanRoots
-                .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-                .map((v) => v.trim()),
-            ),
-          )
-        : current.customScanRoots,
   };
   const settingsPath = join(liftHome, 'settings.json');
   await mkdir(dirname(settingsPath), { recursive: true });

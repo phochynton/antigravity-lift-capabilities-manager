@@ -36,7 +36,6 @@ import {
   togglePlugin,
 } from '../../../src/core/plugins.js';
 import {
-  getDefaultScanRoots,
   inspectProjectConfig,
   scanLocalProjects,
 } from '../../../src/core/projects.js';
@@ -245,9 +244,24 @@ function resolvePluginRepoRoot(): string {
   return resolve(here, '../..');
 }
 
-function getEffectiveScanRoots(customScanRoots: string[]): string[] {
-  const expandedCustom = customScanRoots.map((r) => resolvePathWithTilde(homedir(), r));
-  return Array.from(new Set([...getDefaultScanRoots(), ...expandedCustom]));
+function isSafeProjectCwd(candidate: string): boolean {
+  const resolved = resolve(candidate);
+  const home = resolve(homedir());
+  if (resolved === home || resolved === '/' || resolved.startsWith('/opt/antigravity/')) {
+    return false;
+  }
+  const repoRoot = resolvePluginRepoRoot();
+  if (resolved === repoRoot || resolved.startsWith(`${repoRoot}/sidecars`)) {
+    return false;
+  }
+  return (
+    existsSync(join(resolved, '.git')) ||
+    existsSync(join(resolved, '.antigravity')) ||
+    existsSync(join(resolved, '.agents')) ||
+    existsSync(join(resolved, '.agent')) ||
+    existsSync(join(resolved, '.gemini')) ||
+    existsSync(join(resolved, '.mcp.json'))
+  );
 }
 
 function parseWorkspaceHints(payload?: Record<string, unknown>): string[] {
@@ -256,14 +270,23 @@ function parseWorkspaceHints(payload?: Record<string, unknown>): string[] {
         .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
         .map((v) => v.trim())
     : [];
-  const raw = process.env.ANTIGRAVITY_WORKSPACE_DIRS || process.env.WORKSPACE_FOLDERS || '';
+  const raw =
+    process.env.ANTIGRAVITY_WORKSPACE_DIRS ||
+    process.env.WORKSPACE_FOLDERS ||
+    process.env.ANTIGRAVITY_PROJECT_DIR ||
+    '';
   const fromEnv = raw.trim()
     ? raw
         .split(process.platform === 'win32' ? ';' : ':')
         .map((s) => s.trim())
         .filter(Boolean)
     : [];
-  return Array.from(new Set([...fromPayload, ...fromEnv]));
+  const combined = Array.from(new Set([...fromPayload, ...fromEnv]));
+  if (combined.length > 0) {
+    return combined;
+  }
+  const cwd = process.cwd();
+  return isSafeProjectCwd(cwd) ? [cwd] : [];
 }
 
 export async function dispatchApi(
@@ -287,9 +310,7 @@ export async function dispatchApi(
         const [projects, profiles, version] = await Promise.all([
           scanLocalProjects({
             workspaceFolders: workspaceHints,
-            scanRoots: getEffectiveScanRoots(settings.customScanRoots),
             liftHome: paths.liftHome,
-            maxDepth: 2,
           }),
           listProfiles(paths.liftHome),
           readPluginVersion(repoDir),
@@ -312,17 +333,21 @@ export async function dispatchApi(
 
       case '/api/projects/rescan': {
         const workspaceHints = parseWorkspaceHints(payload);
-        const settings = await readLiftSettings(paths.liftHome);
         const [projects, profiles] = await Promise.all([
           scanLocalProjects({
             workspaceFolders: workspaceHints,
-            scanRoots: getEffectiveScanRoots(settings.customScanRoots),
             liftHome: paths.liftHome,
-            maxDepth: 2,
           }),
           listProfiles(paths.liftHome),
         ]);
-        return { status: 200, body: { projects, profiles } };
+        return {
+          status: 200,
+          body: {
+            projects,
+            profiles,
+            activeWorkspace: workspaceHints[0] ?? null,
+          },
+        };
       }
 
       case '/api/projects/register': {
@@ -332,12 +357,9 @@ export async function dispatchApi(
         }
         const resolved = resolvePathWithTilde(homedir(), rawPath);
         await registerProject(paths.liftHome, resolved);
-        const settings = await readLiftSettings(paths.liftHome);
         const projects = await scanLocalProjects({
           workspaceFolders: parseWorkspaceHints(),
-          scanRoots: getEffectiveScanRoots(settings.customScanRoots),
           liftHome: paths.liftHome,
-          maxDepth: 2,
         });
         return { status: 200, body: { projects, registeredPath: resolved } };
       }
@@ -381,9 +403,6 @@ export async function dispatchApi(
         }
         if (typeof payload.autoUpdateWeekly === 'boolean') {
           patch.autoUpdateWeekly = payload.autoUpdateWeekly;
-        }
-        if (Array.isArray(payload.customScanRoots)) {
-          patch.customScanRoots = payload.customScanRoots;
         }
         const settings = await writeLiftSettings(paths.liftHome, patch);
         const locale: SupportedLocale =

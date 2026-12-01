@@ -9,7 +9,7 @@ export interface ProjectInfo {
   hasProjectConfig: boolean;
   inheritsGlobal: boolean;
   detectedDirs: string[];
-  source: 'workspace' | 'antigravity' | 'registered' | 'scanned';
+  source: 'workspace' | 'antigravity' | 'registered';
 }
 
 export interface SkillResource {
@@ -147,7 +147,6 @@ export interface LiftSettings {
   lastUpdateCheckAt?: string;
   lastUpdateStatus?: 'up-to-date' | 'update-available' | 'updated' | 'error';
   lastUpdateMessage?: string;
-  customScanRoots: string[];
 }
 
 export interface UpdateCheckResult {

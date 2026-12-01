@@ -2025,19 +2025,7 @@ import { readdir as readdir3, readFile as readFile7, stat as stat4 } from "node:
 import { homedir as homedir3 } from "node:os";
 import { basename as basename3, join as join6, resolve as resolve5 } from "node:path";
 var CONFIG_MARKERS = [".antigravity", ".agents", ".agent", ".gemini"];
-var PROJECT_MARKERS = [...CONFIG_MARKERS, ".git"];
-var SKIP_DIRS = /* @__PURE__ */ new Set([
-  "node_modules",
-  "dist",
-  "build",
-  "out",
-  "target",
-  "venv",
-  ".venv",
-  "__pycache__",
-  "Library",
-  "Applications"
-]);
+var FILE_CONFIG_MARKERS = [".mcp.json"];
 async function isDir(targetPath) {
   try {
     const info = await stat4(targetPath);
@@ -2046,12 +2034,25 @@ async function isDir(targetPath) {
     return false;
   }
 }
-async function inspectProjectConfig(projectDir, source = "scanned") {
+async function isFile2(targetPath) {
+  try {
+    const info = await stat4(targetPath);
+    return info.isFile();
+  } catch {
+    return false;
+  }
+}
+async function inspectProjectConfig(projectDir, source = "antigravity") {
   const resolved = resolve5(projectDir);
   const detectedDirs = [];
   for (const marker of CONFIG_MARKERS) {
     if (await isDir(join6(resolved, marker))) {
       detectedDirs.push(marker);
+    }
+  }
+  for (const fileMarker of FILE_CONFIG_MARKERS) {
+    if (await isFile2(join6(resolved, fileMarker))) {
+      detectedDirs.push(fileMarker);
     }
   }
   const hasProjectConfig = detectedDirs.length > 0;
@@ -2063,18 +2064,6 @@ async function inspectProjectConfig(projectDir, source = "scanned") {
     detectedDirs,
     source
   };
-}
-function getDefaultScanRoots(home = homedir3()) {
-  return [
-    home,
-    join6(home, "projects"),
-    join6(home, "Projects"),
-    join6(home, "workspace"),
-    join6(home, "workspaces"),
-    join6(home, "code"),
-    join6(home, "dev"),
-    join6(home, "src")
-  ];
 }
 function getAntigravityStorageDirs(home = homedir3(), platform = process.platform, env = process.env) {
   const envDirs = (env.LIFT_ANTIGRAVITY_STORAGE_DIRS || "").split(platform === "win32" ? ";" : ":").map((s) => s.trim()).filter(Boolean);
@@ -2183,47 +2172,38 @@ async function readAntigravityRecentProjects(storageDirs = getAntigravityStorage
       }
     } catch {
     }
+    const workspaceStorageDir = resolve5(dir, "..", "workspaceStorage");
+    try {
+      const wsEntries = await readdir3(workspaceStorageDir, { withFileTypes: true });
+      const wsFiles = [];
+      for (const entry of wsEntries) {
+        if (!entry.isDirectory()) continue;
+        const wsJson = join6(workspaceStorageDir, entry.name, "workspace.json");
+        try {
+          const info = await stat4(wsJson);
+          if (info.isFile()) {
+            wsFiles.push({ path: wsJson, mtimeMs: info.mtimeMs });
+          }
+        } catch {
+        }
+      }
+      wsFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const wsFile of wsFiles) {
+        try {
+          const raw = await readFile7(wsFile.path, "utf8");
+          const parsed = JSON.parse(raw);
+          const targetUri = typeof parsed.folder === "string" ? parsed.folder : parsed.workspace;
+          if (targetUri) {
+            const localPath = uriToLocalPath(targetUri);
+            if (localPath) await addIfValidDir(localPath);
+          }
+        } catch {
+        }
+      }
+    } catch {
+    }
   }
   return found;
-}
-async function scanRootForProjects(rootDir, maxDepth, found) {
-  const resolvedRoot = resolve5(rootDir);
-  if (!await isDir(resolvedRoot)) {
-    return;
-  }
-  const queue = [{ dir: resolvedRoot, depth: 0 }];
-  while (queue.length > 0) {
-    const current = queue.shift();
-    let isProject = false;
-    for (const marker of PROJECT_MARKERS) {
-      if (await isDir(join6(current.dir, marker))) {
-        isProject = true;
-        break;
-      }
-    }
-    if (isProject && current.depth > 0) {
-      found.add(current.dir);
-      continue;
-    }
-    if (current.depth >= maxDepth) {
-      continue;
-    }
-    let entries;
-    try {
-      entries = await readdir3(current.dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory()) {
-        continue;
-      }
-      if (entry.name.startsWith(".") || SKIP_DIRS.has(entry.name)) {
-        continue;
-      }
-      queue.push({ dir: join6(current.dir, entry.name), depth: current.depth + 1 });
-    }
-  }
 }
 async function scanLocalProjects(opts) {
   const byPath = /* @__PURE__ */ new Map();
@@ -2248,17 +2228,6 @@ async function scanLocalProjects(opts) {
       byPath.set(resolved, "registered");
     }
   }
-  const discovered = /* @__PURE__ */ new Set();
-  const roots = opts.scanRoots ?? getDefaultScanRoots();
-  const maxDepth = opts.maxDepth ?? 2;
-  for (const root of roots) {
-    await scanRootForProjects(root, maxDepth, discovered);
-  }
-  for (const proj of discovered) {
-    if (!byPath.has(proj)) {
-      byPath.set(proj, "scanned");
-    }
-  }
   const results = [];
   for (const [projPath, source] of byPath.entries()) {
     results.push(await inspectProjectConfig(projPath, source));
@@ -2266,13 +2235,15 @@ async function scanLocalProjects(opts) {
   const priority = {
     workspace: 0,
     antigravity: 1,
-    registered: 2,
-    scanned: 3
+    registered: 2
   };
   return results.sort((a, b) => {
     const pDiff = priority[a.source] - priority[b.source];
     if (pDiff !== 0) return pDiff;
-    return a.name.localeCompare(b.name);
+    if (a.source === "registered") {
+      return a.name.localeCompare(b.name);
+    }
+    return 0;
   });
 }
 
@@ -2285,8 +2256,7 @@ import { promisify } from "node:util";
 var execFileAsync = promisify(execFile3);
 var DEFAULT_SETTINGS = {
   locale: "auto",
-  autoUpdateWeekly: false,
-  customScanRoots: []
+  autoUpdateWeekly: false
 };
 var ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1e3;
 function isValidLocalePref(value) {
@@ -2302,8 +2272,7 @@ async function readLiftSettings(liftHome) {
       autoUpdateWeekly: Boolean(parsed.autoUpdateWeekly),
       lastUpdateCheckAt: typeof parsed.lastUpdateCheckAt === "string" ? parsed.lastUpdateCheckAt : void 0,
       lastUpdateStatus: parsed.lastUpdateStatus === "up-to-date" || parsed.lastUpdateStatus === "update-available" || parsed.lastUpdateStatus === "updated" || parsed.lastUpdateStatus === "error" ? parsed.lastUpdateStatus : void 0,
-      lastUpdateMessage: typeof parsed.lastUpdateMessage === "string" ? parsed.lastUpdateMessage : void 0,
-      customScanRoots: Array.isArray(parsed.customScanRoots) ? parsed.customScanRoots.filter((v) => typeof v === "string" && v.trim().length > 0) : []
+      lastUpdateMessage: typeof parsed.lastUpdateMessage === "string" ? parsed.lastUpdateMessage : void 0
     };
   } catch {
     try {
@@ -2323,12 +2292,7 @@ async function writeLiftSettings(liftHome, patch) {
     ...current,
     ...patch,
     locale: patch.locale !== void 0 && isValidLocalePref(patch.locale) ? patch.locale : current.locale,
-    autoUpdateWeekly: patch.autoUpdateWeekly !== void 0 ? Boolean(patch.autoUpdateWeekly) : current.autoUpdateWeekly,
-    customScanRoots: patch.customScanRoots !== void 0 ? Array.from(
-      new Set(
-        patch.customScanRoots.filter((v) => typeof v === "string" && v.trim().length > 0).map((v) => v.trim())
-      )
-    ) : current.customScanRoots
+    autoUpdateWeekly: patch.autoUpdateWeekly !== void 0 ? Boolean(patch.autoUpdateWeekly) : current.autoUpdateWeekly
   };
   const settingsPath = join7(liftHome, "settings.json");
   await mkdir6(dirname6(settingsPath), { recursive: true });
@@ -3012,15 +2976,28 @@ function resolvePluginRepoRoot() {
   }
   return resolve7(here, "../..");
 }
-function getEffectiveScanRoots(customScanRoots) {
-  const expandedCustom = customScanRoots.map((r) => resolvePathWithTilde(homedir4(), r));
-  return Array.from(/* @__PURE__ */ new Set([...getDefaultScanRoots(), ...expandedCustom]));
+function isSafeProjectCwd(candidate) {
+  const resolved = resolve7(candidate);
+  const home = resolve7(homedir4());
+  if (resolved === home || resolved === "/" || resolved.startsWith("/opt/antigravity/")) {
+    return false;
+  }
+  const repoRoot = resolvePluginRepoRoot();
+  if (resolved === repoRoot || resolved.startsWith(`${repoRoot}/sidecars`)) {
+    return false;
+  }
+  return existsSync2(join8(resolved, ".git")) || existsSync2(join8(resolved, ".antigravity")) || existsSync2(join8(resolved, ".agents")) || existsSync2(join8(resolved, ".agent")) || existsSync2(join8(resolved, ".gemini")) || existsSync2(join8(resolved, ".mcp.json"));
 }
 function parseWorkspaceHints(payload) {
   const fromPayload = Array.isArray(payload?.workspaceUris) ? payload.workspaceUris.filter((v) => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()) : [];
-  const raw = process.env.ANTIGRAVITY_WORKSPACE_DIRS || process.env.WORKSPACE_FOLDERS || "";
+  const raw = process.env.ANTIGRAVITY_WORKSPACE_DIRS || process.env.WORKSPACE_FOLDERS || process.env.ANTIGRAVITY_PROJECT_DIR || "";
   const fromEnv = raw.trim() ? raw.split(process.platform === "win32" ? ";" : ":").map((s) => s.trim()).filter(Boolean) : [];
-  return Array.from(/* @__PURE__ */ new Set([...fromPayload, ...fromEnv]));
+  const combined = Array.from(/* @__PURE__ */ new Set([...fromPayload, ...fromEnv]));
+  if (combined.length > 0) {
+    return combined;
+  }
+  const cwd = process.cwd();
+  return isSafeProjectCwd(cwd) ? [cwd] : [];
 }
 async function dispatchApi(pathname, payload = {}, acceptLanguage) {
   const paths = getEnvPaths();
@@ -3038,9 +3015,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const [projects, profiles, version] = await Promise.all([
           scanLocalProjects({
             workspaceFolders: workspaceHints,
-            scanRoots: getEffectiveScanRoots(settings.customScanRoots),
-            liftHome: paths.liftHome,
-            maxDepth: 2
+            liftHome: paths.liftHome
           }),
           listProfiles(paths.liftHome),
           readPluginVersion(repoDir)
@@ -3061,17 +3036,21 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       }
       case "/api/projects/rescan": {
         const workspaceHints = parseWorkspaceHints(payload);
-        const settings = await readLiftSettings(paths.liftHome);
         const [projects, profiles] = await Promise.all([
           scanLocalProjects({
             workspaceFolders: workspaceHints,
-            scanRoots: getEffectiveScanRoots(settings.customScanRoots),
-            liftHome: paths.liftHome,
-            maxDepth: 2
+            liftHome: paths.liftHome
           }),
           listProfiles(paths.liftHome)
         ]);
-        return { status: 200, body: { projects, profiles } };
+        return {
+          status: 200,
+          body: {
+            projects,
+            profiles,
+            activeWorkspace: workspaceHints[0] ?? null
+          }
+        };
       }
       case "/api/projects/register": {
         const rawPath = String(payload.path ?? "").trim();
@@ -3080,12 +3059,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         }
         const resolved = resolvePathWithTilde(homedir4(), rawPath);
         await registerProject(paths.liftHome, resolved);
-        const settings = await readLiftSettings(paths.liftHome);
         const projects = await scanLocalProjects({
           workspaceFolders: parseWorkspaceHints(),
-          scanRoots: getEffectiveScanRoots(settings.customScanRoots),
-          liftHome: paths.liftHome,
-          maxDepth: 2
+          liftHome: paths.liftHome
         });
         return { status: 200, body: { projects, registeredPath: resolved } };
       }
@@ -3114,9 +3090,6 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         }
         if (typeof payload.autoUpdateWeekly === "boolean") {
           patch.autoUpdateWeekly = payload.autoUpdateWeekly;
-        }
-        if (Array.isArray(payload.customScanRoots)) {
-          patch.customScanRoots = payload.customScanRoots;
         }
         const settings = await writeLiftSettings(paths.liftHome, patch);
         const locale = settings.locale === "auto" ? resolveLocale(acceptLanguage) : settings.locale;

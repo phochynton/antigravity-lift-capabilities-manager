@@ -1,4 +1,4 @@
-import { Download, FolderPlus, Globe, RefreshCw, Trash2 } from 'lucide-react';
+import { Download, Globe, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import type { Messages } from '../i18n';
 import type { LiftSettings, UpdateCheckResult } from '../types';
@@ -10,7 +10,6 @@ interface SettingsTabProps {
   onUpdateSettings: (patch: Partial<LiftSettings>) => Promise<void>;
   onCheckUpdate: () => Promise<UpdateCheckResult>;
   onApplyUpdate: () => Promise<UpdateCheckResult>;
-  onRescanProjects: () => Promise<void>;
 }
 
 export function SettingsTab({
@@ -20,12 +19,10 @@ export function SettingsTab({
   onUpdateSettings,
   onCheckUpdate,
   onApplyUpdate,
-  onRescanProjects,
 }: SettingsTabProps) {
   const [checking, setChecking] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
-  const [newRoot, setNewRoot] = useState('');
 
   const handleCheck = async () => {
     setChecking(true);
@@ -45,22 +42,6 @@ export function SettingsTab({
     } finally {
       setUpdating(false);
     }
-  };
-
-  const handleAddScanRoot = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = newRoot.trim();
-    if (!trimmed) return;
-    const nextRoots = Array.from(new Set([...settings.customScanRoots, trimmed]));
-    await onUpdateSettings({ customScanRoots: nextRoots });
-    setNewRoot('');
-    await onRescanProjects();
-  };
-
-  const handleRemoveScanRoot = async (target: string) => {
-    const nextRoots = settings.customScanRoots.filter((r) => r !== target);
-    await onUpdateSettings({ customScanRoots: nextRoots });
-    await onRescanProjects();
   };
 
   const formatDate = (iso?: string) => {
@@ -198,63 +179,6 @@ export function SettingsTab({
             }}
           >
             {statusMessage}
-          </div>
-        )}
-      </div>
-
-      <div className="card">
-        <div className="card-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <FolderPlus size={15} />
-            <div>
-              <h3 className="card-title">{t.settingsScanRootsTitle}</h3>
-              <div className="card-desc" style={{ marginTop: 2 }}>
-                {t.settingsScanRootsDesc}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <form onSubmit={handleAddScanRoot} className="inline-form" style={{ marginTop: 10 }}>
-          <input
-            className="input"
-            placeholder={t.scanRootPlaceholder}
-            value={newRoot}
-            onChange={(e) => setNewRoot(e.target.value)}
-          />
-          <button type="submit" className="btn btn-primary btn-sm">
-            {t.addBtn}
-          </button>
-        </form>
-
-        {settings.customScanRoots.length === 0 ? (
-          <div className="card-meta" style={{ marginTop: 8 }}>
-            {t.noCustomScanRoots}
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
-            {settings.customScanRoots.map((root) => (
-              <div
-                key={root}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                  fontSize: 12,
-                }}
-              >
-                <code style={{ wordBreak: 'break-all' }}>{root}</code>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => handleRemoveScanRoot(root)}
-                  title={t.deleteBtn}
-                >
-                  <Trash2 size={11} />
-                </button>
-              </div>
-            ))}
           </div>
         )}
       </div>

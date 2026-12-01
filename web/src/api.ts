@@ -101,6 +101,7 @@ export async function fetchInitState(): Promise<{
 export async function rescanProjects(): Promise<{
   projects: ProjectInfo[];
   profiles: LiftProfile[];
+  activeWorkspace?: string | null;
 }> {
   const workspaceUris = await getHostWorkspacePaths();
   return postApi('/api/projects/rescan', { workspaceUris });

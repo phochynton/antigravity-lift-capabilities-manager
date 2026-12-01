@@ -9,23 +9,11 @@ export interface ProjectInfo {
   hasProjectConfig: boolean;
   inheritsGlobal: boolean;
   detectedDirs: string[];
-  source: 'workspace' | 'antigravity' | 'registered' | 'scanned';
+  source: 'workspace' | 'antigravity' | 'registered';
 }
 
 const CONFIG_MARKERS = ['.antigravity', '.agents', '.agent', '.gemini'] as const;
-const PROJECT_MARKERS = [...CONFIG_MARKERS, '.git'] as const;
-const SKIP_DIRS = new Set([
-  'node_modules',
-  'dist',
-  'build',
-  'out',
-  'target',
-  'venv',
-  '.venv',
-  '__pycache__',
-  'Library',
-  'Applications',
-]);
+const FILE_CONFIG_MARKERS = ['.mcp.json'] as const;
 
 async function isDir(targetPath: string): Promise<boolean> {
   try {
@@ -36,9 +24,18 @@ async function isDir(targetPath: string): Promise<boolean> {
   }
 }
 
+async function isFile(targetPath: string): Promise<boolean> {
+  try {
+    const info = await stat(targetPath);
+    return info.isFile();
+  } catch {
+    return false;
+  }
+}
+
 export async function inspectProjectConfig(
   projectDir: string,
-  source: ProjectInfo['source'] = 'scanned',
+  source: ProjectInfo['source'] = 'antigravity',
 ): Promise<ProjectInfo> {
   const resolved = resolve(projectDir);
   const detectedDirs: string[] = [];
@@ -46,6 +43,11 @@ export async function inspectProjectConfig(
   for (const marker of CONFIG_MARKERS) {
     if (await isDir(join(resolved, marker))) {
       detectedDirs.push(marker);
+    }
+  }
+  for (const fileMarker of FILE_CONFIG_MARKERS) {
+    if (await isFile(join(resolved, fileMarker))) {
+      detectedDirs.push(fileMarker);
     }
   }
 
@@ -58,19 +60,6 @@ export async function inspectProjectConfig(
     detectedDirs,
     source,
   };
-}
-
-export function getDefaultScanRoots(home: string = homedir()): string[] {
-  return [
-    home,
-    join(home, 'projects'),
-    join(home, 'Projects'),
-    join(home, 'workspace'),
-    join(home, 'workspaces'),
-    join(home, 'code'),
-    join(home, 'dev'),
-    join(home, 'src'),
-  ];
 }
 
 export function getAntigravityStorageDirs(
@@ -231,67 +220,50 @@ export async function readAntigravityRecentProjects(
     } catch {
       // ignore if storage.json is absent
     }
+
+    // 3. Also read Antigravity workspaceStorage/*/workspace.json (most recently active first)
+    const workspaceStorageDir = resolve(dir, '..', 'workspaceStorage');
+    try {
+      const wsEntries = await readdir(workspaceStorageDir, { withFileTypes: true });
+      const wsFiles: Array<{ path: string; mtimeMs: number }> = [];
+      for (const entry of wsEntries) {
+        if (!entry.isDirectory()) continue;
+        const wsJson = join(workspaceStorageDir, entry.name, 'workspace.json');
+        try {
+          const info = await stat(wsJson);
+          if (info.isFile()) {
+            wsFiles.push({ path: wsJson, mtimeMs: info.mtimeMs });
+          }
+        } catch {
+          // ignore missing workspace.json
+        }
+      }
+      wsFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const wsFile of wsFiles) {
+        try {
+          const raw = await readFile(wsFile.path, 'utf8');
+          const parsed = JSON.parse(raw) as { folder?: string; workspace?: string };
+          const targetUri = typeof parsed.folder === 'string' ? parsed.folder : parsed.workspace;
+          if (targetUri) {
+            const localPath = uriToLocalPath(targetUri);
+            if (localPath) await addIfValidDir(localPath);
+          }
+        } catch {
+          // ignore malformed workspace.json
+        }
+      }
+    } catch {
+      // ignore if workspaceStorage is absent
+    }
   }
 
   return found;
 }
 
-async function scanRootForProjects(
-  rootDir: string,
-  maxDepth: number,
-  found: Set<string>,
-): Promise<void> {
-  const resolvedRoot = resolve(rootDir);
-  if (!(await isDir(resolvedRoot))) {
-    return;
-  }
-
-  const queue: Array<{ dir: string; depth: number }> = [{ dir: resolvedRoot, depth: 0 }];
-
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    let isProject = false;
-    for (const marker of PROJECT_MARKERS) {
-      if (await isDir(join(current.dir, marker))) {
-        isProject = true;
-        break;
-      }
-    }
-
-    if (isProject && current.depth > 0) {
-      found.add(current.dir);
-      continue;
-    }
-
-    if (current.depth >= maxDepth) {
-      continue;
-    }
-
-    let entries;
-    try {
-      entries = await readdir(current.dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-
-    for (const entry of entries) {
-      if (!entry.isDirectory()) {
-        continue;
-      }
-      if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) {
-        continue;
-      }
-      queue.push({ dir: join(current.dir, entry.name), depth: current.depth + 1 });
-    }
-  }
-}
-
 export async function scanLocalProjects(opts: {
   workspaceFolders?: string[];
   antigravityStorageDirs?: string[];
-  scanRoots?: string[];
   liftHome: string;
-  maxDepth?: number;
 }): Promise<ProjectInfo[]> {
   const byPath = new Map<string, ProjectInfo['source']>();
 
@@ -319,19 +291,6 @@ export async function scanLocalProjects(opts: {
     }
   }
 
-  const discovered = new Set<string>();
-  const roots = opts.scanRoots ?? getDefaultScanRoots();
-  const maxDepth = opts.maxDepth ?? 2;
-  for (const root of roots) {
-    await scanRootForProjects(root, maxDepth, discovered);
-  }
-
-  for (const proj of discovered) {
-    if (!byPath.has(proj)) {
-      byPath.set(proj, 'scanned');
-    }
-  }
-
   const results: ProjectInfo[] = [];
   for (const [projPath, source] of byPath.entries()) {
     results.push(await inspectProjectConfig(projPath, source));
@@ -341,12 +300,14 @@ export async function scanLocalProjects(opts: {
     workspace: 0,
     antigravity: 1,
     registered: 2,
-    scanned: 3,
   };
 
   return results.sort((a, b) => {
     const pDiff = priority[a.source] - priority[b.source];
     if (pDiff !== 0) return pDiff;
-    return a.name.localeCompare(b.name);
+    if (a.source === 'registered') {
+      return a.name.localeCompare(b.name);
+    }
+    return 0;
   });
 }
