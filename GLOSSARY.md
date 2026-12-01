@@ -1,0 +1,19 @@
+# Terminology Glossary / 術語詞彙表
+
+This glossary defines the canonical English and Traditional Chinese (Taiwan) terms used across the UI, CLI, documentation, and codebase of **Antigravity Lift — Capabilities Manager**.
+
+| English | 繁體中文（台灣用語） | Definition / 說明 |
+| :--- | :--- | :--- |
+| **Capabilities** | **擴充能力** | Umbrella term for user-managed **Skills**, **Plugins**, and **MCP Servers**. |
+| **Skill** | **Skill（技能）** | A `SKILL.md`-based capability directory that teaches the agent a workflow or domain skill. |
+| **Plugin** | **Plugin（外掛）** | An installable extension package (`plugin.json`) that may bundle Skills, MCP servers, or sidecar UIs. |
+| **MCP Server** | **MCP 伺服器** | A Model Context Protocol server (`stdio`, `sse`, `http`, `streamable-http`) providing external tools. |
+| **Auto-invoked** | **自動觸發** | Skill mode (`disable-model-invocation` unset/false) where metadata is injected into the active context so the agent can invoke it automatically. |
+| **Manual (`/cmd`)** | **手動指令 (`/`)** | Skill mode (`disable-model-invocation: true`) that loads on demand only when explicitly invoked via `/command`, consuming `0` active context tokens. |
+| **Project Scope** | **專案範圍** | Capabilities stored inside a specific project (`.agents/`, `.gemini/`, `.mcp.json`) that apply only to that project. |
+| **Global Scope** | **全域範圍** | Capabilities stored in user home (`~/.gemini/`, `~/.agents/`) that apply across all projects. |
+| **Move to Project** | **移至專案** | Relocates a Global capability into the currently selected project so other projects no longer load it. |
+| **Move to Global** | **移至全域** | Relocates a Project capability into Global scope so it is shared across all projects. |
+| **Context Budget** | **Context 預算** | Estimated token overhead of active Capabilities (enabled Auto-invoked Skills + enabled MCP servers), sorted highest-usage first. |
+| **Stashed / Disabled** | **已停用** | Temporarily disabled capability moved to `~/.lift/disabled/`. |
+| **Project Bundle** | **專案 Bundle** | Portable manifest (`.antigravity/bundle.json`) describing a project's Skills, Plugins, and MCPs for team/remote sync. |
