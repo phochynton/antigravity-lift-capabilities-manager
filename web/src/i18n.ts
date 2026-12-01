@@ -33,28 +33,44 @@ export interface Messages {
   toastMcpRemoved: string;
   toastInstalled: string;
   toastSentToChat: string;
+  toastMovedToProject: string;
+  toastMovedToGlobal: string;
   loading: string;
   skillFilterAll: string;
   skillFilterAuto: string;
   skillFilterManual: string;
-  skillFilterBuiltin: string;
   skillModeAuto: string;
   skillModeManual: string;
-  skillModeBuiltin: string;
   originProject: string;
   originGlobal: string;
-  originBuiltin: string;
   originPlugin: string;
   originWorkflow: string;
+  sectionProject: string;
+  sectionGlobal: string;
+  moveToProject: string;
+  moveToGlobal: string;
+  globalDisableTitle: string;
+  globalDisableWarning: string;
+  confirmDisableBtn: string;
+  cancelBtn: string;
+  contextBudgetTitle: string;
+  contextBudgetSub: string;
+  contextBudgetEmpty: string;
+  contextBudgetBreakdown: string;
+  tokensUnit: string;
+  tokensEstUnit: string;
+  onDemandZeroTokens: string;
+  pluginBudgetNote: string;
+  managedByPlugin: string;
   enabled: string;
   stashed: string;
   previewSkillMd: string;
   switchToManual: string;
   switchToAuto: string;
-  readOnlyBuiltin: string;
   noSkillsInFilter: string;
   noPlugins: string;
   installed: string;
+  disabled: string;
   noMcps: string;
   editSecrets: string;
   closeSecrets: string;
@@ -85,7 +101,7 @@ export interface Messages {
 export const MESSAGES: Record<SupportedLocale, Messages> = {
   'zh-TW': {
     brandTitle: 'Antigravity Lift',
-    brandSub: 'Antigravity 2.0 輔助管理面板',
+    brandSub: '擴充能力管理（Capabilities）',
     globalScope: '全域設定 (Global)',
     projects: '專案列表',
     rescanProjects: '重新掃描專案',
@@ -99,7 +115,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     noProjects: '尚未偵測到專案',
     noProfiles: '尚無已儲存的設定檔',
     inheritsGlobalBadge: '繼承全域設定',
-    inheritsGlobalHint: '此專案無獨立設定目錄（.agents / .gemini），目前直接套用全域與內建設定。',
+    inheritsGlobalHint: '此專案無獨立設定目錄（.agents / .gemini），目前直接套用全域設定。',
     projectConfigBadge: '獨立專案設定',
     sourceWorkspace: '目前工作區',
     sourceRegistered: '已註冊',
@@ -116,28 +132,44 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     toastMcpRemoved: '已刪除 MCP',
     toastInstalled: '安裝完成',
     toastSentToChat: '已送出指令到對話',
-    loading: '正在載入 Lift 面板…',
+    toastMovedToProject: '已移至專案範圍',
+    toastMovedToGlobal: '已移至全域範圍',
+    loading: '正在載入擴充能力面板…',
     skillFilterAll: '全部',
-    skillFilterAuto: '進入 Token（Agent 自動呼叫）',
-    skillFilterManual: '使用者主動呼叫（/指令）',
-    skillFilterBuiltin: 'Built-in（系統內建）',
-    skillModeAuto: '進 Token・自動呼叫',
-    skillModeManual: '僅使用者主動呼叫',
-    skillModeBuiltin: 'Built-in 內建',
+    skillFilterAuto: '自動觸發 (Auto-invoked)',
+    skillFilterManual: '手動指令 (/cmd)',
+    skillModeAuto: '自動觸發',
+    skillModeManual: '手動指令 (/)',
     originProject: '專案',
     originGlobal: '全域',
-    originBuiltin: '內建',
     originPlugin: '外掛',
     originWorkflow: 'Workflow',
+    sectionProject: '專案範圍 (Project)',
+    sectionGlobal: '全域範圍 (Global)',
+    moveToProject: '移至專案',
+    moveToGlobal: '移至全域',
+    globalDisableTitle: '全域停用提醒',
+    globalDisableWarning: '停用全域項目將影響所有專案。若只想在此專案停用，建議改用「移至專案」。',
+    confirmDisableBtn: '確認全域停用',
+    cancelBtn: '取消',
+    contextBudgetTitle: 'Context 預算',
+    contextBudgetSub: '常駐擴充能力估算（由高到低）',
+    contextBudgetEmpty: '目前沒有常駐 Context 消耗（皆為手動觸發或已停用）。',
+    contextBudgetBreakdown: '用量明細',
+    tokensUnit: 'tokens',
+    tokensEstUnit: 'tokens (估算)',
+    onDemandZeroTokens: '0 tokens · 按需載入',
+    pluginBudgetNote: '含內建技能與 MCP 估算（已併入對應分類計算，不重複計入總預算）',
+    managedByPlugin: '由外掛管理',
     enabled: '已啟用',
-    stashed: '已暫存停用',
+    stashed: '已停用',
     previewSkillMd: '檢視 SKILL.md',
-    switchToManual: '改為使用者主動呼叫',
-    switchToAuto: '改為 Agent 自動呼叫',
-    readOnlyBuiltin: '系統／外掛內建（唯讀）',
+    switchToManual: '改為手動指令 (/)',
+    switchToAuto: '改為自動觸發',
     noSkillsInFilter: '此分類下沒有找到符合的 Skill。',
-    noPlugins: '在 /opt/antigravity/plugins 未偵測到已安裝的外掛。',
+    noPlugins: '尚未安裝任何使用者外掛。',
     installed: '已安裝',
+    disabled: '已停用',
     noMcps: '尚未在 mcp_config.json 或 ~/.lift/disabled/mcps/ 設定任何 MCP 伺服器。',
     editSecrets: '設定環境變數 / 金鑰',
     closeSecrets: '關閉金鑰設定',
@@ -166,7 +198,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
   },
   en: {
     brandTitle: 'Antigravity Lift',
-    brandSub: 'Antigravity 2.0 Auxiliary Panel',
+    brandSub: 'Capabilities Manager',
     globalScope: 'Global Scope',
     projects: 'Projects',
     rescanProjects: 'Rescan projects',
@@ -180,7 +212,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     noProjects: 'No projects detected',
     noProfiles: 'No saved profiles',
     inheritsGlobalBadge: 'Inherits Global',
-    inheritsGlobalHint: 'No project-level (.agents / .gemini) config directory found; inheriting Global & Built-in settings.',
+    inheritsGlobalHint: 'No project-level (.agents / .gemini) config directory found; inheriting Global settings.',
     projectConfigBadge: 'Project Config',
     sourceWorkspace: 'Workspace',
     sourceRegistered: 'Registered',
@@ -197,28 +229,44 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     toastMcpRemoved: 'MCP removed',
     toastInstalled: 'Installed successfully',
     toastSentToChat: 'Sent to Agent chat',
-    loading: 'Loading Lift panel…',
+    toastMovedToProject: 'Moved to Project scope',
+    toastMovedToGlobal: 'Moved to Global scope',
+    loading: 'Loading Capabilities Manager…',
     skillFilterAll: 'All',
-    skillFilterAuto: 'In Token (Agent Auto)',
-    skillFilterManual: 'User-Invoked (/cmd)',
-    skillFilterBuiltin: 'Built-in',
-    skillModeAuto: 'In Token · Auto',
-    skillModeManual: 'Manual Only',
-    skillModeBuiltin: 'Built-in',
+    skillFilterAuto: 'Auto-invoked',
+    skillFilterManual: 'Manual (/cmd)',
+    skillModeAuto: 'Auto-invoked',
+    skillModeManual: 'Manual (/cmd)',
     originProject: 'Project',
     originGlobal: 'Global',
-    originBuiltin: 'Built-in',
     originPlugin: 'Plugin',
     originWorkflow: 'Workflow',
+    sectionProject: 'Project Scope',
+    sectionGlobal: 'Global Scope',
+    moveToProject: 'Move to Project',
+    moveToGlobal: 'Move to Global',
+    globalDisableTitle: 'Global Disable Warning',
+    globalDisableWarning: 'Disabling a global capability turns it off across all projects. To disable it only here, use "Move to Project" instead.',
+    confirmDisableBtn: 'Disable Globally',
+    cancelBtn: 'Cancel',
+    contextBudgetTitle: 'Context Budget',
+    contextBudgetSub: 'Active overhead estimate (highest first)',
+    contextBudgetEmpty: 'No active context overhead (all capabilities are manual-only or disabled).',
+    contextBudgetBreakdown: 'Breakdown',
+    tokensUnit: 'tokens',
+    tokensEstUnit: 'tokens (est.)',
+    onDemandZeroTokens: '0 tokens · on-demand',
+    pluginBudgetNote: 'Sum of bundled skills & MCPs (already counted in Skills/MCP totals)',
+    managedByPlugin: 'Managed by plugin',
     enabled: 'Enabled',
-    stashed: 'Stashed',
+    stashed: 'Disabled',
     previewSkillMd: 'Preview SKILL.md',
-    switchToManual: 'Set Manual-Only',
-    switchToAuto: 'Set Auto (In Token)',
-    readOnlyBuiltin: 'Built-in / Plugin (Read-only)',
+    switchToManual: 'Set Manual (/cmd)',
+    switchToAuto: 'Set Auto-invoked',
     noSkillsInFilter: 'No skills found in this category.',
-    noPlugins: 'No official plugins detected in /opt/antigravity/plugins.',
+    noPlugins: 'No user-installed plugins detected.',
     installed: 'Installed',
+    disabled: 'Disabled',
     noMcps: 'No MCP servers configured in mcp_config.json or ~/.lift/disabled/mcps/.',
     editSecrets: 'Configure Env / Secrets',
     closeSecrets: 'Close Secrets',
@@ -248,10 +296,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
 };
 
 export function detectBrowserLocale(): SupportedLocale {
-  const nav = typeof navigator !== 'undefined' ? navigator.language : 'en';
-  const lower = nav.toLowerCase();
-  if (lower.startsWith('zh-tw') || lower.startsWith('zh-hant') || lower.startsWith('zh-hk') || lower === 'zh') {
-    return 'zh-TW';
-  }
-  return 'en';
+  if (typeof navigator === 'undefined') return 'en';
+  const lang = navigator.language || '';
+  return lang.toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
 }

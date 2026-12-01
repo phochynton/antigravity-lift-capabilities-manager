@@ -1,106 +1,230 @@
-import { Lock, Puzzle, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRightLeft,
+  FolderGit2,
+  Globe,
+  Info,
+  Puzzle,
+  Trash2,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
 import type { Messages } from '../i18n';
-import type { PluginResource } from '../types';
+import type { PluginResource, ResourceScope } from '../types';
 
 interface PluginsTabProps {
   plugins: PluginResource[];
+  selectedProject: string | null;
   t: Messages;
   onToggle: (plugin: PluginResource) => Promise<void>;
   onRemove: (plugin: PluginResource) => Promise<void>;
+  onMove: (plugin: PluginResource, toScope: ResourceScope) => Promise<void>;
 }
 
-export function PluginsTab({ plugins, t, onToggle, onRemove }: PluginsTabProps) {
+export function PluginsTab({
+  plugins,
+  selectedProject,
+  t,
+  onToggle,
+  onRemove,
+  onMove,
+}: PluginsTabProps) {
   const [busyName, setBusyName] = useState<string | null>(null);
   const [confirmName, setConfirmName] = useState<string | null>(null);
+  const [confirmDisableName, setConfirmDisableName] = useState<string | null>(null);
+
+  const projectPlugins = useMemo(
+    () => (selectedProject ? plugins.filter((p) => p.scope === 'project') : []),
+    [plugins, selectedProject],
+  );
+  const globalPlugins = useMemo(
+    () => plugins.filter((p) => p.scope !== 'project'),
+    [plugins],
+  );
 
   if (plugins.length === 0) {
     return <div className="empty">{t.noPlugins}</div>;
   }
 
-  return (
-    <div className="grid">
-      {plugins.map((plugin) => {
-        const isEnabled = plugin.enabled !== false;
-        const canToggle = plugin.writable !== false;
-        const isConfirming = confirmName === plugin.name;
-        return (
-          <div key={plugin.name} className="card">
-            <div className="card-header">
-              <div style={{ minWidth: 0 }}>
-                <h3 className="card-title">{plugin.displayName ?? plugin.name}</h3>
-                <div className="card-meta">{plugin.path}</div>
-              </div>
-              {canToggle ? (
-                <button
-                  type="button"
-                  className={`switch ${isEnabled ? 'on' : ''}`}
-                  disabled={busyName === plugin.name}
-                  onClick={async () => {
-                    setBusyName(plugin.name);
-                    try {
-                      await onToggle(plugin);
-                    } finally {
-                      setBusyName(null);
-                    }
-                  }}
-                  aria-label={`Toggle ${plugin.name}`}
-                >
-                  <span className="switch-thumb" />
-                </button>
-              ) : (
-                <span className="badge success">
-                  <Lock size={11} /> {t.installed}
-                </span>
-              )}
+  const executeToggle = async (plugin: PluginResource) => {
+    setBusyName(plugin.name);
+    try {
+      await onToggle(plugin);
+    } finally {
+      setBusyName(null);
+      setConfirmDisableName(null);
+    }
+  };
+
+  const renderCard = (plugin: PluginResource) => {
+    const isEnabled = plugin.enabled !== false;
+    const scope: ResourceScope = plugin.scope === 'project' ? 'project' : 'global';
+    const isConfirmingDelete = confirmName === plugin.name;
+    const isConfirmingDisable = confirmDisableName === plugin.name;
+    const canMove = Boolean(selectedProject) && isEnabled && plugin.writable !== false;
+    const tokens = plugin.estimatedTokens ?? 0;
+    const pct = plugin.budgetPercent ?? 0;
+    const hasBundledItems = plugin.skills.length > 0 || (plugin.bundledMcpCount ?? 0) > 0;
+
+    return (
+      <div key={plugin.name} className="card">
+        <div className="card-header">
+          <div style={{ minWidth: 0 }}>
+            <h3 className="card-title">{plugin.displayName ?? plugin.name}</h3>
+            <div className="card-meta" title={plugin.path}>
+              {plugin.path}
             </div>
-
-            {plugin.description && (
-              <div className="card-desc">{plugin.description}</div>
-            )}
-
-            <div className="badge-row">
-              <span className={`badge ${isEnabled ? 'success' : ''}`}>
-                <Puzzle size={11} /> {isEnabled ? t.installed : 'Disabled'}
-              </span>
-              {plugin.version && <span className="badge accent">v{plugin.version}</span>}
-              {plugin.skills.map((skill) => (
-                <span key={skill} className="badge">
-                  {skill}
-                </span>
-              ))}
-            </div>
-
-            {canToggle && (
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  style={isConfirming ? { borderColor: 'var(--danger)', color: 'var(--danger)' } : undefined}
-                  disabled={busyName === plugin.name}
-                  onClick={async () => {
-                    if (!isConfirming) {
-                      setConfirmName(plugin.name);
-                      setTimeout(() => setConfirmName((cur) => (cur === plugin.name ? null : cur)), 3500);
-                      return;
-                    }
-                    setConfirmName(null);
-                    setBusyName(plugin.name);
-                    try {
-                      await onRemove(plugin);
-                    } finally {
-                      setBusyName(null);
-                    }
-                  }}
-                >
-                  <Trash2 size={12} />
-                  {isConfirming ? t.confirmDeleteBtn : t.deleteBtn}
-                </button>
-              </div>
-            )}
           </div>
-        );
-      })}
+          <button
+            type="button"
+            className={`switch ${isEnabled ? 'on' : ''}`}
+            disabled={busyName === plugin.name}
+            onClick={() => {
+              if (isEnabled && scope === 'global') {
+                setConfirmDisableName((cur) => (cur === plugin.name ? null : plugin.name));
+                return;
+              }
+              void executeToggle(plugin);
+            }}
+            aria-label={`Toggle ${plugin.name}`}
+          >
+            <span className="switch-thumb" />
+          </button>
+        </div>
+
+        {plugin.description && <div className="card-desc">{plugin.description}</div>}
+
+        <div className="badge-row">
+          <span className="badge accent">
+            {scope === 'project' ? t.originProject : t.originGlobal}
+          </span>
+          <span className={`badge ${isEnabled ? 'success' : 'warning'}`}>
+            <Puzzle size={11} /> {isEnabled ? t.enabled : t.disabled}
+          </span>
+          {plugin.version && <span className="badge">v{plugin.version}</span>}
+          {tokens > 0 && (
+            <span className="badge token-badge tabular-nums">
+              ~{tokens.toLocaleString()} {t.tokensUnit} · {pct.toFixed(1)}%
+            </span>
+          )}
+          {plugin.skills.map((skill) => (
+            <span key={skill} className="badge">
+              {skill}
+            </span>
+          ))}
+        </div>
+
+        {hasBundledItems && (
+          <div className="plugin-budget-note">
+            <Info size={12} />
+            <span>{t.pluginBudgetNote}</span>
+          </div>
+        )}
+
+        {isConfirmingDisable && (
+          <div className="global-warn-box">
+            <div className="global-warn-text">
+              <AlertTriangle size={13} />
+              <span>{t.globalDisableWarning}</span>
+            </div>
+            <div className="global-warn-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setConfirmDisableName(null)}
+              >
+                {t.cancelBtn}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                disabled={busyName === plugin.name}
+                onClick={() => executeToggle(plugin)}
+              >
+                {t.confirmDisableBtn}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="card-actions">
+          {canMove && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busyName === plugin.name}
+              onClick={async () => {
+                setBusyName(plugin.name);
+                try {
+                  await onMove(plugin, scope === 'global' ? 'project' : 'global');
+                } finally {
+                  setBusyName(null);
+                }
+              }}
+            >
+              <ArrowRightLeft size={12} />
+              {scope === 'global' ? t.moveToProject : t.moveToGlobal}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={
+              isConfirmingDelete
+                ? { borderColor: 'var(--danger)', color: 'var(--danger)' }
+                : undefined
+            }
+            disabled={busyName === plugin.name}
+            onClick={async () => {
+              if (!isConfirmingDelete) {
+                setConfirmName(plugin.name);
+                setTimeout(
+                  () => setConfirmName((cur) => (cur === plugin.name ? null : cur)),
+                  3500,
+                );
+                return;
+              }
+              setConfirmName(null);
+              setBusyName(plugin.name);
+              try {
+                await onRemove(plugin);
+              } finally {
+                setBusyName(null);
+              }
+            }}
+          >
+            <Trash2 size={12} />
+            {isConfirmingDelete ? t.confirmDeleteBtn : t.deleteBtn}
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="scope-sections">
+      {selectedProject && projectPlugins.length > 0 && (
+        <div className="scope-section">
+          <div className="scope-section-header">
+            <FolderGit2 size={13} />
+            <span>
+              {t.sectionProject} ({projectPlugins.length})
+            </span>
+          </div>
+          <div className="grid">{projectPlugins.map(renderCard)}</div>
+        </div>
+      )}
+
+      {globalPlugins.length > 0 && (
+        <div className="scope-section">
+          <div className="scope-section-header">
+            <Globe size={13} />
+            <span>
+              {t.sectionGlobal} ({globalPlugins.length})
+            </span>
+          </div>
+          <div className="grid">{globalPlugins.map(renderCard)}</div>
+        </div>
+      )}
     </div>
   );
 }

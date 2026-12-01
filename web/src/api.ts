@@ -160,6 +160,33 @@ export async function toggleMcp(params: {
   return postApi('/api/mcps/toggle', params);
 }
 
+export async function moveSkill(params: {
+  name: string;
+  path: string;
+  toScope: ResourceScope;
+  project: string | null;
+}): Promise<{ ok: boolean; path: string }> {
+  return postApi('/api/skills/move', params);
+}
+
+export async function movePlugin(params: {
+  name: string;
+  path: string;
+  toScope: ResourceScope;
+  project: string | null;
+}): Promise<{ ok: boolean; path: string }> {
+  return postApi('/api/plugins/move', params);
+}
+
+export async function moveMcp(params: {
+  name: string;
+  configPath: string;
+  toScope: ResourceScope;
+  project: string | null;
+}): Promise<{ ok: boolean; configPath: string }> {
+  return postApi('/api/mcps/move', params);
+}
+
 export async function saveMcpSecrets(params: {
   project: string | null;
   env: Record<string, string>;
