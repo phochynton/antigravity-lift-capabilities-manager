@@ -1,4 +1,4 @@
-import { Bookmark, FolderGit2, Globe, MessageSquareText, Plus, Sparkles } from 'lucide-react';
+import { Bookmark, Check, FolderGit2, Globe, MessageSquareText, Pencil, Plus, Sparkles, X } from 'lucide-react';
 import { useState } from 'react';
 import type { Messages } from '../i18n';
 import type { LiftProfile, ProjectInfo } from '../types';
@@ -10,6 +10,7 @@ interface SidebarProps {
   t: Messages;
   onSelectProject: (project: string | null) => void;
   onRegisterProject: (path: string) => Promise<void>;
+  onRenameProject: (path: string, name: string) => Promise<void>;
   onSaveProfile: (name: string) => Promise<void>;
   onApplyProfile: (name: string) => Promise<void>;
 }
@@ -21,11 +22,14 @@ export function Sidebar({
   t,
   onSelectProject,
   onRegisterProject,
+  onRenameProject,
   onSaveProfile,
   onApplyProfile,
 }: SidebarProps) {
   const [addingProject, setAddingProject] = useState(false);
   const [projectPath, setProjectPath] = useState('');
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
   const [addingProfile, setAddingProfile] = useState(false);
   const [profileName, setProfileName] = useState('');
   const [showProfiles, setShowProfiles] = useState(false);
@@ -36,6 +40,13 @@ export function Sidebar({
     await onRegisterProject(projectPath.trim());
     setProjectPath('');
     setAddingProject(false);
+  };
+
+  const handleRenameSubmit = async (e: React.FormEvent, path: string) => {
+    e.preventDefault();
+    await onRenameProject(path, renameValue.trim());
+    setRenamingPath(null);
+    setRenameValue('');
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -125,26 +136,89 @@ export function Sidebar({
           {projects.length === 0 ? (
             <div className="empty-inline">{t.noProjects}</div>
           ) : (
-            projects.map((proj) => (
-              <button
-                key={proj.path}
-                type="button"
-                className={`nav-item ${selectedProject === proj.path ? 'active' : ''}`}
-                onClick={() => onSelectProject(proj.path)}
-                title={`${proj.name}\n${proj.path}`}
-              >
-                <span className="nav-item-label">
-                  <FolderGit2 size={14} style={{ flexShrink: 0 }} />
-                  <span className="nav-item-text">{proj.name}</span>
-                </span>
-                <span className="nav-item-badges">
-                  <span className="mini-tag">{sourceTag(proj)}</span>
-                  {proj.inheritsGlobal && (
-                    <span className="mini-tag warn">{t.inheritsGlobalBadge}</span>
-                  )}
-                </span>
-              </button>
-            ))
+            projects.map((proj) =>
+              renamingPath === proj.path ? (
+                <form
+                  key={proj.path}
+                  onSubmit={(e) => void handleRenameSubmit(e, proj.path)}
+                  className="inline-form"
+                  style={{ padding: '2px 0' }}
+                >
+                  <input
+                    className="input"
+                    autoFocus
+                    placeholder={t.renameProjectPlaceholder}
+                    value={renameValue}
+                    onChange={(e) => setRenameValue(e.target.value)}
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm" title={t.saveBtn}>
+                    <Check size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setRenamingPath(null);
+                      setRenameValue('');
+                    }}
+                    title={t.cancelBtn}
+                  >
+                    <X size={12} />
+                  </button>
+                </form>
+              ) : (
+                <div
+                  key={proj.path}
+                  className={`nav-item ${selectedProject === proj.path ? 'active' : ''}`}
+                  style={{ paddingRight: 4 }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectProject(proj.path)}
+                    title={`${proj.name}\n${proj.path}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                      flex: 1,
+                      minWidth: 0,
+                      border: 'none',
+                      background: 'transparent',
+                      padding: 0,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                      color: 'inherit',
+                      font: 'inherit',
+                    }}
+                  >
+                    <span className="nav-item-label">
+                      <FolderGit2 size={14} style={{ flexShrink: 0 }} />
+                      <span className="nav-item-text">{proj.name}</span>
+                    </span>
+                    <span className="nav-item-badges">
+                      <span className="mini-tag">{sourceTag(proj)}</span>
+                      {proj.inheritsGlobal && (
+                        <span className="mini-tag warn">{t.inheritsGlobalBadge}</span>
+                      )}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ padding: '2px 5px', flexShrink: 0 }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setRenamingPath(proj.path);
+                      setRenameValue(proj.name);
+                    }}
+                    title={t.renameProjectTitle}
+                  >
+                    <Pencil size={11} />
+                  </button>
+                </div>
+              ),
+            )
           )}
         </div>
       </div>

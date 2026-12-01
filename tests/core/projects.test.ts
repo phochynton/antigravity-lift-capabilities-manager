@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspectProjectConfig, scanLocalProjects } from '../../src/core/projects.js';
-import { registerProject } from '../../src/core/state.js';
+import { registerProject, renameProject } from '../../src/core/state.js';
 
 describe('Project Detection & Folder Settings', () => {
   const createdDirs: string[] = [];
@@ -115,59 +115,101 @@ describe('Project Detection & Folder Settings', () => {
     expect(paths.indexOf(wsNewProj)).toBeLessThan(paths.indexOf(wsOldProj));
   });
 
-  it('auto-loads full project name from bundle.json, package.json, pyproject.toml, and Cargo.toml', async () => {
-    const pkgProj = makeTempDir('lift-pkg-');
+  it('resolves custom project name from customName, Antigravity label, .antigravity/project.json, and bundle.json (ignoring package.json)', async () => {
+    const proj = makeTempDir('lift-custom-name-');
+    writeFileSync(join(proj, 'package.json'), JSON.stringify({ name: 'ignored-pkg-name' }), 'utf8');
+
+    // Without custom config, falls back to folder basename (not package.json)
+    const baseInfo = await inspectProjectConfig(proj, 'workspace');
+    expect(baseInfo.name).not.toBe('ignored-pkg-name');
+
+    // .antigravity/bundle.json
+    mkdirSync(join(proj, '.antigravity'), { recursive: true });
     writeFileSync(
-      join(pkgProj, 'package.json'),
-      JSON.stringify({ name: '@my-org/very-long-package-name' }),
+      join(proj, '.antigravity', 'bundle.json'),
+      JSON.stringify({ name: 'Bundle Custom Name', skills: [], plugins: [], mcps: [] }),
       'utf8',
     );
-    const pkgInfo = await inspectProjectConfig(pkgProj, 'workspace');
-    expect(pkgInfo.name).toBe('@my-org/very-long-package-name');
+    expect((await inspectProjectConfig(proj, 'workspace')).name).toBe('Bundle Custom Name');
 
-    // bundle.json takes precedence over package.json
-    mkdirSync(join(pkgProj, '.antigravity'), { recursive: true });
+    // .antigravity/project.json overrides bundle.json
     writeFileSync(
-      join(pkgProj, '.antigravity', 'bundle.json'),
-      JSON.stringify({ name: 'bundle-custom-name', skills: [], plugins: [], mcps: [] }),
+      join(proj, '.antigravity', 'project.json'),
+      JSON.stringify({ name: 'Project JSON Name' }),
       'utf8',
     );
-    const bundleInfo = await inspectProjectConfig(pkgProj, 'workspace');
-    expect(bundleInfo.name).toBe('bundle-custom-name');
+    expect((await inspectProjectConfig(proj, 'workspace')).name).toBe('Project JSON Name');
 
-    const pyProj = makeTempDir('lift-py-');
-    writeFileSync(join(pyProj, 'pyproject.toml'), '[project]\nname = "my-python-app"\n', 'utf8');
-    expect((await inspectProjectConfig(pyProj, 'workspace')).name).toBe('my-python-app');
+    // Antigravity label overrides project.json
+    expect(
+      (await inspectProjectConfig(proj, 'workspace', { antigravityLabel: 'AG Sidebar Name' })).name,
+    ).toBe('AG Sidebar Name');
 
-    const cargoProj = makeTempDir('lift-cargo-');
-    writeFileSync(join(cargoProj, 'Cargo.toml'), '[package]\nname = "my-rust-crate"\n', 'utf8');
-    expect((await inspectProjectConfig(cargoProj, 'workspace')).name).toBe('my-rust-crate');
+    // Lift customName has highest priority
+    expect(
+      (
+        await inspectProjectConfig(proj, 'workspace', {
+          customName: 'User Custom Name',
+          antigravityLabel: 'AG Sidebar Name',
+        })
+      ).name,
+    ).toBe('User Custom Name');
   });
 
-  it('persists detected conversation projects and preserves projects without local folders', async () => {
+  it('updates immediately when Antigravity label changes or renameProject is called, and preserves projects without local folders', async () => {
     const liftHome = makeTempDir('lift-home-');
-    const emptyStorageDir = makeTempDir('lift-empty-storage-');
+    const storageDir = makeTempDir('lift-ag-live-');
     const wsProj = makeTempDir('lift-ws-persist-');
-    writeFileSync(join(wsProj, 'package.json'), JSON.stringify({ name: '@team/chat-project' }), 'utf8');
 
-    // First detection persists to registry.json
+    const { DatabaseSync } = await import('node:sqlite');
+    const dbPath = join(storageDir, 'state.vscdb');
+    const db1 = new DatabaseSync(dbPath);
+    db1.exec('CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);');
+    db1
+      .prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)')
+      .run(
+        'history.recentlyOpenedPathsList',
+        JSON.stringify({ entries: [{ folderUri: `file://${wsProj}`, label: 'Initial Custom Name' }] }),
+      );
+    db1.close();
+
+    // 1. Picks up Antigravity custom label
     const first = await scanLocalProjects({
       workspaceFolders: [wsProj],
-      antigravityStorageDirs: [emptyStorageDir],
+      antigravityStorageDirs: [storageDir],
       liftHome,
     });
-    expect(first.find((p) => p.path === wsProj)?.name).toBe('@team/chat-project');
+    expect(first.find((p) => p.path === wsProj)?.name).toBe('Initial Custom Name');
 
-    // Remove the folder from disk; subsequent scan without workspaceFolders should still preserve it
-    rmSync(wsProj, { recursive: true, force: true });
-    const second = await scanLocalProjects({
-      workspaceFolders: [],
-      antigravityStorageDirs: [emptyStorageDir],
+    // 2. Updates immediately when Antigravity custom label changes
+    const db2 = new DatabaseSync(dbPath);
+    db2
+      .prepare('UPDATE ItemTable SET value = ? WHERE key = ?')
+      .run(
+        JSON.stringify({ entries: [{ folderUri: `file://${wsProj}`, label: 'Updated AG Name' }] }),
+        'history.recentlyOpenedPathsList',
+      );
+    db2.close();
+
+    const updated = await scanLocalProjects({
+      workspaceFolders: [wsProj],
+      antigravityStorageDirs: [storageDir],
       liftHome,
     });
-    const preserved = second.find((p) => p.path === wsProj);
+    expect(updated.find((p) => p.path === wsProj)?.name).toBe('Updated AG Name');
+
+    // 3. renameProject overrides & persists even if folder is later removed
+    await renameProject(liftHome, wsProj, 'Renamed In Lift');
+    rmSync(wsProj, { recursive: true, force: true });
+
+    const afterDelete = await scanLocalProjects({
+      workspaceFolders: [],
+      antigravityStorageDirs: [storageDir],
+      liftHome,
+    });
+    const preserved = afterDelete.find((p) => p.path === wsProj);
     expect(preserved).toBeDefined();
-    expect(preserved?.name).toBe('@team/chat-project');
+    expect(preserved?.name).toBe('Renamed In Lift');
     expect(preserved?.source).toBe('registered');
   });
 });

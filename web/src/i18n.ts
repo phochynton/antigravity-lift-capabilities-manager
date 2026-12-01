@@ -10,6 +10,9 @@ export interface Messages {
   addProject: string;
   addProjectPlaceholder: string;
   addBtn: string;
+  renameProjectTitle: string;
+  renameProjectPlaceholder: string;
+  toastProjectRenamed: string;
   profiles: string;
   saveProfilePlaceholder: string;
   saveBtn: string;
@@ -141,6 +144,9 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     addProject: '手動加入專案',
     addProjectPlaceholder: '/path/to/project',
     addBtn: '加入',
+    renameProjectTitle: '自訂專案名稱',
+    renameProjectPlaceholder: '輸入自訂專案名稱（留空恢復預設）',
+    toastProjectRenamed: '已更新專案名稱',
     profiles: '設定檔 (Profiles)',
     saveProfilePlaceholder: '設定檔名稱',
     saveBtn: '儲存',
@@ -267,6 +273,9 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     addProject: '手动添加项目',
     addProjectPlaceholder: '/path/to/project',
     addBtn: '添加',
+    renameProjectTitle: '自定义项目名称',
+    renameProjectPlaceholder: '输入自定义项目名称（留空恢复默认）',
+    toastProjectRenamed: '已更新项目名称',
     profiles: '配置文件 (Profiles)',
     saveProfilePlaceholder: '配置文件名称',
     saveBtn: '保存',
@@ -393,6 +402,9 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     addProject: 'Add project path',
     addProjectPlaceholder: '/path/to/project',
     addBtn: 'Add',
+    renameProjectTitle: 'Rename project',
+    renameProjectPlaceholder: 'Custom project name (blank to reset)',
+    toastProjectRenamed: 'Project name updated',
     profiles: 'Profiles',
     saveProfilePlaceholder: 'profile-name',
     saveBtn: 'Save',

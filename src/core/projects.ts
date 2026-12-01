@@ -33,30 +33,40 @@ async function isFile(targetPath: string): Promise<boolean> {
   }
 }
 
-function extractTomlSectionName(raw: string, sectionHeader: string): string | null {
-  const lines = raw.split(/\r?\n/);
-  let inSection = false;
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    if (trimmed.startsWith('[')) {
-      inSection = trimmed === `[${sectionHeader}]`;
-      continue;
-    }
-    if (inSection) {
-      const match = /^name\s*=\s*["']([^"']+)["']/.exec(trimmed);
-      if (match?.[1]?.trim()) {
-        return match[1].trim();
-      }
-    }
-  }
-  return null;
+export interface ResolveProjectNameOptions {
+  customName?: string;
+  antigravityLabel?: string;
+  envProjectName?: string;
 }
 
-export async function resolveProjectName(projectDir: string): Promise<string> {
+export async function resolveProjectName(
+  projectDir: string,
+  opts: ResolveProjectNameOptions = {},
+): Promise<string> {
   const resolved = resolve(projectDir);
 
-  // 1. .antigravity/bundle.json -> name
+  if (opts.customName?.trim()) {
+    return opts.customName.trim();
+  }
+  if (opts.antigravityLabel?.trim()) {
+    return opts.antigravityLabel.trim();
+  }
+  if (opts.envProjectName?.trim()) {
+    return opts.envProjectName.trim();
+  }
+
+  // 1. .antigravity/project.json -> name
+  try {
+    const raw = await readFile(join(resolved, '.antigravity', 'project.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { name?: unknown };
+    if (typeof parsed.name === 'string' && parsed.name.trim()) {
+      return parsed.name.trim();
+    }
+  } catch {
+    // ignore missing/invalid project.json
+  }
+
+  // 2. .antigravity/bundle.json -> name
   try {
     const raw = await readFile(join(resolved, '.antigravity', 'bundle.json'), 'utf8');
     const parsed = JSON.parse(raw) as { name?: unknown };
@@ -67,41 +77,13 @@ export async function resolveProjectName(projectDir: string): Promise<string> {
     // ignore missing/invalid bundle.json
   }
 
-  // 2. package.json -> name (keep full name)
-  try {
-    const raw = await readFile(join(resolved, 'package.json'), 'utf8');
-    const parsed = JSON.parse(raw) as { name?: unknown };
-    if (typeof parsed.name === 'string' && parsed.name.trim()) {
-      return parsed.name.trim();
-    }
-  } catch {
-    // ignore missing/invalid package.json
-  }
-
-  // 3. pyproject.toml -> [project] name
-  try {
-    const raw = await readFile(join(resolved, 'pyproject.toml'), 'utf8');
-    const name = extractTomlSectionName(raw, 'project');
-    if (name) return name;
-  } catch {
-    // ignore missing pyproject.toml
-  }
-
-  // 4. Cargo.toml -> [package] name
-  try {
-    const raw = await readFile(join(resolved, 'Cargo.toml'), 'utf8');
-    const name = extractTomlSectionName(raw, 'package');
-    if (name) return name;
-  } catch {
-    // ignore missing Cargo.toml
-  }
-
   return basename(resolved) || resolved;
 }
 
 export async function inspectProjectConfig(
   projectDir: string,
   source: ProjectInfo['source'] = 'antigravity',
+  nameOpts: ResolveProjectNameOptions = {},
 ): Promise<ProjectInfo> {
   const resolved = resolve(projectDir);
   const detectedDirs: string[] = [];
@@ -118,7 +100,7 @@ export async function inspectProjectConfig(
   }
 
   const hasProjectConfig = detectedDirs.length > 0;
-  const name = await resolveProjectName(resolved);
+  const name = await resolveProjectName(resolved, nameOpts);
   return {
     path: resolved,
     name,
@@ -176,17 +158,34 @@ export function uriToLocalPath(rawUri: string): string | null {
   }
 }
 
-function extractFolderPathsFromRecentJson(rawJson: string): string[] {
-  const results: string[] = [];
+export interface AntigravityRecentEntry {
+  path: string;
+  label?: string;
+}
+
+function extractAntigravityEntriesFromRecentJson(rawJson: string): AntigravityRecentEntry[] {
+  const results: AntigravityRecentEntry[] = [];
   try {
     const parsed = JSON.parse(rawJson) as {
-      entries?: Array<{ folderUri?: string; workspace?: { configPath?: string } }>;
+      entries?: Array<{
+        folderUri?: string;
+        label?: string;
+        workspace?: { configPath?: string };
+      }>;
       openedPathsList?: {
-        entries?: Array<{ folderUri?: string }>;
+        entries?: Array<{
+          folderUri?: string;
+          label?: string;
+          workspace?: { configPath?: string };
+        }>;
         workspaces3?: string[];
       };
       'history.recentlyOpenedPathsList'?: {
-        entries?: Array<{ folderUri?: string }>;
+        entries?: Array<{
+          folderUri?: string;
+          label?: string;
+          workspace?: { configPath?: string };
+        }>;
       };
     };
 
@@ -199,9 +198,16 @@ function extractFolderPathsFromRecentJson(rawJson: string): string[] {
     ];
 
     for (const entry of entries) {
+      const label = typeof entry?.label === 'string' && entry.label.trim() ? entry.label.trim() : undefined;
       if (typeof entry?.folderUri === 'string') {
         const localPath = uriToLocalPath(entry.folderUri);
-        if (localPath) results.push(localPath);
+        if (localPath) results.push({ path: localPath, label });
+      } else if (typeof entry?.workspace?.configPath === 'string') {
+        const localPath = uriToLocalPath(entry.workspace.configPath);
+        if (localPath) {
+          const wsLabel = label ?? basename(localPath).replace(/\.code-workspace$/i, '');
+          results.push({ path: localPath, label: wsLabel || undefined });
+        }
       }
     }
 
@@ -209,7 +215,7 @@ function extractFolderPathsFromRecentJson(rawJson: string): string[] {
       for (const ws of parsed.openedPathsList.workspaces3) {
         if (typeof ws === 'string') {
           const localPath = uriToLocalPath(ws);
-          if (localPath) results.push(localPath);
+          if (localPath) results.push({ path: localPath });
         }
       }
     }
@@ -219,18 +225,25 @@ function extractFolderPathsFromRecentJson(rawJson: string): string[] {
   return results;
 }
 
-export async function readAntigravityRecentProjects(
+export async function readAntigravityRecentProjectEntries(
   storageDirs: string[] = getAntigravityStorageDirs(),
-): Promise<string[]> {
-  const found: string[] = [];
-  const seen = new Set<string>();
+): Promise<AntigravityRecentEntry[]> {
+  const found: AntigravityRecentEntry[] = [];
+  const byPath = new Map<string, AntigravityRecentEntry>();
 
-  const addIfValidDir = async (candidate: string) => {
+  const addIfValidDir = async (candidate: string, label?: string) => {
     const resolved = resolve(candidate);
-    if (seen.has(resolved)) return;
+    const existing = byPath.get(resolved);
+    if (existing) {
+      if (!existing.label && label) {
+        existing.label = label;
+      }
+      return;
+    }
     if (await isDir(resolved)) {
-      seen.add(resolved);
-      found.push(resolved);
+      const entry: AntigravityRecentEntry = label ? { path: resolved, label } : { path: resolved };
+      byPath.set(resolved, entry);
+      found.push(entry);
     }
   };
 
@@ -264,8 +277,8 @@ export async function readAntigravityRecentProjects(
                   : Buffer.isBuffer(row.value)
                     ? row.value.toString('utf8')
                     : String(row.value);
-              for (const p of extractFolderPathsFromRecentJson(rawStr)) {
-                await addIfValidDir(p);
+              for (const item of extractAntigravityEntriesFromRecentJson(rawStr)) {
+                await addIfValidDir(item.path, item.label);
               }
             }
           } finally {
@@ -281,8 +294,8 @@ export async function readAntigravityRecentProjects(
     const storageJsonPath = join(dir, 'storage.json');
     try {
       const raw = await readFile(storageJsonPath, 'utf8');
-      for (const p of extractFolderPathsFromRecentJson(raw)) {
-        await addIfValidDir(p);
+      for (const item of extractAntigravityEntriesFromRecentJson(raw)) {
+        await addIfValidDir(item.path, item.label);
       }
     } catch {
       // ignore if storage.json is absent
@@ -309,11 +322,20 @@ export async function readAntigravityRecentProjects(
       for (const wsFile of wsFiles) {
         try {
           const raw = await readFile(wsFile.path, 'utf8');
-          const parsed = JSON.parse(raw) as { folder?: string; workspace?: string };
+          const parsed = JSON.parse(raw) as {
+            folder?: string;
+            workspace?: string;
+            name?: string;
+            label?: string;
+          };
           const targetUri = typeof parsed.folder === 'string' ? parsed.folder : parsed.workspace;
+          const wsLabel =
+            (typeof parsed.name === 'string' && parsed.name.trim()) ||
+            (typeof parsed.label === 'string' && parsed.label.trim()) ||
+            undefined;
           if (targetUri) {
             const localPath = uriToLocalPath(targetUri);
-            if (localPath) await addIfValidDir(localPath);
+            if (localPath) await addIfValidDir(localPath, wsLabel);
           }
         } catch {
           // ignore malformed workspace.json
@@ -327,12 +349,20 @@ export async function readAntigravityRecentProjects(
   return found;
 }
 
+export async function readAntigravityRecentProjects(
+  storageDirs: string[] = getAntigravityStorageDirs(),
+): Promise<string[]> {
+  const entries = await readAntigravityRecentProjectEntries(storageDirs);
+  return entries.map((e) => e.path);
+}
+
 export async function scanLocalProjects(opts: {
   workspaceFolders?: string[];
   antigravityStorageDirs?: string[];
   liftHome: string;
 }): Promise<ProjectInfo[]> {
   const byPath = new Map<string, ProjectInfo['source']>();
+  const antigravityLabels = new Map<string, string>();
 
   for (const ws of opts.workspaceFolders ?? []) {
     const trimmed = ws.trim();
@@ -341,12 +371,15 @@ export async function scanLocalProjects(opts: {
     byPath.set(resolved, 'workspace');
   }
 
-  const antigravityProjects = await readAntigravityRecentProjects(
+  const antigravityEntries = await readAntigravityRecentProjectEntries(
     opts.antigravityStorageDirs ?? getAntigravityStorageDirs(),
   );
-  for (const proj of antigravityProjects) {
-    if (!byPath.has(proj)) {
-      byPath.set(proj, 'antigravity');
+  for (const entry of antigravityEntries) {
+    if (entry.label) {
+      antigravityLabels.set(entry.path, entry.label);
+    }
+    if (!byPath.has(entry.path)) {
+      byPath.set(entry.path, 'antigravity');
     }
   }
 
@@ -358,17 +391,29 @@ export async function scanLocalProjects(opts: {
     }
   }
 
+  const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || undefined;
   const results: ProjectInfo[] = [];
   for (const [projPath, source] of byPath.entries()) {
+    const saved = registry.projectDetails?.[projPath];
+    const customName = saved?.customName?.trim() || undefined;
+    const antigravityLabel = antigravityLabels.get(projPath);
+
     if (await isDir(projPath)) {
-      results.push(await inspectProjectConfig(projPath, source));
+      results.push(
+        await inspectProjectConfig(projPath, source, {
+          customName,
+          antigravityLabel,
+          envProjectName,
+        }),
+      );
     } else {
-      const saved = registry.projectDetails?.[projPath];
+      const resolvedName =
+        customName || antigravityLabel || saved?.name || basename(projPath) || projPath;
       results.push(
         saved
           ? {
               path: projPath,
-              name: saved.name,
+              name: resolvedName,
               hasProjectConfig: saved.hasProjectConfig,
               inheritsGlobal: saved.inheritsGlobal,
               detectedDirs: saved.detectedDirs,
@@ -376,7 +421,7 @@ export async function scanLocalProjects(opts: {
             }
           : {
               path: projPath,
-              name: basename(projPath) || projPath,
+              name: resolvedName,
               hasProjectConfig: false,
               inheritsGlobal: true,
               detectedDirs: [],

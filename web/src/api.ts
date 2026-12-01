@@ -113,6 +113,14 @@ export async function registerProject(
   return postApi('/api/projects/register', { path });
 }
 
+export async function renameProject(
+  path: string,
+  name: string,
+): Promise<{ projects: ProjectInfo[]; renamedPath: string }> {
+  const workspaceUris = await getHostWorkspacePaths();
+  return postApi('/api/projects/rename', { path, name, workspaceUris });
+}
+
 export async function setLocaleSetting(
   locale: 'auto' | SupportedLocale,
 ): Promise<{ locale: SupportedLocale; settings?: LiftSettings }> {

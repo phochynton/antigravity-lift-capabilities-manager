@@ -1454,6 +1454,7 @@ async function upsertProjectRegistry(liftHome, items) {
     const nextMeta = {
       path: normalized,
       name: item.name,
+      ...prev?.customName ? { customName: prev.customName } : {},
       hasProjectConfig: item.hasProjectConfig,
       inheritsGlobal: item.inheritsGlobal,
       detectedDirs: item.detectedDirs,
@@ -1469,6 +1470,34 @@ async function upsertProjectRegistry(liftHome, items) {
     registry.projectDetails = details;
     await atomicWriteJson2(join4(liftHome, REGISTRY_FILE), registry);
   }
+  return registry;
+}
+async function renameProject(liftHome, projectPath, customName) {
+  const normalized = resolve3(projectPath);
+  const trimmed = customName.trim();
+  const registry = await readRegistry(liftHome);
+  if (!registry.projects.includes(normalized)) {
+    registry.projects.push(normalized);
+  }
+  const details = { ...registry.projectDetails ?? {} };
+  const existing = details[normalized];
+  const nextMeta = {
+    path: normalized,
+    name: trimmed || existing?.name || normalized,
+    hasProjectConfig: existing?.hasProjectConfig ?? false,
+    inheritsGlobal: existing?.inheritsGlobal ?? true,
+    detectedDirs: existing?.detectedDirs ?? [],
+    source: existing?.source ?? "registered",
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  if (trimmed) {
+    nextMeta.customName = trimmed;
+  } else {
+    delete nextMeta.customName;
+  }
+  details[normalized] = nextMeta;
+  registry.projectDetails = details;
+  await atomicWriteJson2(join4(liftHome, REGISTRY_FILE), registry);
   return registry;
 }
 async function saveProfile(liftHome, profile) {
@@ -2081,27 +2110,25 @@ async function isFile2(targetPath) {
     return false;
   }
 }
-function extractTomlSectionName(raw, sectionHeader) {
-  const lines = raw.split(/\r?\n/);
-  let inSection = false;
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    if (trimmed.startsWith("[")) {
-      inSection = trimmed === `[${sectionHeader}]`;
-      continue;
-    }
-    if (inSection) {
-      const match = /^name\s*=\s*["']([^"']+)["']/.exec(trimmed);
-      if (match?.[1]?.trim()) {
-        return match[1].trim();
-      }
-    }
-  }
-  return null;
-}
-async function resolveProjectName(projectDir) {
+async function resolveProjectName(projectDir, opts = {}) {
   const resolved = resolve5(projectDir);
+  if (opts.customName?.trim()) {
+    return opts.customName.trim();
+  }
+  if (opts.antigravityLabel?.trim()) {
+    return opts.antigravityLabel.trim();
+  }
+  if (opts.envProjectName?.trim()) {
+    return opts.envProjectName.trim();
+  }
+  try {
+    const raw = await readFile7(join6(resolved, ".antigravity", "project.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    if (typeof parsed.name === "string" && parsed.name.trim()) {
+      return parsed.name.trim();
+    }
+  } catch {
+  }
   try {
     const raw = await readFile7(join6(resolved, ".antigravity", "bundle.json"), "utf8");
     const parsed = JSON.parse(raw);
@@ -2110,29 +2137,9 @@ async function resolveProjectName(projectDir) {
     }
   } catch {
   }
-  try {
-    const raw = await readFile7(join6(resolved, "package.json"), "utf8");
-    const parsed = JSON.parse(raw);
-    if (typeof parsed.name === "string" && parsed.name.trim()) {
-      return parsed.name.trim();
-    }
-  } catch {
-  }
-  try {
-    const raw = await readFile7(join6(resolved, "pyproject.toml"), "utf8");
-    const name = extractTomlSectionName(raw, "project");
-    if (name) return name;
-  } catch {
-  }
-  try {
-    const raw = await readFile7(join6(resolved, "Cargo.toml"), "utf8");
-    const name = extractTomlSectionName(raw, "package");
-    if (name) return name;
-  } catch {
-  }
   return basename3(resolved) || resolved;
 }
-async function inspectProjectConfig(projectDir, source = "antigravity") {
+async function inspectProjectConfig(projectDir, source = "antigravity", nameOpts = {}) {
   const resolved = resolve5(projectDir);
   const detectedDirs = [];
   for (const marker of CONFIG_MARKERS) {
@@ -2146,7 +2153,7 @@ async function inspectProjectConfig(projectDir, source = "antigravity") {
     }
   }
   const hasProjectConfig = detectedDirs.length > 0;
-  const name = await resolveProjectName(resolved);
+  const name = await resolveProjectName(resolved, nameOpts);
   return {
     path: resolved,
     name,
@@ -2193,7 +2200,7 @@ function uriToLocalPath(rawUri) {
     return trimmed.replace(/^file:\/\//, "");
   }
 }
-function extractFolderPathsFromRecentJson(rawJson) {
+function extractAntigravityEntriesFromRecentJson(rawJson) {
   const results = [];
   try {
     const parsed = JSON.parse(rawJson);
@@ -2203,16 +2210,23 @@ function extractFolderPathsFromRecentJson(rawJson) {
       ...Array.isArray(parsed["history.recentlyOpenedPathsList"]?.entries) ? parsed["history.recentlyOpenedPathsList"].entries : []
     ];
     for (const entry of entries) {
+      const label = typeof entry?.label === "string" && entry.label.trim() ? entry.label.trim() : void 0;
       if (typeof entry?.folderUri === "string") {
         const localPath = uriToLocalPath(entry.folderUri);
-        if (localPath) results.push(localPath);
+        if (localPath) results.push({ path: localPath, label });
+      } else if (typeof entry?.workspace?.configPath === "string") {
+        const localPath = uriToLocalPath(entry.workspace.configPath);
+        if (localPath) {
+          const wsLabel = label ?? basename3(localPath).replace(/\.code-workspace$/i, "");
+          results.push({ path: localPath, label: wsLabel || void 0 });
+        }
       }
     }
     if (Array.isArray(parsed.openedPathsList?.workspaces3)) {
       for (const ws of parsed.openedPathsList.workspaces3) {
         if (typeof ws === "string") {
           const localPath = uriToLocalPath(ws);
-          if (localPath) results.push(localPath);
+          if (localPath) results.push({ path: localPath });
         }
       }
     }
@@ -2220,15 +2234,22 @@ function extractFolderPathsFromRecentJson(rawJson) {
   }
   return results;
 }
-async function readAntigravityRecentProjects(storageDirs = getAntigravityStorageDirs()) {
+async function readAntigravityRecentProjectEntries(storageDirs = getAntigravityStorageDirs()) {
   const found = [];
-  const seen = /* @__PURE__ */ new Set();
-  const addIfValidDir = async (candidate) => {
+  const byPath = /* @__PURE__ */ new Map();
+  const addIfValidDir = async (candidate, label) => {
     const resolved = resolve5(candidate);
-    if (seen.has(resolved)) return;
+    const existing = byPath.get(resolved);
+    if (existing) {
+      if (!existing.label && label) {
+        existing.label = label;
+      }
+      return;
+    }
     if (await isDir(resolved)) {
-      seen.add(resolved);
-      found.push(resolved);
+      const entry = label ? { path: resolved, label } : { path: resolved };
+      byPath.set(resolved, entry);
+      found.push(entry);
     }
   };
   for (const dir of storageDirs) {
@@ -2244,8 +2265,8 @@ async function readAntigravityRecentProjects(storageDirs = getAntigravityStorage
             const row = db.prepare("SELECT value FROM ItemTable WHERE key = ?").get("history.recentlyOpenedPathsList");
             if (row && row.value !== void 0 && row.value !== null) {
               const rawStr = typeof row.value === "string" ? row.value : Buffer.isBuffer(row.value) ? row.value.toString("utf8") : String(row.value);
-              for (const p of extractFolderPathsFromRecentJson(rawStr)) {
-                await addIfValidDir(p);
+              for (const item of extractAntigravityEntriesFromRecentJson(rawStr)) {
+                await addIfValidDir(item.path, item.label);
               }
             }
           } finally {
@@ -2258,8 +2279,8 @@ async function readAntigravityRecentProjects(storageDirs = getAntigravityStorage
     const storageJsonPath = join6(dir, "storage.json");
     try {
       const raw = await readFile7(storageJsonPath, "utf8");
-      for (const p of extractFolderPathsFromRecentJson(raw)) {
-        await addIfValidDir(p);
+      for (const item of extractAntigravityEntriesFromRecentJson(raw)) {
+        await addIfValidDir(item.path, item.label);
       }
     } catch {
     }
@@ -2284,9 +2305,10 @@ async function readAntigravityRecentProjects(storageDirs = getAntigravityStorage
           const raw = await readFile7(wsFile.path, "utf8");
           const parsed = JSON.parse(raw);
           const targetUri = typeof parsed.folder === "string" ? parsed.folder : parsed.workspace;
+          const wsLabel = typeof parsed.name === "string" && parsed.name.trim() || typeof parsed.label === "string" && parsed.label.trim() || void 0;
           if (targetUri) {
             const localPath = uriToLocalPath(targetUri);
-            if (localPath) await addIfValidDir(localPath);
+            if (localPath) await addIfValidDir(localPath, wsLabel);
           }
         } catch {
         }
@@ -2298,18 +2320,22 @@ async function readAntigravityRecentProjects(storageDirs = getAntigravityStorage
 }
 async function scanLocalProjects(opts) {
   const byPath = /* @__PURE__ */ new Map();
+  const antigravityLabels = /* @__PURE__ */ new Map();
   for (const ws of opts.workspaceFolders ?? []) {
     const trimmed = ws.trim();
     if (!trimmed) continue;
     const resolved = resolve5(trimmed);
     byPath.set(resolved, "workspace");
   }
-  const antigravityProjects = await readAntigravityRecentProjects(
+  const antigravityEntries = await readAntigravityRecentProjectEntries(
     opts.antigravityStorageDirs ?? getAntigravityStorageDirs()
   );
-  for (const proj of antigravityProjects) {
-    if (!byPath.has(proj)) {
-      byPath.set(proj, "antigravity");
+  for (const entry of antigravityEntries) {
+    if (entry.label) {
+      antigravityLabels.set(entry.path, entry.label);
+    }
+    if (!byPath.has(entry.path)) {
+      byPath.set(entry.path, "antigravity");
     }
   }
   const registry = await readRegistry(opts.liftHome);
@@ -2319,23 +2345,33 @@ async function scanLocalProjects(opts) {
       byPath.set(resolved, "registered");
     }
   }
+  const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || void 0;
   const results = [];
   for (const [projPath, source] of byPath.entries()) {
+    const saved = registry.projectDetails?.[projPath];
+    const customName = saved?.customName?.trim() || void 0;
+    const antigravityLabel = antigravityLabels.get(projPath);
     if (await isDir(projPath)) {
-      results.push(await inspectProjectConfig(projPath, source));
+      results.push(
+        await inspectProjectConfig(projPath, source, {
+          customName,
+          antigravityLabel,
+          envProjectName
+        })
+      );
     } else {
-      const saved = registry.projectDetails?.[projPath];
+      const resolvedName = customName || antigravityLabel || saved?.name || basename3(projPath) || projPath;
       results.push(
         saved ? {
           path: projPath,
-          name: saved.name,
+          name: resolvedName,
           hasProjectConfig: saved.hasProjectConfig,
           inheritsGlobal: saved.inheritsGlobal,
           detectedDirs: saved.detectedDirs,
           source
         } : {
           path: projPath,
-          name: basename3(projPath) || projPath,
+          name: resolvedName,
           hasProjectConfig: false,
           inheritsGlobal: true,
           detectedDirs: [],
@@ -3180,6 +3216,20 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         });
         return { status: 200, body: { projects, registeredPath: resolved } };
       }
+      case "/api/projects/rename": {
+        const rawPath = String(payload.path ?? "").trim();
+        if (!rawPath) {
+          return { status: 400, body: { error: "Missing project path" } };
+        }
+        const resolved = resolvePathWithTilde(homedir4(), rawPath);
+        const nextName = String(payload.name ?? "");
+        await renameProject(paths.liftHome, resolved, nextName);
+        const projects = await scanLocalProjects({
+          workspaceFolders: parseWorkspaceHints(payload),
+          liftHome: paths.liftHome
+        });
+        return { status: 200, body: { projects, renamedPath: resolved } };
+      }
       case "/api/locale": {
         const nextLocale = String(payload.locale ?? "auto");
         if (nextLocale === "auto" || nextLocale === "zh-TW" || nextLocale === "zh-CN" || nextLocale === "en") {
@@ -3286,17 +3336,36 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           readMergedMcpConfigWithSource(mcpPaths),
           listDisabledMcps(paths.liftHome),
           readLocalSecrets(paths.liftHome),
-          projectDir ? existsSync2(projectDir) ? inspectProjectConfig(projectDir, "workspace") : readRegistry(paths.liftHome).then((reg) => {
+          projectDir ? (async () => {
+            const [reg, agEntries] = await Promise.all([
+              readRegistry(paths.liftHome),
+              readAntigravityRecentProjectEntries()
+            ]);
             const saved = reg.projectDetails?.[projectDir];
+            const agLabel = agEntries.find((e) => e.path === projectDir)?.label;
+            const customName = saved?.customName?.trim() || void 0;
+            const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || void 0;
+            if (existsSync2(projectDir)) {
+              return inspectProjectConfig(projectDir, "workspace", {
+                customName,
+                antigravityLabel: agLabel,
+                envProjectName
+              });
+            }
+            const fallbackName = customName || agLabel || saved?.name;
             return saved ? {
               path: projectDir,
-              name: saved.name,
+              name: fallbackName || projectDir,
               hasProjectConfig: saved.hasProjectConfig,
               inheritsGlobal: saved.inheritsGlobal,
               detectedDirs: saved.detectedDirs,
               source: saved.source
-            } : inspectProjectConfig(projectDir, "workspace");
-          }) : Promise.resolve(null)
+            } : inspectProjectConfig(projectDir, "workspace", {
+              customName,
+              antigravityLabel: agLabel,
+              envProjectName
+            });
+          })() : Promise.resolve(null)
         ]);
         let bundle = null;
         if (projectDir) {

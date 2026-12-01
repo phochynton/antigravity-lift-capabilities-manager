@@ -37,6 +37,7 @@ import {
 } from '../../../src/core/plugins.js';
 import {
   inspectProjectConfig,
+  readAntigravityRecentProjectEntries,
   scanLocalProjects,
 } from '../../../src/core/projects.js';
 import {
@@ -63,6 +64,7 @@ import {
   readLocalSecrets,
   readRegistry,
   registerProject,
+  renameProject,
   saveProfile,
   writeLocalSecrets,
 } from '../../../src/core/state.js';
@@ -365,6 +367,21 @@ export async function dispatchApi(
         return { status: 200, body: { projects, registeredPath: resolved } };
       }
 
+      case '/api/projects/rename': {
+        const rawPath = String(payload.path ?? '').trim();
+        if (!rawPath) {
+          return { status: 400, body: { error: 'Missing project path' } };
+        }
+        const resolved = resolvePathWithTilde(homedir(), rawPath);
+        const nextName = String(payload.name ?? '');
+        await renameProject(paths.liftHome, resolved, nextName);
+        const projects = await scanLocalProjects({
+          workspaceFolders: parseWorkspaceHints(payload),
+          liftHome: paths.liftHome,
+        });
+        return { status: 200, body: { projects, renamedPath: resolved } };
+      }
+
       case '/api/locale': {
         const nextLocale = String(payload.locale ?? 'auto');
         if (
@@ -507,21 +524,39 @@ export async function dispatchApi(
           listDisabledMcps(paths.liftHome),
           readLocalSecrets(paths.liftHome),
           projectDir
-            ? existsSync(projectDir)
-              ? inspectProjectConfig(projectDir, 'workspace')
-              : readRegistry(paths.liftHome).then((reg) => {
-                  const saved = reg.projectDetails?.[projectDir];
-                  return saved
-                    ? {
-                        path: projectDir,
-                        name: saved.name,
-                        hasProjectConfig: saved.hasProjectConfig,
-                        inheritsGlobal: saved.inheritsGlobal,
-                        detectedDirs: saved.detectedDirs,
-                        source: saved.source,
-                      }
-                    : inspectProjectConfig(projectDir, 'workspace');
-                })
+            ? (async () => {
+                const [reg, agEntries] = await Promise.all([
+                  readRegistry(paths.liftHome),
+                  readAntigravityRecentProjectEntries(),
+                ]);
+                const saved = reg.projectDetails?.[projectDir];
+                const agLabel = agEntries.find((e) => e.path === projectDir)?.label;
+                const customName = saved?.customName?.trim() || undefined;
+                const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || undefined;
+
+                if (existsSync(projectDir)) {
+                  return inspectProjectConfig(projectDir, 'workspace', {
+                    customName,
+                    antigravityLabel: agLabel,
+                    envProjectName,
+                  });
+                }
+                const fallbackName = customName || agLabel || saved?.name;
+                return saved
+                  ? {
+                      path: projectDir,
+                      name: fallbackName || projectDir,
+                      hasProjectConfig: saved.hasProjectConfig,
+                      inheritsGlobal: saved.inheritsGlobal,
+                      detectedDirs: saved.detectedDirs,
+                      source: saved.source,
+                    }
+                  : inspectProjectConfig(projectDir, 'workspace', {
+                      customName,
+                      antigravityLabel: agLabel,
+                      envProjectName,
+                    });
+              })()
             : Promise.resolve(null),
         ]);
 

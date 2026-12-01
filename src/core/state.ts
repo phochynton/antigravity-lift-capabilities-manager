@@ -127,6 +127,7 @@ export async function upsertProjectRegistry(
     const nextMeta: SavedProjectMeta = {
       path: normalized,
       name: item.name,
+      ...(prev?.customName ? { customName: prev.customName } : {}),
       hasProjectConfig: item.hasProjectConfig,
       inheritsGlobal: item.inheritsGlobal,
       detectedDirs: item.detectedDirs,
@@ -150,6 +151,39 @@ export async function upsertProjectRegistry(
     registry.projectDetails = details;
     await atomicWriteJson(join(liftHome, REGISTRY_FILE), registry);
   }
+  return registry;
+}
+
+export async function renameProject(
+  liftHome: string,
+  projectPath: string,
+  customName: string,
+): Promise<LiftRegistry> {
+  const normalized = resolve(projectPath);
+  const trimmed = customName.trim();
+  const registry = await readRegistry(liftHome);
+  if (!registry.projects.includes(normalized)) {
+    registry.projects.push(normalized);
+  }
+  const details: Record<string, SavedProjectMeta> = { ...(registry.projectDetails ?? {}) };
+  const existing = details[normalized];
+  const nextMeta: SavedProjectMeta = {
+    path: normalized,
+    name: trimmed || existing?.name || normalized,
+    hasProjectConfig: existing?.hasProjectConfig ?? false,
+    inheritsGlobal: existing?.inheritsGlobal ?? true,
+    detectedDirs: existing?.detectedDirs ?? [],
+    source: existing?.source ?? 'registered',
+    updatedAt: new Date().toISOString(),
+  };
+  if (trimmed) {
+    nextMeta.customName = trimmed;
+  } else {
+    delete nextMeta.customName;
+  }
+  details[normalized] = nextMeta;
+  registry.projectDetails = details;
+  await atomicWriteJson(join(liftHome, REGISTRY_FILE), registry);
   return registry;
 }
 

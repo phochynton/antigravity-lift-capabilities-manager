@@ -39,6 +39,7 @@ export interface BundleManifest {
 export interface SavedProjectMeta {
   path: string;
   name: string;
+  customName?: string;
   hasProjectConfig: boolean;
   inheritsGlobal: boolean;
   detectedDirs: string[];

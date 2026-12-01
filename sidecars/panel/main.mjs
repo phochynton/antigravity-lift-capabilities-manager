@@ -20,6 +20,7 @@ const ROUTES = [
   { path: '/api/init', method: 'POST' },
   { path: '/api/projects/rescan', method: 'POST' },
   { path: '/api/projects/register', method: 'POST' },
+  { path: '/api/projects/rename', method: 'POST' },
   { path: '/api/locale', method: 'POST' },
   { path: '/api/settings/get', method: 'POST' },
   { path: '/api/settings/update', method: 'POST' },

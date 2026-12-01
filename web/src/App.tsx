@@ -13,6 +13,7 @@ import {
   registerProject,
   removeMcp,
   removePlugin,
+  renameProject,
   rescanProjects,
   saveMcpSecrets,
   saveProfile,
@@ -135,6 +136,21 @@ export function App() {
         if (data.activeWorkspace && data.activeWorkspace !== selectedProject) {
           setSelectedProject(data.activeWorkspace);
           await loadResources(data.activeWorkspace);
+          return;
+        }
+        if (selectedProject) {
+          const updatedProj = data.projects.find((p) => p.path === selectedProject);
+          if (updatedProj) {
+            setResources((prev) => {
+              if (!prev?.projectInfo || prev.projectInfo.name === updatedProj.name) {
+                return prev;
+              }
+              return {
+                ...prev,
+                projectInfo: { ...prev.projectInfo, name: updatedProj.name },
+              };
+            });
+          }
         }
       } catch {
         // ignore silent background sync errors
@@ -147,9 +163,16 @@ export function App() {
       }
     };
 
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncActiveConversationProject();
+      }
+    }, 3000);
+
     window.addEventListener('focus', syncActiveConversationProject);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      window.clearInterval(timer);
       window.removeEventListener('focus', syncActiveConversationProject);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
@@ -173,6 +196,19 @@ export function App() {
       showToast(t.toastProjectAdded);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to add project', true);
+    }
+  };
+
+  const handleRenameProject = async (path: string, name: string) => {
+    try {
+      const data = await renameProject(path, name);
+      setProjects(data.projects);
+      if (selectedProject === data.renamedPath) {
+        await loadResources(data.renamedPath);
+      }
+      showToast(t.toastProjectRenamed);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to rename project', true);
     }
   };
 
@@ -392,6 +428,7 @@ export function App() {
         t={t}
         onSelectProject={handleSelectProject}
         onRegisterProject={handleRegisterProject}
+        onRenameProject={handleRenameProject}
         onSaveProfile={handleSaveProfile}
         onApplyProfile={handleApplyProfile}
       />
