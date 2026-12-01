@@ -38,6 +38,12 @@ Enable `antigravity-lift` in Antigravity **Customizations / Plugins** to open it
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — System architecture & build pipeline
 - [AGENTS.md](./AGENTS.md) — AI coding agent guidelines
 
+## License & Disclaimer
+
+Copyright 2026 phochynton. Licensed under the [Apache License, Version 2.0](./LICENSE).
+
+Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an **"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND**, either express or implied. See the [LICENSE](./LICENSE) and [NOTICE](./NOTICE) files for details.
+
 ---
 
 # Antigravity Lift — 擴充能力管理（繁體中文）
@@ -79,3 +85,9 @@ git clone --filter=blob:none --single-branch https://github.com/phochynton/antig
 - [GLOSSARY.md](./GLOSSARY.md) — 中／英標準術語詞彙表
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — 系統架構與建置流程
 - [AGENTS.md](./AGENTS.md) — AI 協作開發規範
+
+## 授權與免責聲明
+
+Copyright 2026 phochynton。本專案採用 [Apache License 2.0](./LICENSE) 授權。
+
+除非適用法律要求或書面同意，本軟體係依**「現況」（"AS IS"）提供，不附帶任何明示或默示之擔保或條件**（包含但不限於適售性、特定用途適用性及未侵權之擔保）。詳細條款請參閱 [LICENSE](./LICENSE) 與 [NOTICE](./NOTICE)。
