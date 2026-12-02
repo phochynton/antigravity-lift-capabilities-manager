@@ -46,4 +46,15 @@ describe('Appearance attribute helper', () => {
     expect(el.attrs.has('data-theme')).toBe(false);
     expect(el.attrs.get('data-font-size')).toBe('lg');
   });
+
+  it('prefers exact workspace match over partial overlap in findCurrentWorkspaceProjectId', async () => {
+    const { findCurrentWorkspaceProjectId } = await import('../../web/src/appearance.js');
+    const projects = [
+      { id: 'subset', path: '/ws/a', paths: ['/ws/a'], source: 'workspace' as const },
+      { id: 'exact', path: '/ws/a', paths: ['/ws/a', '/ws/b'], source: 'workspace' as const },
+    ];
+    expect(findCurrentWorkspaceProjectId(projects, ['/ws/a', '/ws/b'], null)).toBe('exact');
+    expect(findCurrentWorkspaceProjectId(projects, ['/ws/a', '/ws/b'], 'subset')).toBe('exact');
+    expect(findCurrentWorkspaceProjectId(projects, ['/ws/a', '/ws/b'], 'exact')).toBe('exact');
+  });
 });

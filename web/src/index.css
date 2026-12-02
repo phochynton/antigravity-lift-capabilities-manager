@@ -62,7 +62,7 @@
 }
 
 :root[data-font-size='sm'] {
-  --lift-font-size: 0.85rem;
+  --lift-font-size: 12px;
 }
 
 :root[data-font-size='md'] {
@@ -142,7 +142,7 @@ select {
   flex-direction: column;
   width: 100%;
   max-width: 960px;
-  height: 100vh;
+  height: 100%;
   margin: 0 auto;
   overflow: hidden;
 }
@@ -1125,6 +1125,12 @@ select {
 .tok-tip:hover::after {
   opacity: 1;
   transform: translateY(0);
+}
+
+.budget-summary-btn .tok-tip::after,
+.budget-item-row:first-child .tok-tip::after {
+  bottom: auto;
+  top: calc(100% + 4px);
 }
 
 .budget-row-pct {

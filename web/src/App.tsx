@@ -26,7 +26,10 @@ import {
   toggleSkill,
   updateSettings,
 } from './api';
-import { applyAppearanceAttributes } from './appearance';
+import {
+  applyAppearanceAttributes,
+  findCurrentWorkspaceProjectId,
+} from './appearance';
 import { CommandsTab } from './components/CommandsTab';
 import { ContextBudgetBar } from './components/ContextBudgetBar';
 import { McpServersTab } from './components/McpServersTab';
@@ -66,6 +69,7 @@ export function App() {
   });
   const [version, setVersion] = useState<string>('0.1.0');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [inspectedFolderPath, setInspectedFolderPath] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>('skills');
   const [resources, setResources] = useState<ResourcesResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -77,7 +81,7 @@ export function App() {
   selectedProjectIdRef.current = selectedProjectId;
 
   const selectedProjectObj = projects.find((p) => p.id === selectedProjectId) ?? null;
-  const selectedProject = selectedProjectObj?.path || null;
+  const selectedProject = selectedProjectObj?.path || inspectedFolderPath || null;
   const selectedProjectPaths =
     selectedProjectObj?.paths && selectedProjectObj.paths.length > 0
       ? selectedProjectObj.paths
@@ -111,15 +115,16 @@ export function App() {
       const data = await rescanProjects();
       setProjects(data.projects);
       setProfiles(data.profiles);
-      setActiveWorkspacePaths(data.activeWorkspacePaths ?? (data.activeWorkspace ? [data.activeWorkspace] : []));
+      const nextWsPaths =
+        data.activeWorkspacePaths ?? (data.activeWorkspace ? [data.activeWorkspace] : []);
+      setActiveWorkspacePaths(nextWsPaths);
       const nextActive = data.activeWorkspace ?? null;
       if (nextActive !== prevActiveWorkspaceRef.current) {
         prevActiveWorkspaceRef.current = nextActive;
-        const matched = nextActive
-          ? data.projects.find((p) => p.path === nextActive || p.paths?.includes(nextActive))
-          : undefined;
-        const nextId = matched?.id ?? null;
+        const nextId = findCurrentWorkspaceProjectId(data.projects, nextWsPaths, null);
+        const matched = nextId ? data.projects.find((p) => p.id === nextId) : undefined;
         setSelectedProjectId(nextId);
+        setInspectedFolderPath(null);
         await loadResources(matched?.path || null, nextId, matched?.paths);
         return;
       }
@@ -152,9 +157,9 @@ export function App() {
         setLocale(init.locale);
         setProjects(init.projects);
         setProfiles(init.profiles);
-        setActiveWorkspacePaths(
-          init.activeWorkspacePaths ?? (init.activeWorkspace ? [init.activeWorkspace] : []),
-        );
+        const initWsPaths =
+          init.activeWorkspacePaths ?? (init.activeWorkspace ? [init.activeWorkspace] : []);
+        setActiveWorkspacePaths(initWsPaths);
         if (init.settings) setSettings(init.settings);
         if (init.hostAppearance) setHostAppearance(init.hostAppearance);
         if (init.version) setVersion(init.version);
@@ -163,14 +168,16 @@ export function App() {
         }
         const activeWs = init.activeWorkspace ?? null;
         prevActiveWorkspaceRef.current = activeWs;
-        const matchedActive = activeWs
-          ? init.projects.find((p) => p.path === activeWs || p.paths?.includes(activeWs))
+        const exactId = findCurrentWorkspaceProjectId(init.projects, initWsPaths, null);
+        const matchedActive = exactId
+          ? init.projects.find((p) => p.id === exactId)
           : undefined;
         const initialProj = init.hasHostWorkspace
           ? matchedActive ?? null
           : (matchedActive ?? init.projects[0] ?? null);
         const initialId = initialProj?.id ?? null;
         setSelectedProjectId(initialId);
+        setInspectedFolderPath(null);
         await loadResources(initialProj?.path || null, initialId, initialProj?.paths);
       } catch (err) {
         if (mounted) {
@@ -261,6 +268,7 @@ export function App() {
 
   const handleSelectProject = async (projectId: string | null) => {
     setSelectedProjectId(projectId);
+    setInspectedFolderPath(null);
     const target = projectId ? projects.find((p) => p.id === projectId) : undefined;
     try {
       await loadResources(target?.path || null, projectId, target?.paths);
@@ -271,6 +279,7 @@ export function App() {
 
   const handleInspectHistoryFolder = async (folderPath: string) => {
     setSelectedProjectId(null);
+    setInspectedFolderPath(folderPath);
     try {
       await loadResources(folderPath, null, [folderPath]);
       setActiveTab('skills');

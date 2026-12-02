@@ -91,3 +91,27 @@ export function computeClientWorkspaceRelation(
   }
   return { relation: 'subset', extraPaths, missingPaths };
 }
+
+export function findCurrentWorkspaceProjectId(
+  projects: Array<{ id: string; path: string; paths?: string[]; source: string }>,
+  activeWorkspacePaths: string[],
+  selectedProjectId: string | null,
+): string | null {
+  if (activeWorkspacePaths.length === 0) {
+    return selectedProjectId;
+  }
+  const getPaths = (p: { path: string; paths?: string[] }) =>
+    p.paths && p.paths.length > 0 ? p.paths : p.path ? [p.path] : [];
+
+  const exactMatches = projects.filter(
+    (p) => computeClientWorkspaceRelation(getPaths(p), activeWorkspacePaths, false).relation === 'same',
+  );
+  if (exactMatches.length > 0) {
+    const selectedExact = exactMatches.find((p) => p.id === selectedProjectId);
+    return (selectedExact ?? exactMatches[0]).id;
+  }
+
+  const selected = projects.find((p) => p.id === selectedProjectId && p.source === 'workspace');
+  if (selected) return selected.id;
+  return projects.find((p) => p.source === 'workspace')?.id ?? null;
+}

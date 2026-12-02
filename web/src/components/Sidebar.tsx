@@ -10,7 +10,10 @@ import {
   X,
 } from 'lucide-react';
 import { useState } from 'react';
-import { computeClientWorkspaceRelation } from '../appearance';
+import {
+  computeClientWorkspaceRelation,
+  findCurrentWorkspaceProjectId,
+} from '../appearance';
 import type { Messages } from '../i18n';
 import type { ProjectInfo } from '../types';
 
@@ -75,15 +78,11 @@ export function Sidebar({
         ? getProjPaths(selectedProj)
         : [];
 
-  const currentProjectId = (() => {
-    if (activeWorkspacePaths.length > 0) {
-      if (selectedProj && selectedProj.source === 'workspace') {
-        return selectedProj.id;
-      }
-      return projects.find((p) => p.source === 'workspace')?.id ?? null;
-    }
-    return selectedProjectId;
-  })();
+  const currentProjectId = findCurrentWorkspaceProjectId(
+    projects,
+    activeWorkspacePaths,
+    selectedProjectId,
+  );
 
   const relationTag = (proj: ProjectInfo): { label: string; title?: string; isCurrent?: boolean } | null => {
     const res = computeClientWorkspaceRelation(
