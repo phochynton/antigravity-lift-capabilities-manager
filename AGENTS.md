@@ -19,9 +19,15 @@ npm run build     # Compile TypeScript, build web UI into sidecars/panel/, and b
 
 1. **Always rebuild sidecar artifacts**: When modifying `src/core/`, `sidecars/panel/src/`, or `web/src/`, run `npm run build` so `sidecars/panel/index.html` and `sidecars/panel/backend.mjs` stay in sync.
 2. **Test-Driven Development**: Add or update Vitest tests in `tests/` for every core behavior change (`src/core/`).
-3. **Context Budget Integrity**: Never double-count plugin-bundled Skills or MCPs in total Context Budget calculations. Always sort Context Budget breakdowns and capability lists descending by token usage.
+3. **Context Budget Integrity**: Max Context Budget is **20,000 tokens** (Skill standby/expanded vs. MCP index/spec). Never double-count plugin-bundled Skills or MCPs in total Context Budget calculations. Always sort Context Budget breakdowns and capability lists descending by token usage.
 4. **System-Layer Isolation**: Never expose or attempt to mutate `/opt/antigravity/` read-only system resources in user-facing management views.
 5. **Global Disable Safety**: Any UI action that disables a `Global` capability must warn the user that it affects all projects.
+6. **AGY2 Native Directory Conventions**:
+   - **Skills**: Global `~/.gemini/config/skills/` & `~/.gemini/config/disabled-skills/`; Project `<project>/.agents/skills/` & `<project>/.agents/disabled-skills/` (plus `skills.json` `{ entries: [{ path }] }` as `writable: false`). Exclude legacy paths (`~/.gemini/skills`, `~/.agents/skills`, `<project>/.gemini/skills`, `<project>/.agent/skills`, `~/.lift/disabled/skills`).
+   - **Plugins**: Global `~/.gemini/config/plugins/` (`config/plugins.json`); Project `<project>/.agents/plugins/` (`.agents/plugins.json`).
+   - **MCP Servers**: Global `~/.gemini/config/mcp_config.json` (+ `LIFT_MCP_CONFIG`) & active Global plugin `mcp_config.json`s; Project `<project>/.agents/plugins/*/mcp_config.json` only (auto-create/reuse `local-mcps/` on Global → Project move; remove empty `local-mcps/` on Project → Global move).
+7. **Sidecar Route Parity**: Keep `sidecars/panel/main.mjs` `ROUTES` in strict 1:1 sync with `sidecars/panel/src/backend.ts` handlers (verified by `tests/core/backend.test.ts`).
+8. **SkillsTab Switch Semantics**: Header switch toggles `auto` (yellow, left) ↔ `manual` (green, right) when `canSwitchMode`; enable/disable lives in expanded `card-actions`.
 
 ## Branching & Release Workflow
 
