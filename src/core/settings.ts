@@ -138,30 +138,31 @@ export async function writeLiftSettings(
 }
 
 export interface HostAppearance {
-  theme: 'light' | 'dark';
-  fontSize: 12 | 14 | 16;
+  theme?: 'light' | 'dark';
+  fontSize: FontSizePreference;
 }
 
-export async function readAntigravityHostAppearance(
-  geminiHome: string = process.env.GEMINI_HOME?.trim() || join(process.env.HOME || process.env.USERPROFILE || '', '.gemini'),
-): Promise<HostAppearance> {
+export async function readHostAppearance(geminiHome: string): Promise<HostAppearance> {
   const configPath = join(geminiHome, 'config', 'config.json');
   try {
     const raw = await readFile(configPath, 'utf8');
     const parsed = JSON.parse(raw) as {
-      userSettings?: {
-        themeMode?: unknown;
-        fontSize?: unknown;
-      };
+      userSettings?: { themeMode?: unknown; fontSize?: unknown };
     };
-    const mode = typeof parsed.userSettings?.themeMode === 'string' ? parsed.userSettings.themeMode : '';
-    const theme: 'light' | 'dark' = /light/i.test(mode) ? 'light' : 'dark';
-    const rawSize = Number(parsed.userSettings?.fontSize);
-    const fontSize: 12 | 14 | 16 =
-      rawSize <= 12 ? 12 : rawSize >= 16 ? 16 : 14;
-    return { theme, fontSize };
+    const us = parsed.userSettings;
+    let theme: 'light' | 'dark' | undefined;
+    if (typeof us?.themeMode === 'string') {
+      const upper = us.themeMode.toUpperCase();
+      if (upper.includes('LIGHT')) theme = 'light';
+      else if (upper.includes('DARK')) theme = 'dark';
+    }
+    let fontSize: FontSizePreference = 'md';
+    if (us?.fontSize === 12) fontSize = 'sm';
+    else if (us?.fontSize === 16) fontSize = 'lg';
+    else if (us?.fontSize === 14) fontSize = 'md';
+    return { ...(theme ? { theme } : {}), fontSize };
   } catch {
-    return { theme: 'dark', fontSize: 14 };
+    return { fontSize: 'md' };
   }
 }
 

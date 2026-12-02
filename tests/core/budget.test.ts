@@ -57,8 +57,7 @@ describe('Context Budget Calculator', () => {
   it('buildContextBudget sums atomic units without double-counting plugins, sorts descending, and handles zero total', () => {
     const empty = buildContextBudget({ skills: [], mcps: [] });
     expect(empty.totalTokens).toBe(0);
-    expect(DEFAULT_CONTEXT_WINDOW_TOKENS).toBe(20_000);
-    expect(empty.windowTokens).toBe(20_000);
+    expect(empty.windowTokens).toBe(DEFAULT_CONTEXT_WINDOW_TOKENS);
     expect(empty.windowPercent).toBe(0);
     expect(empty.breakdown).toEqual([]);
 
@@ -114,5 +113,55 @@ describe('Context Budget Calculator', () => {
     const totalPct = summary.breakdown.reduce((acc, item) => acc + item.percentOfTotal, 0);
     expect(totalPct).toBeCloseTo(100, 0);
     expect(summary.windowPercent).toBeGreaterThan(0);
+    expect(DEFAULT_CONTEXT_WINDOW_TOKENS).toBe(20_000);
+  });
+
+  it('supports Lazy and Eager MCP tool estimation and Skill expandedTokens', () => {
+    const lazyTokens = estimateMcpTokens({
+      enabled: true,
+      tools: [
+        { name: 'read_file' },
+        { name: 'list_dir' },
+      ],
+    });
+    // 2 lazy tools * 15 + header
+    expect(lazyTokens).toBeGreaterThan(30);
+    expect(lazyTokens).toBeLessThan(100);
+
+    const eagerTokens = estimateMcpTokens({
+      enabled: true,
+      tools: [
+        {
+          name: 'search_code',
+          description: 'Search across workspace files with regex',
+          inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+          eager: true,
+        },
+      ],
+    });
+    expect(eagerTokens).toBeGreaterThan(lazyTokens);
+
+    const budget = buildContextBudget({
+      skills: [
+        {
+          name: 'my-skill',
+          description: 'Short desc',
+          scope: 'project',
+          invocationMode: 'auto',
+          enabled: true,
+          expandedTokens: 850,
+        },
+      ],
+      mcps: [
+        {
+          name: 'lazy-mcp',
+          scope: 'global',
+          enabled: true,
+          tools: [{ name: 'ping' }],
+        },
+      ],
+    });
+    expect(budget.breakdown.find((b) => b.name === 'my-skill')?.expandedTokens).toBe(850);
+    expect(budget.breakdown.find((b) => b.name === 'lazy-mcp')?.estimated).toBe(false);
   });
 });

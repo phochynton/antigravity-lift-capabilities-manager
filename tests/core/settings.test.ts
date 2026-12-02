@@ -104,15 +104,13 @@ describe('Lift Settings & Weekly Auto-Update', () => {
     expect(sanitized.dismissedHistoryPaths).toEqual(['/tmp/ok']);
   });
 
-  it('reads Antigravity host appearance from config/config.json userSettings (themeMode & fontSize 12/14/16)', async () => {
+  it('reads Antigravity host userSettings (themeMode and fontSize 12/14/16) read-only from config.json', async () => {
     const { mkdirSync } = await import('node:fs');
-    const { readAntigravityHostAppearance } = await import('../../src/core/settings.js');
-    const geminiHome = makeTempDir('lift-gemini-cfg-');
+    const { readHostAppearance } = await import('../../src/core/settings.js');
+    const geminiHome = makeTempDir('lift-gemini-');
+    expect(await readHostAppearance(geminiHome)).toEqual({ fontSize: 'md' });
+
     mkdirSync(join(geminiHome, 'config'), { recursive: true });
-
-    // Missing config.json -> dark, 14
-    expect(await readAntigravityHostAppearance(geminiHome)).toEqual({ theme: 'dark', fontSize: 14 });
-
     writeFileSync(
       join(geminiHome, 'config', 'config.json'),
       JSON.stringify({
@@ -123,7 +121,10 @@ describe('Lift Settings & Weekly Auto-Update', () => {
       }),
       'utf8',
     );
-    expect(await readAntigravityHostAppearance(geminiHome)).toEqual({ theme: 'light', fontSize: 16 });
+    expect(await readHostAppearance(geminiHome)).toEqual({
+      theme: 'light',
+      fontSize: 'lg',
+    });
 
     writeFileSync(
       join(geminiHome, 'config', 'config.json'),
@@ -135,6 +136,9 @@ describe('Lift Settings & Weekly Auto-Update', () => {
       }),
       'utf8',
     );
-    expect(await readAntigravityHostAppearance(geminiHome)).toEqual({ theme: 'dark', fontSize: 12 });
+    expect(await readHostAppearance(geminiHome)).toEqual({
+      theme: 'dark',
+      fontSize: 'sm',
+    });
   });
 });

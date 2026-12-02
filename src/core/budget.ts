@@ -2,7 +2,15 @@ import type { ResourceScope } from './types.js';
 
 export const DEFAULT_CONTEXT_WINDOW_TOKENS = 20_000;
 export const DEFAULT_MCP_BASELINE_TOKENS = 500;
+export const DEFAULT_MCP_LAZY_TOOL_TOKENS = 15;
 export const SKILL_PROMPT_OVERHEAD_TOKENS = 15;
+
+export interface BudgetMcpToolInput {
+  name: string;
+  description?: string;
+  inputSchema?: unknown;
+  eager?: boolean;
+}
 
 export interface BudgetSkillInput {
   name: string;
@@ -11,13 +19,16 @@ export interface BudgetSkillInput {
   invocationMode?: string;
   enabled?: boolean;
   pluginName?: string;
+  expandedTokens?: number;
 }
 
 export interface BudgetMcpInput {
-  name: string;
+  name?: string;
   scope: ResourceScope;
   enabled: boolean;
   pluginName?: string;
+  tools?: BudgetMcpToolInput[];
+  toolCount?: number;
 }
 
 export interface ContextBudgetItem {
@@ -29,6 +40,7 @@ export interface ContextBudgetItem {
   percentOfWindow: number;
   estimated: boolean;
   pluginName?: string;
+  expandedTokens?: number;
 }
 
 export interface ContextBudgetSummary {
@@ -68,8 +80,33 @@ export function estimateSkillTokens(skill: {
   return estimateTokens(text) + SKILL_PROMPT_OVERHEAD_TOKENS;
 }
 
-export function estimateMcpTokens(mcp: { enabled: boolean }): number {
-  return mcp.enabled ? DEFAULT_MCP_BASELINE_TOKENS : 0;
+export function estimateMcpTokens(mcp: {
+  name?: string;
+  enabled: boolean;
+  tools?: BudgetMcpToolInput[];
+  toolCount?: number;
+}): number {
+  if (!mcp.enabled) {
+    return 0;
+  }
+  if (Array.isArray(mcp.tools) && mcp.tools.length > 0) {
+    const header = estimateTokens(mcp.name ?? '') + 10;
+    let toolTokens = 0;
+    for (const tool of mcp.tools) {
+      if (tool.eager) {
+        const schemaStr = tool.inputSchema !== undefined ? JSON.stringify(tool.inputSchema) : '';
+        toolTokens +=
+          estimateTokens(`${tool.name} ${tool.description ?? ''} ${schemaStr}`) + 10;
+      } else {
+        toolTokens += DEFAULT_MCP_LAZY_TOOL_TOKENS;
+      }
+    }
+    return header + toolTokens;
+  }
+  if (typeof mcp.toolCount === 'number' && mcp.toolCount > 0) {
+    return 10 + mcp.toolCount * DEFAULT_MCP_LAZY_TOOL_TOKENS;
+  }
+  return DEFAULT_MCP_BASELINE_TOKENS;
 }
 
 function roundPct(value: number): number {
@@ -94,6 +131,9 @@ export function buildContextBudget(input: {
         tokens,
         estimated: false,
         ...(skill.pluginName ? { pluginName: skill.pluginName } : {}),
+        ...(typeof skill.expandedTokens === 'number'
+          ? { expandedTokens: skill.expandedTokens }
+          : {}),
       });
     }
   }
@@ -101,12 +141,13 @@ export function buildContextBudget(input: {
   for (const mcp of input.mcps) {
     const tokens = estimateMcpTokens(mcp);
     if (tokens > 0) {
+      const hasKnownTools = Array.isArray(mcp.tools) && mcp.tools.length > 0;
       rawItems.push({
         kind: 'mcp',
-        name: mcp.name,
+        name: mcp.name ?? 'mcp',
         scope: mcp.scope,
         tokens,
-        estimated: true,
+        estimated: !hasKnownTools,
         ...(mcp.pluginName ? { pluginName: mcp.pluginName } : {}),
       });
     }

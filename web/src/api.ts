@@ -2,6 +2,7 @@ import type { SupportedLocale } from './i18n';
 import type {
   BundleManifest,
   HistoryFolderEntry,
+  HostAppearance,
   LiftProfile,
   LiftSettings,
   ProjectInfo,
@@ -122,7 +123,7 @@ export async function fetchInitState(): Promise<{
   activeWorkspacePaths?: string[];
   hasHostWorkspace?: boolean;
   settings?: LiftSettings;
-  hostAppearance?: { theme: 'light' | 'dark'; fontSize: 12 | 14 | 16 };
+  hostAppearance?: HostAppearance;
   version?: string;
   autoUpdateResult?: UpdateCheckResult | null;
 }> {
@@ -171,11 +172,7 @@ export async function setLocaleSetting(
 
 export async function updateSettings(
   patch: Partial<LiftSettings>,
-): Promise<{
-  settings: LiftSettings;
-  hostAppearance?: { theme: 'light' | 'dark'; fontSize: 12 | 14 | 16 };
-  locale: SupportedLocale;
-}> {
+): Promise<{ settings: LiftSettings; locale: SupportedLocale }> {
   return postApi('/api/settings/update', patch as Record<string, unknown>);
 }
 

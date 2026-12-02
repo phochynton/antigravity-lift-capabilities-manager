@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,7 @@ import {
   buildContextBudget,
   estimateMcpTokens,
   estimateSkillTokens,
+  estimateTokens,
 } from '../../../src/core/budget.js';
 import {
   exportProjectToBundle,
@@ -50,7 +51,7 @@ import {
   applyPluginUpdate,
   checkPluginUpdate,
   isWeeklyUpdateDue,
-  readAntigravityHostAppearance,
+  readHostAppearance,
   readLiftSettings,
   readPluginVersion,
   writeLiftSettings,
@@ -340,7 +341,7 @@ export async function dispatchApi(
           }),
           listProfiles(paths.liftHome),
           readPluginVersion(repoDir),
-          readAntigravityHostAppearance(paths.geminiHome),
+          readHostAppearance(paths.geminiHome),
         ]);
         const locale: SupportedLocale =
           settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
@@ -467,7 +468,7 @@ export async function dispatchApi(
         const [settings, version, hostAppearance] = await Promise.all([
           readLiftSettings(paths.liftHome),
           readPluginVersion(repoDir),
-          readAntigravityHostAppearance(paths.geminiHome),
+          readHostAppearance(paths.geminiHome),
         ]);
         const locale: SupportedLocale =
           settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
@@ -501,13 +502,10 @@ export async function dispatchApi(
         ) {
           patch.fontSize = payload.fontSize;
         }
-        const [settings, hostAppearance] = await Promise.all([
-          writeLiftSettings(paths.liftHome, patch),
-          readAntigravityHostAppearance(paths.geminiHome),
-        ]);
+        const settings = await writeLiftSettings(paths.liftHome, patch);
         const locale: SupportedLocale =
           settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
-        return { status: 200, body: { settings, hostAppearance, locale } };
+        return { status: 200, body: { settings, locale } };
       }
 
       case '/api/history/list': {
@@ -830,10 +828,22 @@ export async function dispatchApi(
         }
 
         const activeKeys = new Set(activeSkills.map((s) => `${s.scope}:${s.name}`));
-        const rawSkills = [
+        const combinedSkills = [
           ...activeSkills.map((s) => ({ ...s, enabled: true })),
           ...disabledSkills.filter((d) => !activeKeys.has(`${d.scope}:${d.name}`)),
         ];
+        const rawSkills = await Promise.all(
+          combinedSkills.map(async (s) => {
+            if (!s.hasSkillMd || !s.path) return s;
+            try {
+              const mdPath = s.path.endsWith('.md') ? s.path : join(s.path, 'SKILL.md');
+              const content = await readFile(mdPath, 'utf8');
+              return { ...s, expandedTokens: estimateTokens(content) };
+            } catch {
+              return s;
+            }
+          }),
+        );
 
         const projectKey = projectDir ? resolve(projectDir) : 'global';
         const localSecrets = allSecrets[projectKey] ?? {};

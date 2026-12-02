@@ -30,6 +30,7 @@ export interface SkillResource {
   disableModelInvocation?: boolean;
   userInvocable?: boolean;
   estimatedTokens?: number;
+  expandedTokens?: number;
   budgetPercent?: number;
 }
 
@@ -73,6 +74,7 @@ export interface ContextBudgetItem {
   percentOfWindow: number;
   estimated: boolean;
   pluginName?: string;
+  expandedTokens?: number;
 }
 
 export interface ContextBudgetSummary {
@@ -147,6 +149,11 @@ export interface MarketplaceItem {
 
 export type ThemePreference = 'auto' | 'light' | 'dark';
 export type FontSizePreference = 'sm' | 'md' | 'lg';
+
+export interface HostAppearance {
+  theme?: 'light' | 'dark';
+  fontSize: FontSizePreference;
+}
 
 export interface LiftSettings {
   locale: 'auto' | 'zh-TW' | 'zh-CN' | 'en';

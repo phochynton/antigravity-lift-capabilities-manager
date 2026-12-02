@@ -15,14 +15,14 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
 
   const { totalTokens, windowTokens, windowPercent, breakdown } = budget;
   const skillTokens = breakdown
-    .filter((i) => i.kind === 'skill')
-    .reduce((acc, i) => acc + i.tokens, 0);
+    .filter((b) => b.kind === 'skill')
+    .reduce((sum, b) => sum + b.tokens, 0);
   const mcpTokens = breakdown
-    .filter((i) => i.kind === 'mcp')
-    .reduce((acc, i) => acc + i.tokens, 0);
+    .filter((b) => b.kind === 'mcp')
+    .reduce((sum, b) => sum + b.tokens, 0);
   const safeWindow = windowTokens > 0 ? windowTokens : 20_000;
-  const skillPct = Math.min(100, (skillTokens / safeWindow) * 100);
-  const mcpPct = Math.min(Math.max(0, 100 - skillPct), (mcpTokens / safeWindow) * 100);
+  const skillWidth = Math.min(100, (skillTokens / safeWindow) * 100);
+  const mcpWidth = Math.min(Math.max(0, 100 - skillWidth), (mcpTokens / safeWindow) * 100);
 
   return (
     <div className="budget-bar">
@@ -39,7 +39,13 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
             ~{totalTokens.toLocaleString()} {t.tokensUnit}
           </span>
           <span className="budget-window tabular-nums">
-            ({windowPercent.toFixed(1)}% / {Math.round(windowTokens / 1000)}k)
+            ({windowPercent.toFixed(1)}% / {Math.round(safeWindow / 1000)}k)
+          </span>
+          <span className="budget-legend tabular-nums">
+            <span className="budget-dot skill" />
+            <span>Skill {skillTokens.toLocaleString()}</span>
+            <span className="budget-dot mcp" />
+            <span>MCP {mcpTokens.toLocaleString()}</span>
           </span>
         </div>
         <div className="budget-summary-right">
@@ -51,32 +57,9 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
       </button>
 
       <div className="budget-track" aria-hidden="true">
-        {skillTokens > 0 && (
-          <div
-            className="budget-fill-skill"
-            style={{ width: `${Math.max(1.5, skillPct)}%` }}
-          />
-        )}
-        {mcpTokens > 0 && (
-          <div
-            className="budget-fill-mcp"
-            style={{ width: `${Math.max(1.5, mcpPct)}%` }}
-          />
-        )}
+        <div className="budget-fill-skill" style={{ width: `${skillWidth}%` }} />
+        <div className="budget-fill-mcp" style={{ width: `${mcpWidth}%` }} />
       </div>
-
-      {totalTokens > 0 && (
-        <div className="budget-legend tabular-nums">
-          <span className="budget-legend-item">
-            <span className="budget-dot skill" />
-            <span>Skill ~{skillTokens.toLocaleString()}</span>
-          </span>
-          <span className="budget-legend-item">
-            <span className="budget-dot mcp" />
-            <span>MCP ~{mcpTokens.toLocaleString()}</span>
-          </span>
-        </div>
-      )}
 
       {expanded && (
         <div className="budget-breakdown">
@@ -93,7 +76,7 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
                   >
                     <div className="budget-row-meta">
                       <span
-                        className={`mini-tag ${item.kind === 'mcp' ? 'mcp-tag' : 'skill-tag'}`}
+                        className={`mini-tag ${item.kind === 'mcp' ? 'mcp-purple' : 'skill-green'}`}
                       >
                         {item.kind === 'mcp' ? 'MCP' : 'Skill'}
                       </span>
@@ -115,7 +98,14 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
                         style={{ width: `${Math.min(100, Math.max(2, item.percentOfTotal))}%` }}
                       />
                     </div>
-                    <div className="budget-row-stats tabular-nums">
+                    <div
+                      className="budget-row-stats tabular-nums"
+                      title={
+                        typeof item.expandedTokens === 'number'
+                          ? `SKILL.md: ~${item.expandedTokens.toLocaleString()} tokens`
+                          : undefined
+                      }
+                    >
                       <span>
                         {item.estimated ? '~' : ''}
                         {item.tokens.toLocaleString()}

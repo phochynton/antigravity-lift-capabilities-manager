@@ -26,7 +26,7 @@ import {
   toggleSkill,
   updateSettings,
 } from './api';
-import { applyAppearanceAttributes, type HostAppearanceInfo } from './appearance';
+import { applyAppearanceAttributes } from './appearance';
 import { CommandsTab } from './components/CommandsTab';
 import { ContextBudgetBar } from './components/ContextBudgetBar';
 import { McpServersTab } from './components/McpServersTab';
@@ -38,6 +38,7 @@ import { SyncRemoteTab } from './components/SyncRemoteTab';
 import { detectBrowserLocale, MESSAGES, type SupportedLocale } from './i18n';
 import type {
   HistoryFolderEntry,
+  HostAppearance,
   LiftProfile,
   LiftSettings,
   McpResource,
@@ -56,13 +57,13 @@ export function App() {
   const [profiles, setProfiles] = useState<LiftProfile[]>([]);
   const [activeWorkspacePaths, setActiveWorkspacePaths] = useState<string[]>([]);
   const [historyFolders, setHistoryFolders] = useState<HistoryFolderEntry[]>([]);
+  const [hostAppearance, setHostAppearance] = useState<HostAppearance | undefined>(undefined);
   const [settings, setSettings] = useState<LiftSettings>({
     locale: 'auto',
     autoUpdateWeekly: false,
     theme: 'auto',
     fontSize: 'md',
   });
-  const [hostAppearance, setHostAppearance] = useState<HostAppearanceInfo | undefined>(undefined);
   const [version, setVersion] = useState<string>('0.1.0');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>('skills');
@@ -336,7 +337,6 @@ export function App() {
     try {
       const res = await updateSettings(patch);
       setSettings(res.settings);
-      if (res.hostAppearance) setHostAppearance(res.hostAppearance);
       setLocale(res.locale);
       showToast(t.toastSettingsSaved);
     } catch (err) {
@@ -560,17 +560,16 @@ export function App() {
 
   return (
     <div className="panel-layout">
-      <div className="panel-inner">
-        <Sidebar
-          projects={projects}
-          selectedProjectId={selectedProjectId}
-          activeWorkspacePaths={activeWorkspacePaths}
-          t={t}
-          onSelectProject={handleSelectProject}
-          onRenameProject={handleRenameProject}
-        />
+      <Sidebar
+        projects={projects}
+        selectedProjectId={selectedProjectId}
+        activeWorkspacePaths={activeWorkspacePaths}
+        t={t}
+        onSelectProject={handleSelectProject}
+        onRenameProject={handleRenameProject}
+      />
 
-        <main className="panel-main">
+      <main className="panel-main">
         {resources?.projectInfo && (
           <div className={`context-banner ${resources.projectInfo.inheritsGlobal ? 'warn' : 'ok'}`}>
             <div className="context-banner-title">
@@ -732,7 +731,6 @@ export function App() {
           )}
         </section>
       </main>
-      </div>
 
       {toast && (
         <div

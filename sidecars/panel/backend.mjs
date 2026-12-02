@@ -1,6 +1,6 @@
 // sidecars/panel/src/backend.ts
 import { existsSync as existsSync3 } from "node:fs";
-import { readdir as readdir4, stat as stat5 } from "node:fs/promises";
+import { readdir as readdir4, readFile as readFile8, stat as stat5 } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
 import { dirname as dirname7, join as join8, resolve as resolve7 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 // src/core/budget.ts
 var DEFAULT_CONTEXT_WINDOW_TOKENS = 2e4;
 var DEFAULT_MCP_BASELINE_TOKENS = 500;
+var DEFAULT_MCP_LAZY_TOOL_TOKENS = 15;
 var SKILL_PROMPT_OVERHEAD_TOKENS = 15;
 var CJK_CHAR_REGEX = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g;
 function estimateTokens(text) {
@@ -32,7 +33,26 @@ function estimateSkillTokens(skill) {
   return estimateTokens(text) + SKILL_PROMPT_OVERHEAD_TOKENS;
 }
 function estimateMcpTokens(mcp) {
-  return mcp.enabled ? DEFAULT_MCP_BASELINE_TOKENS : 0;
+  if (!mcp.enabled) {
+    return 0;
+  }
+  if (Array.isArray(mcp.tools) && mcp.tools.length > 0) {
+    const header = estimateTokens(mcp.name ?? "") + 10;
+    let toolTokens = 0;
+    for (const tool of mcp.tools) {
+      if (tool.eager) {
+        const schemaStr = tool.inputSchema !== void 0 ? JSON.stringify(tool.inputSchema) : "";
+        toolTokens += estimateTokens(`${tool.name} ${tool.description ?? ""} ${schemaStr}`) + 10;
+      } else {
+        toolTokens += DEFAULT_MCP_LAZY_TOOL_TOKENS;
+      }
+    }
+    return header + toolTokens;
+  }
+  if (typeof mcp.toolCount === "number" && mcp.toolCount > 0) {
+    return 10 + mcp.toolCount * DEFAULT_MCP_LAZY_TOOL_TOKENS;
+  }
+  return DEFAULT_MCP_BASELINE_TOKENS;
 }
 function roundPct(value) {
   return Math.round(value * 10) / 10;
@@ -49,19 +69,21 @@ function buildContextBudget(input) {
         scope: skill.scope,
         tokens,
         estimated: false,
-        ...skill.pluginName ? { pluginName: skill.pluginName } : {}
+        ...skill.pluginName ? { pluginName: skill.pluginName } : {},
+        ...typeof skill.expandedTokens === "number" ? { expandedTokens: skill.expandedTokens } : {}
       });
     }
   }
   for (const mcp of input.mcps) {
     const tokens = estimateMcpTokens(mcp);
     if (tokens > 0) {
+      const hasKnownTools = Array.isArray(mcp.tools) && mcp.tools.length > 0;
       rawItems.push({
         kind: "mcp",
-        name: mcp.name,
+        name: mcp.name ?? "mcp",
         scope: mcp.scope,
         tokens,
-        estimated: true,
+        estimated: !hasKnownTools,
         ...mcp.pluginName ? { pluginName: mcp.pluginName } : {}
       });
     }
@@ -84,7 +106,7 @@ function buildContextBudget(input) {
 }
 
 // src/core/bundle.ts
-import { mkdir as mkdir5, readFile as readFile6, rename as rename5, stat as stat3, unlink as unlink3, writeFile as writeFile5 } from "node:fs/promises";
+import { mkdir as mkdir5, readFile as readFile5, rename as rename5, stat as stat3, unlink as unlink3, writeFile as writeFile5 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname5, isAbsolute, join as join5, resolve as resolve4, sep } from "node:path";
 
@@ -92,7 +114,7 @@ import { dirname as dirname5, isAbsolute, join as join5, resolve as resolve4, se
 import {
   copyFile,
   mkdir,
-  readFile as readFile2,
+  readFile,
   rename,
   unlink,
   writeFile
@@ -144,7 +166,7 @@ async function createBackupIfExists(configPath) {
 async function readParsedMcpFile(configPath) {
   let raw;
   try {
-    raw = await readFile2(configPath, "utf8");
+    raw = await readFile(configPath, "utf8");
   } catch (err) {
     if (isEnoent(err)) {
       return {
@@ -283,7 +305,7 @@ async function toggleMcpServer(configPath, liftHome, name, enable) {
     const activeServer = parsed2.servers[name];
     if (!activeServer) {
       try {
-        await readFile2(stashPath, "utf8");
+        await readFile(stashPath, "utf8");
         return;
       } catch (err) {
         if (isEnoent(err)) {
@@ -299,7 +321,7 @@ async function toggleMcpServer(configPath, liftHome, name, enable) {
   }
   let stashRaw;
   try {
-    stashRaw = await readFile2(stashPath, "utf8");
+    stashRaw = await readFile(stashPath, "utf8");
   } catch (err) {
     if (isEnoent(err)) {
       const parsed2 = await readParsedMcpFile(configPath);
@@ -334,7 +356,7 @@ async function removeMcpServer(configPath, liftHome, name) {
   const stashPath = join(liftHome, DISABLED_MCPS_SUBDIR, `${safeName}.json`);
   let removed = false;
   try {
-    const stashRaw = await readFile2(stashPath, "utf8");
+    const stashRaw = await readFile(stashPath, "utf8");
     const stashed = JSON.parse(stashRaw);
     if (typeof stashed?.configPath === "string" && stashed.configPath.trim()) {
       configPath = stashed.configPath.trim();
@@ -408,7 +430,7 @@ async function readMergedMcpConfigWithSource(paths) {
 
 // src/core/plugins.ts
 import { execFile } from "node:child_process";
-import { cp, mkdir as mkdir2, readdir, readFile as readFile3, rename as rename2, rm, stat, writeFile as writeFile2 } from "node:fs/promises";
+import { cp, mkdir as mkdir2, readdir, readFile as readFile2, rename as rename2, rm, stat, writeFile as writeFile2 } from "node:fs/promises";
 import { basename, dirname as dirname2, join as join2, resolve } from "node:path";
 var DEFAULT_PLUGINS_ROOT = "/opt/antigravity/plugins";
 function isEnoent2(err) {
@@ -424,7 +446,7 @@ async function isDirectory(targetPath) {
 }
 async function readPluginMetadata(pluginDir) {
   try {
-    const raw = await readFile3(join2(pluginDir, "plugin.json"), "utf8");
+    const raw = await readFile2(join2(pluginDir, "plugin.json"), "utf8");
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return {};
@@ -494,7 +516,7 @@ async function scanPlugins(pluginsRoot = DEFAULT_PLUGINS_ROOT) {
 }
 async function readPluginsJsonEntries(manifestPath) {
   try {
-    const raw = await readFile3(manifestPath, "utf8");
+    const raw = await readFile2(manifestPath, "utf8");
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed?.entries)) return [];
     return parsed.entries.map((e) => typeof e?.path === "string" ? e.path.trim() : "").filter(Boolean);
@@ -570,7 +592,7 @@ async function listDisabledPlugins(liftHome) {
     ]);
     let originalPath = pluginDir;
     try {
-      const originMeta = JSON.parse(await readFile3(join2(stashRoot, `.${entry}.origin.json`), "utf8"));
+      const originMeta = JSON.parse(await readFile2(join2(stashRoot, `.${entry}.origin.json`), "utf8"));
       if (typeof originMeta.path === "string" && originMeta.path.trim()) {
         originalPath = originMeta.path;
       }
@@ -613,7 +635,7 @@ async function togglePlugin(opts) {
   }
   let restorePath = join2(opts.defaultTargetRoot, safeName);
   try {
-    const originMeta = JSON.parse(await readFile3(originFile, "utf8"));
+    const originMeta = JSON.parse(await readFile2(originFile, "utf8"));
     if (typeof originMeta.path === "string" && originMeta.path.trim()) {
       restorePath = originMeta.path;
     }
@@ -749,7 +771,7 @@ function verifyRequiredPlugins(required, installed) {
 // src/core/skills.ts
 import { createHash } from "node:crypto";
 import { execFile as execFile2 } from "node:child_process";
-import { cp as cp2, mkdir as mkdir3, mkdtemp, readdir as readdir2, readFile as readFile4, rename as rename3, rm as rm2, stat as stat2, writeFile as writeFile3 } from "node:fs/promises";
+import { cp as cp2, mkdir as mkdir3, mkdtemp, readdir as readdir2, readFile as readFile3, rename as rename3, rm as rm2, stat as stat2, writeFile as writeFile3 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename as basename2, dirname as dirname3, join as join3, resolve as resolve2 } from "node:path";
 var DEFAULT_BUILTIN_SKILLS_ROOT = "/opt/antigravity/builtin/skills";
@@ -930,7 +952,7 @@ async function setSkillInvocationMode(opts) {
   const targetFile = resolved.endsWith(".md") ? resolved : join3(resolved, SKILL_MD);
   let raw;
   try {
-    raw = await readFile4(targetFile, "utf8");
+    raw = await readFile3(targetFile, "utf8");
   } catch (err) {
     if (isEnoent3(err)) {
       throw new Error(`SKILL.md not found at ${targetFile}`);
@@ -1003,7 +1025,7 @@ async function scanSkillsRoot(rootDir, scope, meta = {
     };
     if (hasSkillMd) {
       try {
-        const content = await readFile4(skillMdPath, "utf8");
+        const content = await readFile3(skillMdPath, "utf8");
         parsed = parseSkillFrontmatter(content);
       } catch {
       }
@@ -1049,7 +1071,7 @@ async function scanWorkflowsRoot(rootDir) {
       userInvocable: true
     };
     try {
-      const content = await readFile4(fullPath, "utf8");
+      const content = await readFile3(fullPath, "utf8");
       parsed = parseSkillFrontmatter(content);
     } catch {
     }
@@ -1350,7 +1372,7 @@ async function moveSkill(opts) {
 }
 
 // src/core/state.ts
-import { chmod, mkdir as mkdir4, readFile as readFile5, rename as rename4, unlink as unlink2, writeFile as writeFile4 } from "node:fs/promises";
+import { chmod, mkdir as mkdir4, readFile as readFile4, rename as rename4, unlink as unlink2, writeFile as writeFile4 } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname as dirname4, join as join4, resolve as resolve3 } from "node:path";
 var REGISTRY_FILE = "registry.json";
@@ -1372,7 +1394,7 @@ function isEnoent4(err) {
 async function readJsonFile(filePath, fallback) {
   let raw;
   try {
-    raw = await readFile5(filePath, "utf8");
+    raw = await readFile4(filePath, "utf8");
   } catch (err) {
     if (isEnoent4(err)) {
       return fallback;
@@ -1487,7 +1509,7 @@ async function loadProfile(liftHome, name) {
   const filePath = join4(liftHome, PROFILES_DIR, `${safeName}.json`);
   let raw;
   try {
-    raw = await readFile5(filePath, "utf8");
+    raw = await readFile4(filePath, "utf8");
   } catch (err) {
     if (isEnoent4(err)) {
       throw new Error(`Profile "${safeName}" not found at ${filePath}`);
@@ -1629,7 +1651,7 @@ async function readBundle(projectDir) {
   const filePath = getBundlePath(projectDir);
   let raw;
   try {
-    raw = await readFile6(filePath, "utf8");
+    raw = await readFile5(filePath, "utf8");
   } catch (err) {
     if (isEnoent5(err)) {
       throw new Error(`Bundle manifest not found at ${filePath}`);
@@ -1768,7 +1790,7 @@ async function readDotEnvLocal(projectDir) {
   const envPath = join5(projectDir, ".env.local");
   let raw;
   try {
-    raw = await readFile6(envPath, "utf8");
+    raw = await readFile5(envPath, "utf8");
   } catch (err) {
     if (isEnoent5(err)) {
       return {};
@@ -2067,7 +2089,7 @@ function resolveLocale(raw) {
 
 // src/core/projects.ts
 import { existsSync, realpathSync } from "node:fs";
-import { readdir as readdir3, readFile as readFile7, rename as rename6, stat as stat4, writeFile as writeFile6 } from "node:fs/promises";
+import { readdir as readdir3, readFile as readFile6, rename as rename6, stat as stat4, writeFile as writeFile6 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
 import { basename as basename3, join as join6, resolve as resolve5 } from "node:path";
 function normalizePath(targetPath) {
@@ -2112,7 +2134,7 @@ async function resolveProjectName(projectDir, opts = {}) {
     return opts.envProjectName.trim();
   }
   try {
-    const raw = await readFile7(join6(resolved, ".antigravity", "project.json"), "utf8");
+    const raw = await readFile6(join6(resolved, ".antigravity", "project.json"), "utf8");
     const parsed = JSON.parse(raw);
     if (typeof parsed.name === "string" && parsed.name.trim()) {
       return parsed.name.trim();
@@ -2120,7 +2142,7 @@ async function resolveProjectName(projectDir, opts = {}) {
   } catch {
   }
   try {
-    const raw = await readFile7(join6(resolved, ".antigravity", "bundle.json"), "utf8");
+    const raw = await readFile6(join6(resolved, ".antigravity", "bundle.json"), "utf8");
     const parsed = JSON.parse(raw);
     if (typeof parsed.name === "string" && parsed.name.trim()) {
       return parsed.name.trim();
@@ -2270,7 +2292,7 @@ async function readAntigravityRecentProjectEntries(storageDirs = getAntigravityS
     }
     const storageJsonPath = join6(dir, "storage.json");
     try {
-      const raw = await readFile7(storageJsonPath, "utf8");
+      const raw = await readFile6(storageJsonPath, "utf8");
       for (const item of extractAntigravityEntriesFromRecentJson(raw)) {
         await addIfValidDir(item.path, item.label);
       }
@@ -2294,7 +2316,7 @@ async function readAntigravityRecentProjectEntries(storageDirs = getAntigravityS
       wsFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
       for (const wsFile of wsFiles) {
         try {
-          const raw = await readFile7(wsFile.path, "utf8");
+          const raw = await readFile6(wsFile.path, "utf8");
           const parsed = JSON.parse(raw);
           const targetUri = typeof parsed.folder === "string" ? parsed.folder : parsed.workspace;
           const wsLabel = typeof parsed.name === "string" && parsed.name.trim() || typeof parsed.label === "string" && parsed.label.trim() || void 0;
@@ -2347,7 +2369,7 @@ async function readAntigravityProjectConfigs(configDir = getAntigravityProjectCo
     if (!file.endsWith(".json")) continue;
     const filePath = join6(configDir, file);
     try {
-      const raw = await readFile7(filePath, "utf8");
+      const raw = await readFile6(filePath, "utf8");
       const parsed = JSON.parse(raw);
       const rawResources = parsed.projectResources?.resources;
       const hasResources = Array.isArray(rawResources) && rawResources.length > 0;
@@ -2400,7 +2422,7 @@ async function renameAntigravityProjectJson(geminiHome, projectId, nextName) {
   if (!target) {
     throw new Error(`Project config JSON not found for id: ${trimmedId}`);
   }
-  const raw = await readFile7(target.configJsonPath, "utf8");
+  const raw = await readFile6(target.configJsonPath, "utf8");
   const parsed = JSON.parse(raw);
   parsed.name = trimmedName;
   const indent = detectJsonIndent(raw);
@@ -2534,7 +2556,7 @@ async function scanLocalProjects(opts) {
 // src/core/settings.ts
 import { execFile as execFile3 } from "node:child_process";
 import { existsSync as existsSync2 } from "node:fs";
-import { mkdir as mkdir6, readFile as readFile8, writeFile as writeFile7 } from "node:fs/promises";
+import { mkdir as mkdir6, readFile as readFile7, writeFile as writeFile7 } from "node:fs/promises";
 import { dirname as dirname6, join as join7, resolve as resolve6 } from "node:path";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile3);
@@ -2566,7 +2588,7 @@ function sanitizeDismissedPaths(value) {
 async function readLiftSettings(liftHome) {
   const settingsPath = join7(liftHome, "settings.json");
   try {
-    const raw = await readFile8(settingsPath, "utf8");
+    const raw = await readFile7(settingsPath, "utf8");
     const parsed = JSON.parse(raw);
     const dismissedHistoryPaths = sanitizeDismissedPaths(parsed.dismissedHistoryPaths);
     return {
@@ -2581,7 +2603,7 @@ async function readLiftSettings(liftHome) {
     };
   } catch {
     try {
-      const legacyRaw = await readFile8(join7(liftHome, "locale.json"), "utf8");
+      const legacyRaw = await readFile7(join7(liftHome, "locale.json"), "utf8");
       const legacy = JSON.parse(legacyRaw);
       if (isValidLocalePref(legacy.locale)) {
         return { ...DEFAULT_SETTINGS, locale: legacy.locale };
@@ -2613,18 +2635,25 @@ async function writeLiftSettings(liftHome, patch) {
 `, "utf8");
   return next;
 }
-async function readAntigravityHostAppearance(geminiHome = process.env.GEMINI_HOME?.trim() || join7(process.env.HOME || process.env.USERPROFILE || "", ".gemini")) {
+async function readHostAppearance(geminiHome) {
   const configPath = join7(geminiHome, "config", "config.json");
   try {
-    const raw = await readFile8(configPath, "utf8");
+    const raw = await readFile7(configPath, "utf8");
     const parsed = JSON.parse(raw);
-    const mode = typeof parsed.userSettings?.themeMode === "string" ? parsed.userSettings.themeMode : "";
-    const theme = /light/i.test(mode) ? "light" : "dark";
-    const rawSize = Number(parsed.userSettings?.fontSize);
-    const fontSize = rawSize <= 12 ? 12 : rawSize >= 16 ? 16 : 14;
-    return { theme, fontSize };
+    const us = parsed.userSettings;
+    let theme;
+    if (typeof us?.themeMode === "string") {
+      const upper = us.themeMode.toUpperCase();
+      if (upper.includes("LIGHT")) theme = "light";
+      else if (upper.includes("DARK")) theme = "dark";
+    }
+    let fontSize = "md";
+    if (us?.fontSize === 12) fontSize = "sm";
+    else if (us?.fontSize === 16) fontSize = "lg";
+    else if (us?.fontSize === 14) fontSize = "md";
+    return { ...theme ? { theme } : {}, fontSize };
   } catch {
-    return { theme: "dark", fontSize: 14 };
+    return { fontSize: "md" };
   }
 }
 function isWeeklyUpdateDue(settings, nowMs = Date.now()) {
@@ -2636,7 +2665,7 @@ function isWeeklyUpdateDue(settings, nowMs = Date.now()) {
 }
 async function readPluginVersion(repoDir) {
   try {
-    const raw = await readFile8(join7(repoDir, "plugin.json"), "utf8");
+    const raw = await readFile7(join7(repoDir, "plugin.json"), "utf8");
     const parsed = JSON.parse(raw);
     if (typeof parsed.version === "string" && parsed.version.trim()) {
       return parsed.version.trim();
@@ -3277,7 +3306,7 @@ async function listDisabledMcps(liftHome) {
   for (const entry of entries.sort()) {
     if (!entry.endsWith(".json")) continue;
     try {
-      const raw = await readFile(join8(stashRoot, entry), "utf8");
+      const raw = await readFile8(join8(stashRoot, entry), "utf8");
       const parsed = JSON.parse(raw);
       const name = parsed.name ?? entry.slice(0, -".json".length);
       const server = parsed.server ?? parsed;
@@ -3379,7 +3408,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           }),
           listProfiles(paths.liftHome),
           readPluginVersion(repoDir),
-          readAntigravityHostAppearance(paths.geminiHome)
+          readHostAppearance(paths.geminiHome)
         ]);
         const locale = settings.locale === "auto" ? resolveLocale(acceptLanguage) : settings.locale;
         return {
@@ -3493,7 +3522,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const [settings, version, hostAppearance] = await Promise.all([
           readLiftSettings(paths.liftHome),
           readPluginVersion(repoDir),
-          readAntigravityHostAppearance(paths.geminiHome)
+          readHostAppearance(paths.geminiHome)
         ]);
         const locale = settings.locale === "auto" ? resolveLocale(acceptLanguage) : settings.locale;
         return { status: 200, body: { settings, hostAppearance, locale, version } };
@@ -3512,12 +3541,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (payload.fontSize === "sm" || payload.fontSize === "md" || payload.fontSize === "lg") {
           patch.fontSize = payload.fontSize;
         }
-        const [settings, hostAppearance] = await Promise.all([
-          writeLiftSettings(paths.liftHome, patch),
-          readAntigravityHostAppearance(paths.geminiHome)
-        ]);
+        const settings = await writeLiftSettings(paths.liftHome, patch);
         const locale = settings.locale === "auto" ? resolveLocale(acceptLanguage) : settings.locale;
-        return { status: 200, body: { settings, hostAppearance, locale } };
+        return { status: 200, body: { settings, locale } };
       }
       case "/api/history/list": {
         const settings = await readLiftSettings(paths.liftHome);
@@ -3794,10 +3820,22 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           }
         }
         const activeKeys = new Set(activeSkills.map((s) => `${s.scope}:${s.name}`));
-        const rawSkills = [
+        const combinedSkills = [
           ...activeSkills.map((s) => ({ ...s, enabled: true })),
           ...disabledSkills.filter((d) => !activeKeys.has(`${d.scope}:${d.name}`))
         ];
+        const rawSkills = await Promise.all(
+          combinedSkills.map(async (s) => {
+            if (!s.hasSkillMd || !s.path) return s;
+            try {
+              const mdPath = s.path.endsWith(".md") ? s.path : join8(s.path, "SKILL.md");
+              const content = await readFile8(mdPath, "utf8");
+              return { ...s, expandedTokens: estimateTokens(content) };
+            } catch {
+              return s;
+            }
+          })
+        );
         const projectKey = projectDir ? resolve7(projectDir) : "global";
         const localSecrets = allSecrets[projectKey] ?? {};
         const bundleMcpMap = /* @__PURE__ */ new Map();
@@ -3904,7 +3942,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const skillPath = typeof payload.path === "string" ? payload.path : void 0;
         if (skillPath) {
           const targetFile = skillPath.endsWith(".md") ? skillPath : join8(skillPath, "SKILL.md");
-          const content = await readFile(targetFile, "utf8");
+          const content = await readFile8(targetFile, "utf8");
           return { status: 200, body: { name: String(payload.name ?? ""), content } };
         }
         const safeName = validateSkillName(String(payload.name ?? ""));
@@ -3915,7 +3953,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         ];
         for (const c of candidates) {
           try {
-            return { status: 200, body: { name: safeName, content: await readFile(c, "utf8") } };
+            return { status: 200, body: { name: safeName, content: await readFile8(c, "utf8") } };
           } catch {
           }
         }

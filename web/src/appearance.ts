@@ -1,33 +1,25 @@
-import type { FontSizePreference, ThemePreference } from './types';
+import type { FontSizePreference, HostAppearance, ThemePreference } from './types';
 
 export interface AttributeTarget {
   setAttribute(name: string, value: string): void;
   removeAttribute(name: string): void;
 }
 
-export interface HostAppearanceInfo {
-  theme: 'light' | 'dark';
-  fontSize: 12 | 14 | 16;
-}
-
 export function applyAppearanceAttributes(
   el: AttributeTarget,
   theme: ThemePreference,
   fontSize: FontSizePreference,
-  hostAppearance?: HostAppearanceInfo,
+  hostAppearance?: HostAppearance,
 ): void {
   if (theme === 'auto') {
-    if (hostAppearance) {
-      const mappedSize: FontSizePreference =
-        hostAppearance.fontSize <= 12
-          ? 'sm'
-          : hostAppearance.fontSize >= 16
-            ? 'lg'
-            : 'md';
+    if (hostAppearance?.theme) {
       el.setAttribute('data-theme', hostAppearance.theme);
-      el.setAttribute('data-font-size', mappedSize);
     } else {
       el.removeAttribute('data-theme');
+    }
+    if (hostAppearance?.fontSize) {
+      el.setAttribute('data-font-size', hostAppearance.fontSize);
+    } else {
       el.removeAttribute('data-font-size');
     }
   } else {
