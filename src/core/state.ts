@@ -72,9 +72,14 @@ async function atomicWriteJson(
 
 function validateProfileName(name: string): string {
   const trimmed = name.trim();
-  if (!trimmed || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(trimmed)) {
+  if (
+    !trimmed ||
+    trimmed.startsWith('.') ||
+    trimmed.includes('..') ||
+    !/^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u.test(trimmed)
+  ) {
     throw new Error(
-      `Invalid profile name "${name}": must start with alphanumeric and contain only letters, numbers, ".", "_", or "-"`,
+      `Invalid profile name "${name}": must start with alphanumeric/Unicode letter and contain only letters, numbers, ".", "_", or "-"`,
     );
   }
   return trimmed;

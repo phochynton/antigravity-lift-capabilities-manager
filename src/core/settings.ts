@@ -113,9 +113,9 @@ export async function readPluginVersion(repoDir: string): Promise<string> {
   return '0.1.0';
 }
 
-async function runGit(repoDir: string, args: string[]): Promise<string> {
+async function runGit(repoDir: string, args: string[], timeoutMs = 20000): Promise<string> {
   const { stdout } = await execFileAsync('git', ['-C', repoDir, ...args], {
-    timeout: 20000,
+    timeout: timeoutMs,
     windowsHide: true,
   });
   return stdout.trim();
@@ -124,10 +124,12 @@ async function runGit(repoDir: string, args: string[]): Promise<string> {
 export async function checkPluginUpdate(opts: {
   repoDir: string;
   liftHome: string;
+  timeoutMs?: number;
 }): Promise<UpdateCheckResult> {
   const repoDir = resolve(opts.repoDir);
   const checkedAt = new Date().toISOString();
   const version = await readPluginVersion(repoDir);
+  const timeoutMs = opts.timeoutMs ?? 20000;
 
   if (!existsSync(join(repoDir, '.git'))) {
     const msg = 'Not a git installation; automatic update check is unavailable.';
@@ -147,12 +149,28 @@ export async function checkPluginUpdate(opts: {
   }
 
   try {
-    const branch = (await runGit(repoDir, ['rev-parse', '--abbrev-ref', 'HEAD'])) || 'main';
-    await runGit(repoDir, ['fetch', 'origin', branch, '--quiet']);
-    const currentCommit = await runGit(repoDir, ['rev-parse', '--short', 'HEAD']);
+    const branch = (await runGit(repoDir, ['rev-parse', '--abbrev-ref', 'HEAD'], timeoutMs)) || 'main';
+    if (branch === 'HEAD') {
+      const msg = 'Repository is in detached HEAD state; switch to a branch to check updates.';
+      await writeLiftSettings(opts.liftHome, {
+        lastUpdateCheckAt: checkedAt,
+        lastUpdateStatus: 'error',
+        lastUpdateMessage: msg,
+      });
+      return {
+        ok: false,
+        status: 'error',
+        commitsBehind: 0,
+        version,
+        checkedAt,
+        message: msg,
+      };
+    }
+    await runGit(repoDir, ['fetch', 'origin', branch, '--quiet'], timeoutMs);
+    const currentCommit = await runGit(repoDir, ['rev-parse', '--short', 'HEAD'], timeoutMs);
     const remoteRef = `origin/${branch}`;
-    const remoteCommit = await runGit(repoDir, ['rev-parse', '--short', remoteRef]);
-    const behindRaw = await runGit(repoDir, ['rev-list', '--count', `HEAD..${remoteRef}`]);
+    const remoteCommit = await runGit(repoDir, ['rev-parse', '--short', remoteRef], timeoutMs);
+    const behindRaw = await runGit(repoDir, ['rev-list', '--count', `HEAD..${remoteRef}`], timeoutMs);
     const commitsBehind = Number.parseInt(behindRaw, 10) || 0;
 
     const status = commitsBehind > 0 ? 'update-available' : 'up-to-date';

@@ -103,4 +103,23 @@ describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)
     const saved = JSON.parse(readFileSync(profileFile, 'utf8')) as { name: string };
     expect(saved.name).toBe('org-my-proj');
   });
+
+  it('POST /api/profiles/save supports CJK and spaces in projectName without HTTP 500', async () => {
+    const { root, liftHome } = setupIsolatedEnv();
+    const projDir = join(root, 'cjk-proj');
+    mkdirSync(projDir, { recursive: true });
+
+    const res = await dispatchApi('/api/profiles/save', {
+      project: projDir,
+      projectName: '工項差異管理 CODING 工作台',
+    });
+    expect(res.status).toBe(200);
+    const body = res.body as { ok: boolean; profile: { name: string } };
+    expect(body.ok).toBe(true);
+    expect(body.profile.name).toBe('工項差異管理-CODING-工作台');
+
+    const profileFile = join(liftHome, 'profiles', '工項差異管理-CODING-工作台.json');
+    const saved = JSON.parse(readFileSync(profileFile, 'utf8')) as { name: string };
+    expect(saved.name).toBe('工項差異管理-CODING-工作台');
+  });
 });

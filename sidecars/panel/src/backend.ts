@@ -610,7 +610,7 @@ export async function dispatchApi(
 
             const [reg, agEntries] = await Promise.all([
               readRegistry(paths.liftHome),
-              readAntigravityRecentProjectEntries(),
+              matchedCfg ? Promise.resolve([]) : readAntigravityRecentProjectEntries(),
             ]);
             const saved = reg.projectDetails?.[projectDir];
             const agLabel = agEntries.find((e) => e.path === projectDir)?.label;
@@ -1117,7 +1117,7 @@ export async function dispatchApi(
         const rawName = String(payload.name ?? payload.projectName ?? '').trim();
         const sanitizedName = rawName
           .replace(/\.\./g, '-')
-          .replace(/[/\\:*?"<>|]+/g, '-')
+          .replace(/[\s/\\:*?"<>|]+/g, '-')
           .replace(/-+/g, '-')
           .replace(/^-|-$/g, '')
           .trim();

@@ -1409,9 +1409,9 @@ async function atomicWriteJson2(filePath, data, mode) {
 }
 function validateProfileName(name) {
   const trimmed = name.trim();
-  if (!trimmed || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(trimmed)) {
+  if (!trimmed || trimmed.startsWith(".") || trimmed.includes("..") || !/^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u.test(trimmed)) {
     throw new Error(
-      `Invalid profile name "${name}": must start with alphanumeric and contain only letters, numbers, ".", "_", or "-"`
+      `Invalid profile name "${name}": must start with alphanumeric/Unicode letter and contain only letters, numbers, ".", "_", or "-"`
     );
   }
   return trimmed;
@@ -2502,7 +2502,7 @@ async function scanLocalProjects(opts) {
       );
     }
   }
-  const withPaths = results.filter((r) => Boolean(r.path));
+  const withPaths = results.filter((r) => Boolean(r.path) && !r.configJsonPath);
   if (withPaths.length > 0) {
     await upsertProjectRegistry(opts.liftHome, withPaths);
   }
@@ -2591,9 +2591,9 @@ async function readPluginVersion(repoDir) {
   }
   return "0.1.0";
 }
-async function runGit(repoDir, args) {
+async function runGit(repoDir, args, timeoutMs = 2e4) {
   const { stdout } = await execFileAsync("git", ["-C", repoDir, ...args], {
-    timeout: 2e4,
+    timeout: timeoutMs,
     windowsHide: true
   });
   return stdout.trim();
@@ -2602,6 +2602,7 @@ async function checkPluginUpdate(opts) {
   const repoDir = resolve6(opts.repoDir);
   const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
   const version = await readPluginVersion(repoDir);
+  const timeoutMs = opts.timeoutMs ?? 2e4;
   if (!existsSync(join7(repoDir, ".git"))) {
     const msg = "Not a git installation; automatic update check is unavailable.";
     await writeLiftSettings(opts.liftHome, {
@@ -2619,12 +2620,28 @@ async function checkPluginUpdate(opts) {
     };
   }
   try {
-    const branch = await runGit(repoDir, ["rev-parse", "--abbrev-ref", "HEAD"]) || "main";
-    await runGit(repoDir, ["fetch", "origin", branch, "--quiet"]);
-    const currentCommit = await runGit(repoDir, ["rev-parse", "--short", "HEAD"]);
+    const branch = await runGit(repoDir, ["rev-parse", "--abbrev-ref", "HEAD"], timeoutMs) || "main";
+    if (branch === "HEAD") {
+      const msg = "Repository is in detached HEAD state; switch to a branch to check updates.";
+      await writeLiftSettings(opts.liftHome, {
+        lastUpdateCheckAt: checkedAt,
+        lastUpdateStatus: "error",
+        lastUpdateMessage: msg
+      });
+      return {
+        ok: false,
+        status: "error",
+        commitsBehind: 0,
+        version,
+        checkedAt,
+        message: msg
+      };
+    }
+    await runGit(repoDir, ["fetch", "origin", branch, "--quiet"], timeoutMs);
+    const currentCommit = await runGit(repoDir, ["rev-parse", "--short", "HEAD"], timeoutMs);
     const remoteRef = `origin/${branch}`;
-    const remoteCommit = await runGit(repoDir, ["rev-parse", "--short", remoteRef]);
-    const behindRaw = await runGit(repoDir, ["rev-list", "--count", `HEAD..${remoteRef}`]);
+    const remoteCommit = await runGit(repoDir, ["rev-parse", "--short", remoteRef], timeoutMs);
+    const behindRaw = await runGit(repoDir, ["rev-list", "--count", `HEAD..${remoteRef}`], timeoutMs);
     const commitsBehind = Number.parseInt(behindRaw, 10) || 0;
     const status = commitsBehind > 0 ? "update-available" : "up-to-date";
     const message = commitsBehind > 0 ? `${commitsBehind} new commit(s) available (${currentCommit} -> ${remoteCommit})` : `Already up to date (${currentCommit})`;
@@ -3533,7 +3550,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             }
             const [reg, agEntries] = await Promise.all([
               readRegistry(paths.liftHome),
-              readAntigravityRecentProjectEntries()
+              matchedCfg ? Promise.resolve([]) : readAntigravityRecentProjectEntries()
             ]);
             const saved = reg.projectDetails?.[projectDir];
             const agLabel = agEntries.find((e) => e.path === projectDir)?.label;
@@ -3939,7 +3956,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       }
       case "/api/profiles/save": {
         const rawName = String(payload.name ?? payload.projectName ?? "").trim();
-        const sanitizedName = rawName.replace(/\.\./g, "-").replace(/[/\\:*?"<>|]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").trim();
+        const sanitizedName = rawName.replace(/\.\./g, "-").replace(/[\s/\\:*?"<>|]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").trim();
         const name = sanitizedName;
         if (!name) return { status: 400, body: { error: "Missing profile name" } };
         const projectParam = typeof payload.project === "string" ? payload.project : null;

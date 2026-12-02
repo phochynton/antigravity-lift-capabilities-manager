@@ -351,4 +351,52 @@ describe('Project Detection & Folder Settings', () => {
       renameAntigravityProjectJson(geminiHome, 'non-existent-id', 'Nope'),
     ).rejects.toThrow(/not found/i);
   });
+
+  it('does not rewrite registry.json repeatedly when two config/projects entries share a folderUri', async () => {
+    const liftHome = makeTempDir('lift-home-');
+    const geminiHome = makeTempDir('lift-gemini-');
+    const configDir = join(geminiHome, 'config', 'projects');
+    mkdirSync(configDir, { recursive: true });
+    const sharedRepo = makeTempDir('lift-shared-repo-');
+
+    writeFileSync(
+      join(configDir, 'id-1.json'),
+      JSON.stringify({
+        id: 'id-1',
+        name: 'Alpha',
+        projectResources: { resources: [{ folderUri: `file://${sharedRepo}` }] },
+      }),
+      'utf8',
+    );
+    writeFileSync(
+      join(configDir, 'id-2.json'),
+      JSON.stringify({
+        id: 'id-2',
+        name: 'Beta',
+        projectResources: { resources: [{ folderUri: `file://${sharedRepo}` }] },
+      }),
+      'utf8',
+    );
+
+    await scanLocalProjects({
+      antigravityStorageDirs: [],
+      antigravityProjectConfigDir: configDir,
+      liftHome,
+    });
+
+    const registryPath = join(liftHome, 'registry.json');
+    const { statSync, existsSync } = await import('node:fs');
+    const firstMtime = existsSync(registryPath) ? statSync(registryPath).mtimeMs : null;
+
+    await new Promise((r) => setTimeout(r, 20));
+
+    await scanLocalProjects({
+      antigravityStorageDirs: [],
+      antigravityProjectConfigDir: configDir,
+      liftHome,
+    });
+
+    const secondMtime = existsSync(registryPath) ? statSync(registryPath).mtimeMs : null;
+    expect(secondMtime).toBe(firstMtime);
+  });
 });

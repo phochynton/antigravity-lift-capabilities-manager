@@ -614,7 +614,7 @@ export async function scanLocalProjects(opts: {
     }
   }
 
-  const withPaths = results.filter((r) => Boolean(r.path));
+  const withPaths = results.filter((r) => Boolean(r.path) && !r.configJsonPath);
   if (withPaths.length > 0) {
     await upsertProjectRegistry(opts.liftHome, withPaths);
   }
