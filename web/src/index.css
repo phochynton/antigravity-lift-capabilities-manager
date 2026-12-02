@@ -140,8 +140,26 @@ select {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  max-height: 165px;
-  overflow-y: auto;
+}
+
+.project-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.project-expand-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
 }
 
 .nav-item {
@@ -474,6 +492,10 @@ select {
   font-weight: 500;
   background: var(--surface-2);
   color: var(--text-muted);
+}
+
+.badge.badge-square {
+  border-radius: 6px;
 }
 
 .badge.accent {

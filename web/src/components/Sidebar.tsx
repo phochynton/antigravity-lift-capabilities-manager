@@ -1,62 +1,54 @@
-import { Bookmark, Check, FolderGit2, Globe, MessageSquareText, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { Check, ChevronsDown, ChevronsUp, FolderGit2, Globe, Pencil, Sparkles, X } from 'lucide-react';
 import { useState } from 'react';
 import type { Messages } from '../i18n';
-import type { LiftProfile, ProjectInfo } from '../types';
+import type { ProjectInfo } from '../types';
 
 interface SidebarProps {
   projects: ProjectInfo[];
-  profiles: LiftProfile[];
-  selectedProject: string | null;
+  selectedProjectId: string | null;
   t: Messages;
-  onSelectProject: (project: string | null) => void;
-  onRegisterProject: (path: string) => Promise<void>;
-  onRenameProject: (path: string, name: string) => Promise<void>;
-  onRemoveProject: (path: string) => Promise<void>;
-  onSaveProfile: (name: string) => Promise<void>;
-  onApplyProfile: (name: string) => Promise<void>;
+  onSelectProject: (projectId: string | null) => void;
+  onRenameProject: (id: string, name: string) => Promise<void>;
 }
 
 export function Sidebar({
   projects,
-  profiles,
-  selectedProject,
+  selectedProjectId,
   t,
   onSelectProject,
-  onRegisterProject,
   onRenameProject,
-  onRemoveProject,
-  onSaveProfile,
-  onApplyProfile,
 }: SidebarProps) {
-  const [addingProject, setAddingProject] = useState(false);
-  const [projectPath, setProjectPath] = useState('');
-  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
-  const [addingProfile, setAddingProfile] = useState(false);
-  const [profileName, setProfileName] = useState('');
-  const [showProfiles, setShowProfiles] = useState(false);
+  const [confirmingRename, setConfirmingRename] = useState(false);
 
-  const handleAddProject = async (e: React.FormEvent) => {
+  const visibleProjects = (() => {
+    if (expanded || projects.length <= 3) return projects;
+    const firstThree = projects.slice(0, 3);
+    if (
+      selectedProjectId &&
+      !firstThree.some((p) => p.id === selectedProjectId)
+    ) {
+      const selected = projects.find((p) => p.id === selectedProjectId);
+      if (selected) {
+        return [...projects.slice(0, 2), selected];
+      }
+    }
+    return firstThree;
+  })();
+
+  const handleRenameSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!projectPath.trim()) return;
-    await onRegisterProject(projectPath.trim());
-    setProjectPath('');
-    setAddingProject(false);
+    if (!renameValue.trim()) return;
+    setConfirmingRename(true);
   };
 
-  const handleRenameSubmit = async (e: React.FormEvent, path: string) => {
-    e.preventDefault();
-    await onRenameProject(path, renameValue.trim());
-    setRenamingPath(null);
+  const handleConfirmRename = async (id: string) => {
+    await onRenameProject(id, renameValue.trim());
+    setRenamingId(null);
     setRenameValue('');
-  };
-
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!profileName.trim()) return;
-    await onSaveProfile(profileName.trim());
-    setProfileName('');
-    setAddingProfile(false);
+    setConfirmingRename(false);
   };
 
   const sourceTag = (proj: ProjectInfo): string => {
@@ -84,49 +76,12 @@ export function Sidebar({
           <span>
             {t.projects} ({projects.length})
           </span>
-          <div style={{ display: 'flex', gap: 4 }}>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setAddingProject((v) => !v)}
-              title={t.addProject}
-            >
-              <Plus size={12} />
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${showProfiles ? 'active-btn' : ''}`}
-              onClick={() => setShowProfiles((v) => !v)}
-              title={t.profiles}
-            >
-              <Bookmark size={12} />
-            </button>
-          </div>
         </div>
-
-        <div className="project-load-hint" role="note">
-          <MessageSquareText size={13} style={{ flexShrink: 0 }} aria-hidden="true" />
-          <span>{t.readChatProjectHint}</span>
-        </div>
-
-        {addingProject && (
-          <form onSubmit={handleAddProject} className="inline-form">
-            <input
-              className="input"
-              placeholder={t.addProjectPlaceholder}
-              value={projectPath}
-              onChange={(e) => setProjectPath(e.target.value)}
-            />
-            <button type="submit" className="btn btn-primary btn-sm">
-              {t.addBtn}
-            </button>
-          </form>
-        )}
 
         <div className="project-list">
           <button
             type="button"
-            className={`nav-item ${selectedProject === null ? 'active' : ''}`}
+            className={`nav-item ${selectedProjectId === null ? 'active' : ''}`}
             onClick={() => onSelectProject(null)}
           >
             <span className="nav-item-label">
@@ -138,46 +93,72 @@ export function Sidebar({
           {projects.length === 0 ? (
             <div className="empty-inline">{t.noProjects}</div>
           ) : (
-            projects.map((proj) =>
-              renamingPath === proj.path ? (
-                <form
-                  key={proj.path}
-                  onSubmit={(e) => void handleRenameSubmit(e, proj.path)}
-                  className="inline-form"
-                  style={{ padding: '2px 0' }}
-                >
-                  <input
-                    className="input"
-                    autoFocus
-                    placeholder={t.renameProjectPlaceholder}
-                    value={renameValue}
-                    onChange={(e) => setRenameValue(e.target.value)}
-                  />
-                  <button type="submit" className="btn btn-primary btn-sm" title={t.saveBtn}>
-                    <Check size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => {
-                      setRenamingPath(null);
-                      setRenameValue('');
-                    }}
-                    title={t.cancelBtn}
+            visibleProjects.map((proj) =>
+              renamingId === proj.id ? (
+                <div key={proj.id} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <form
+                    onSubmit={handleRenameSubmit}
+                    className="inline-form"
+                    style={{ padding: '2px 0' }}
                   >
-                    <X size={12} />
-                  </button>
-                </form>
+                    <input
+                      className="input"
+                      autoFocus
+                      placeholder={t.renameProjectPlaceholder}
+                      value={renameValue}
+                      onChange={(e) => {
+                        setRenameValue(e.target.value);
+                        setConfirmingRename(false);
+                      }}
+                    />
+                    <button type="submit" className="btn btn-primary btn-sm" title={t.saveBtn}>
+                      <Check size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setRenamingId(null);
+                        setRenameValue('');
+                        setConfirmingRename(false);
+                      }}
+                      title={t.cancelBtn}
+                    >
+                      <X size={12} />
+                    </button>
+                  </form>
+                  {confirmingRename && (
+                    <div className="context-banner warn" style={{ margin: 0 }}>
+                      <div style={{ marginBottom: 6 }}>{t.renameProjectWarning}</div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => void handleConfirmRename(proj.id)}
+                        >
+                          {t.saveBtn}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setConfirmingRename(false)}
+                        >
+                          {t.cancelBtn}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               ) : (
                 <div
-                  key={proj.path}
-                  className={`nav-item ${selectedProject === proj.path ? 'active' : ''}`}
+                  key={proj.id}
+                  className={`nav-item ${selectedProjectId === proj.id ? 'active' : ''}`}
                   style={{ paddingRight: 4 }}
                 >
                   <button
                     type="button"
-                    onClick={() => onSelectProject(proj.path)}
-                    title={`${proj.name}\n${proj.path}`}
+                    onClick={() => onSelectProject(proj.id)}
+                    title={proj.path ? `${proj.name}\n${proj.path}` : proj.name}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -205,31 +186,20 @@ export function Sidebar({
                       )}
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    style={{ padding: '2px 5px', flexShrink: 0 }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setRenamingPath(proj.path);
-                      setRenameValue(proj.name);
-                    }}
-                    title={t.renameProjectTitle}
-                  >
-                    <Pencil size={11} />
-                  </button>
-                  {proj.source !== 'workspace' && (
+                  {proj.configJsonPath && (
                     <button
                       type="button"
                       className="btn btn-sm"
                       style={{ padding: '2px 5px', flexShrink: 0 }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void onRemoveProject(proj.path);
+                        setRenamingId(proj.id);
+                        setRenameValue(proj.name);
+                        setConfirmingRename(false);
                       }}
-                      title={t.removeProjectTitle}
+                      title={t.renameProjectTitle}
                     >
-                      <Trash2 size={11} />
+                      <Pencil size={11} />
                     </button>
                   )}
                 </div>
@@ -237,58 +207,27 @@ export function Sidebar({
             )
           )}
         </div>
+
+        {projects.length > 3 && (
+          <button
+            type="button"
+            className="project-expand-btn"
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded ? (
+              <>
+                <ChevronsUp size={13} aria-hidden="true" />
+                <span>{t.collapseProjects} &gt;&gt;</span>
+              </>
+            ) : (
+              <>
+                <ChevronsDown size={13} aria-hidden="true" />
+                <span>{t.expandProjects} &gt;&gt;</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
-
-      {showProfiles && (
-        <div className="profiles-drawer">
-          <div className="sidebar-heading">
-            <span>{t.profiles}</span>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setAddingProfile((v) => !v)}
-            >
-              <Plus size={11} />
-            </button>
-          </div>
-
-          {addingProfile && (
-            <form onSubmit={handleSaveProfile} className="inline-form">
-              <input
-                className="input"
-                placeholder={t.saveProfilePlaceholder}
-                value={profileName}
-                onChange={(e) => setProfileName(e.target.value)}
-              />
-              <button type="submit" className="btn btn-primary btn-sm">
-                {t.saveBtn}
-              </button>
-            </form>
-          )}
-
-          {profiles.length === 0 ? (
-            <div className="empty-inline">{t.noProfiles}</div>
-          ) : (
-            profiles.map((profile) => (
-              <div key={profile.name} className="nav-item" style={{ cursor: 'default' }}>
-                <span className="nav-item-label">
-                  <Bookmark size={12} />
-                  <span>{profile.name}</span>
-                </span>
-                {selectedProject && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => onApplyProfile(profile.name)}
-                  >
-                    {t.applyBtn}
-                  </button>
-                )}
-              </div>
-            ))
-          )}
-        </div>
-      )}
     </section>
   );
 }

@@ -100,7 +100,7 @@ export function SettingsTab({
               </div>
             </div>
           </div>
-          <span className="badge">
+          <span className="badge badge-square">
             {t.currentVersion}: v{version}
           </span>
         </div>

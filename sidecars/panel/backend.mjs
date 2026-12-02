@@ -1496,34 +1496,6 @@ async function upsertProjectRegistry(liftHome, items) {
   }
   return registry;
 }
-async function renameProject(liftHome, projectPath, customName) {
-  const normalized = resolve3(projectPath);
-  const trimmed = customName.trim();
-  const registry = await readRegistry(liftHome);
-  if (!registry.projects.includes(normalized)) {
-    registry.projects.push(normalized);
-  }
-  const details = { ...registry.projectDetails ?? {} };
-  const existing = details[normalized];
-  const nextMeta = {
-    path: normalized,
-    name: trimmed || existing?.name || normalized,
-    hasProjectConfig: existing?.hasProjectConfig ?? false,
-    inheritsGlobal: existing?.inheritsGlobal ?? true,
-    detectedDirs: existing?.detectedDirs ?? [],
-    source: existing?.source ?? "registered",
-    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-  if (trimmed) {
-    nextMeta.customName = trimmed;
-  } else {
-    delete nextMeta.customName;
-  }
-  details[normalized] = nextMeta;
-  registry.projectDetails = details;
-  await atomicWriteJson2(join4(liftHome, REGISTRY_FILE), registry);
-  return registry;
-}
 async function saveProfile(liftHome, profile) {
   const safeName = validateProfileName(profile.name);
   const filePath = join4(liftHome, PROFILES_DIR, `${safeName}.json`);
@@ -2113,7 +2085,7 @@ function resolveLocale(raw) {
 }
 
 // src/core/projects.ts
-import { readdir as readdir3, readFile as readFile7, stat as stat4 } from "node:fs/promises";
+import { readdir as readdir3, readFile as readFile7, rename as rename6, stat as stat4, writeFile as writeFile6 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
 import { basename as basename3, join as join6, resolve as resolve5 } from "node:path";
 var CONFIG_MARKERS = [".antigravity", ".agents", ".agent", ".gemini"];
@@ -2179,6 +2151,7 @@ async function inspectProjectConfig(projectDir, source = "antigravity", nameOpts
   const hasProjectConfig = detectedDirs.length > 0;
   const name = await resolveProjectName(resolved, nameOpts);
   return {
+    id: resolved,
     path: resolved,
     name,
     hasProjectConfig,
@@ -2342,8 +2315,98 @@ async function readAntigravityRecentProjectEntries(storageDirs = getAntigravityS
   }
   return found;
 }
+function getAntigravityProjectConfigDir(geminiHome = process.env.GEMINI_HOME?.trim() || join6(homedir3(), ".gemini")) {
+  return join6(geminiHome, "config", "projects");
+}
+function extractPrimaryFolderPathFromConfig(parsed) {
+  const resources = parsed.projectResources?.resources;
+  if (!Array.isArray(resources)) return "";
+  for (const item of resources) {
+    const rawUri = typeof item?.gitFolder?.folderUri === "string" ? item.gitFolder.folderUri : typeof item?.folderUri === "string" ? item.folderUri : "";
+    if (rawUri) {
+      const localPath = uriToLocalPath(rawUri);
+      if (localPath) return resolve5(localPath);
+    }
+  }
+  return "";
+}
+async function readAntigravityProjectConfigs(configDir = getAntigravityProjectConfigDir()) {
+  let files;
+  try {
+    files = await readdir3(configDir);
+  } catch {
+    return [];
+  }
+  const entries = [];
+  const seenIds = /* @__PURE__ */ new Set();
+  for (const file of files.sort()) {
+    if (!file.endsWith(".json")) continue;
+    const filePath = join6(configDir, file);
+    try {
+      const raw = await readFile7(filePath, "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed.sidecar && typeof parsed.sidecar.sidecarId === "string" && parsed.sidecar.sidecarId.trim()) {
+        continue;
+      }
+      const stem = file.slice(0, -".json".length);
+      const id = typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : stem;
+      if (!id || id === "outside-of-project" || seenIds.has(id)) {
+        continue;
+      }
+      seenIds.add(id);
+      const name = typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim() : id;
+      const folderPath = extractPrimaryFolderPathFromConfig(parsed);
+      entries.push({
+        id,
+        name,
+        path: folderPath,
+        configJsonPath: filePath
+      });
+    } catch {
+    }
+  }
+  return entries;
+}
+function detectJsonIndent(raw) {
+  const match = raw.match(/\n([ ]+)"/);
+  if (match && match[1].length > 0 && match[1].length <= 8) {
+    return match[1].length;
+  }
+  return 2;
+}
+async function renameAntigravityProjectJson(geminiHome, projectId, nextName) {
+  const trimmedId = projectId.trim();
+  const trimmedName = nextName.trim();
+  if (!trimmedId) {
+    throw new Error("Missing project id");
+  }
+  if (!trimmedName) {
+    throw new Error("Project name cannot be empty");
+  }
+  const configDir = getAntigravityProjectConfigDir(geminiHome);
+  const configs = await readAntigravityProjectConfigs(configDir);
+  const target = configs.find((c) => c.id === trimmedId);
+  if (!target) {
+    throw new Error(`Project config JSON not found for id: ${trimmedId}`);
+  }
+  const raw = await readFile7(target.configJsonPath, "utf8");
+  const parsed = JSON.parse(raw);
+  parsed.name = trimmedName;
+  const indent = detectJsonIndent(raw);
+  const trailingNewline = raw.endsWith("\n") ? "\n" : "";
+  const nextRaw = JSON.stringify(parsed, null, indent) + trailingNewline;
+  const tmpPath = `${target.configJsonPath}.tmp.${process.pid}.${Date.now()}`;
+  await writeFile6(tmpPath, nextRaw, "utf8");
+  await rename6(tmpPath, target.configJsonPath);
+  return {
+    id: target.id,
+    name: trimmedName,
+    configJsonPath: target.configJsonPath
+  };
+}
 async function scanLocalProjects(opts) {
   const byPath = /* @__PURE__ */ new Map();
+  const workspaceSet = /* @__PURE__ */ new Set();
   const antigravityLabels = /* @__PURE__ */ new Map();
   const registry = await readRegistry(opts.liftHome);
   const dismissed = new Set((registry.dismissedProjects ?? []).map((p) => resolve5(p)));
@@ -2351,7 +2414,39 @@ async function scanLocalProjects(opts) {
     const trimmed = ws.trim();
     if (!trimmed) continue;
     const resolved = resolve5(trimmed);
+    workspaceSet.add(resolved);
     byPath.set(resolved, "workspace");
+  }
+  const configEntries = await readAntigravityProjectConfigs(
+    opts.antigravityProjectConfigDir ?? getAntigravityProjectConfigDir()
+  );
+  const configCoveredPaths = /* @__PURE__ */ new Set();
+  const results = [];
+  for (const entry of configEntries) {
+    if (entry.path) {
+      configCoveredPaths.add(entry.path);
+    }
+    const source = entry.path && workspaceSet.has(entry.path) ? "workspace" : "antigravity";
+    if (entry.path && await isDir(entry.path)) {
+      const inspected = await inspectProjectConfig(entry.path, source);
+      results.push({
+        ...inspected,
+        id: entry.id,
+        name: entry.name,
+        configJsonPath: entry.configJsonPath
+      });
+    } else {
+      results.push({
+        id: entry.id,
+        path: entry.path,
+        name: entry.name,
+        hasProjectConfig: false,
+        inheritsGlobal: true,
+        detectedDirs: [],
+        source,
+        configJsonPath: entry.configJsonPath
+      });
+    }
   }
   const antigravityEntries = await readAntigravityRecentProjectEntries(
     opts.antigravityStorageDirs ?? getAntigravityStorageDirs()
@@ -2371,8 +2466,8 @@ async function scanLocalProjects(opts) {
     }
   }
   const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || void 0;
-  const results = [];
   for (const [projPath, source] of byPath.entries()) {
+    if (configCoveredPaths.has(projPath)) continue;
     const saved = registry.projectDetails?.[projPath];
     const customName = saved?.customName?.trim() || void 0;
     const antigravityLabel = antigravityLabels.get(projPath);
@@ -2388,6 +2483,7 @@ async function scanLocalProjects(opts) {
       const resolvedName = customName || antigravityLabel || saved?.name || basename3(projPath) || projPath;
       results.push(
         saved ? {
+          id: projPath,
           path: projPath,
           name: resolvedName,
           hasProjectConfig: saved.hasProjectConfig,
@@ -2395,6 +2491,7 @@ async function scanLocalProjects(opts) {
           detectedDirs: saved.detectedDirs,
           source
         } : {
+          id: projPath,
           path: projPath,
           name: resolvedName,
           hasProjectConfig: false,
@@ -2405,8 +2502,9 @@ async function scanLocalProjects(opts) {
       );
     }
   }
-  if (results.length > 0) {
-    await upsertProjectRegistry(opts.liftHome, results);
+  const withPaths = results.filter((r) => Boolean(r.path));
+  if (withPaths.length > 0) {
+    await upsertProjectRegistry(opts.liftHome, withPaths);
   }
   const priority = {
     workspace: 0,
@@ -2416,17 +2514,16 @@ async function scanLocalProjects(opts) {
   return results.sort((a, b) => {
     const pDiff = priority[a.source] - priority[b.source];
     if (pDiff !== 0) return pDiff;
-    if (a.source === "registered") {
-      return a.name.localeCompare(b.name);
-    }
-    return 0;
+    const nameDiff = a.name.localeCompare(b.name);
+    if (nameDiff !== 0) return nameDiff;
+    return a.id.localeCompare(b.id);
   });
 }
 
 // src/core/settings.ts
 import { execFile as execFile3 } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir as mkdir6, readFile as readFile8, writeFile as writeFile6 } from "node:fs/promises";
+import { mkdir as mkdir6, readFile as readFile8, writeFile as writeFile7 } from "node:fs/promises";
 import { dirname as dirname6, join as join7, resolve as resolve6 } from "node:path";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile3);
@@ -2472,7 +2569,7 @@ async function writeLiftSettings(liftHome, patch) {
   };
   const settingsPath = join7(liftHome, "settings.json");
   await mkdir6(dirname6(settingsPath), { recursive: true });
-  await writeFile6(settingsPath, `${JSON.stringify(next, null, 2)}
+  await writeFile7(settingsPath, `${JSON.stringify(next, null, 2)}
 `, "utf8");
   return next;
 }
@@ -3260,18 +3357,31 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         return { status: 200, body: { projects, registeredPath: resolved } };
       }
       case "/api/projects/rename": {
-        const rawPath = String(payload.path ?? "").trim();
-        if (!rawPath) {
-          return { status: 400, body: { error: "Missing project path" } };
+        const projectId = String(payload.id ?? "").trim();
+        const nextName = String(payload.name ?? "").trim();
+        if (!projectId) {
+          return { status: 400, body: { error: "Missing project id" } };
         }
-        const resolved = resolvePathWithTilde(homedir4(), rawPath);
-        const nextName = String(payload.name ?? "");
-        await renameProject(paths.liftHome, resolved, nextName);
+        if (!nextName) {
+          return { status: 400, body: { error: "Missing project name" } };
+        }
+        let renamed;
+        try {
+          renamed = await renameAntigravityProjectJson(paths.geminiHome, projectId, nextName);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = /not found/i.test(msg) ? 404 : 400;
+          return { status, body: { error: msg } };
+        }
         const projects = await scanLocalProjects({
           workspaceFolders: parseWorkspaceHints(payload),
           liftHome: paths.liftHome
         });
-        return { status: 200, body: { projects, renamedPath: resolved } };
+        const matched = projects.find((p) => p.id === renamed.id);
+        return {
+          status: 200,
+          body: { projects, renamedId: renamed.id, renamedPath: matched?.path ?? "" }
+        };
       }
       case "/api/projects/remove": {
         const rawPath = String(payload.path ?? "").trim();
@@ -3400,36 +3510,62 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           readMergedMcpConfigWithSource(mcpPaths),
           listDisabledMcps(paths.liftHome),
           readLocalSecrets(paths.liftHome),
-          projectDir ? (async () => {
+          (async () => {
+            const projectId = typeof payload.projectId === "string" && payload.projectId.trim() ? payload.projectId.trim() : null;
+            const cfgEntries = await readAntigravityProjectConfigs(
+              getAntigravityProjectConfigDir(paths.geminiHome)
+            );
+            const matchedCfg = projectId ? cfgEntries.find((c) => c.id === projectId) : void 0;
+            if (!projectDir) {
+              if (matchedCfg) {
+                return {
+                  id: matchedCfg.id,
+                  path: matchedCfg.path,
+                  name: matchedCfg.name,
+                  hasProjectConfig: false,
+                  inheritsGlobal: true,
+                  detectedDirs: [],
+                  source: "antigravity",
+                  configJsonPath: matchedCfg.configJsonPath
+                };
+              }
+              return null;
+            }
             const [reg, agEntries] = await Promise.all([
               readRegistry(paths.liftHome),
               readAntigravityRecentProjectEntries()
             ]);
             const saved = reg.projectDetails?.[projectDir];
             const agLabel = agEntries.find((e) => e.path === projectDir)?.label;
-            const customName = saved?.customName?.trim() || void 0;
+            const customName = matchedCfg?.name || saved?.customName?.trim() || void 0;
             const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || void 0;
-            if (existsSync2(projectDir)) {
-              return inspectProjectConfig(projectDir, "workspace", {
-                customName,
-                antigravityLabel: agLabel,
-                envProjectName
-              });
-            }
-            const fallbackName = customName || agLabel || saved?.name;
-            return saved ? {
+            const info = existsSync2(projectDir) ? await inspectProjectConfig(projectDir, "workspace", {
+              customName,
+              antigravityLabel: agLabel,
+              envProjectName
+            }) : saved ? {
+              id: projectDir,
               path: projectDir,
-              name: fallbackName || projectDir,
+              name: customName || agLabel || saved.name || projectDir,
               hasProjectConfig: saved.hasProjectConfig,
               inheritsGlobal: saved.inheritsGlobal,
               detectedDirs: saved.detectedDirs,
               source: saved.source
-            } : inspectProjectConfig(projectDir, "workspace", {
+            } : await inspectProjectConfig(projectDir, "workspace", {
               customName,
               antigravityLabel: agLabel,
               envProjectName
             });
-          })() : Promise.resolve(null)
+            if (matchedCfg) {
+              return {
+                ...info,
+                id: matchedCfg.id,
+                name: matchedCfg.name,
+                configJsonPath: matchedCfg.configJsonPath
+              };
+            }
+            return info;
+          })()
         ]);
         let bundle = null;
         if (projectDir) {
@@ -3802,7 +3938,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         return { status: 200, body: { ok: report.ok, report } };
       }
       case "/api/profiles/save": {
-        const name = String(payload.name ?? "").trim();
+        const rawName = String(payload.name ?? payload.projectName ?? "").trim();
+        const sanitizedName = rawName.replace(/\.\./g, "-").replace(/[/\\:*?"<>|]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").trim();
+        const name = sanitizedName;
         if (!name) return { status: 400, body: { error: "Missing profile name" } };
         const projectParam = typeof payload.project === "string" ? payload.project : null;
         let manifest;

@@ -10,10 +10,8 @@ import {
   moveMcp,
   movePlugin,
   moveSkill,
-  registerProject,
   removeMcp,
   removePlugin,
-  removeProject,
   renameProject,
   rescanProjects,
   saveMcpSecrets,
@@ -57,7 +55,7 @@ export function App() {
     autoUpdateWeekly: false,
   });
   const [version, setVersion] = useState<string>('0.1.0');
-  const [selectedProject, setSelectedProject] = useState<string | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>('skills');
   const [resources, setResources] = useState<ResourcesResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -65,8 +63,12 @@ export function App() {
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
 
   const prevActiveWorkspaceRef = useRef<string | null>(null);
-  const selectedProjectRef = useRef<string | null>(null);
-  selectedProjectRef.current = selectedProject;
+  const selectedProjectIdRef = useRef<string | null>(null);
+  selectedProjectIdRef.current = selectedProjectId;
+
+  const selectedProjectObj = projects.find((p) => p.id === selectedProjectId) ?? null;
+  const selectedProject = selectedProjectObj?.path || null;
+  const isPathlessProject = Boolean(selectedProjectObj && !selectedProjectObj.path);
 
   const t = MESSAGES[locale];
 
@@ -75,11 +77,14 @@ export function App() {
     setTimeout(() => setToast(null), 3200);
   }, []);
 
-  const loadResources = useCallback(async (project: string | null) => {
-    const data = await fetchResources(project);
-    setResources(data);
-    setLoadError(null);
-  }, []);
+  const loadResources = useCallback(
+    async (projectPath: string | null, projectId: string | null = null) => {
+      const data = await fetchResources(projectPath, projectId);
+      setResources(data);
+      setLoadError(null);
+    },
+    [],
+  );
 
   const syncActiveConversationProject = useCallback(async () => {
     try {
@@ -89,13 +94,17 @@ export function App() {
       const nextActive = data.activeWorkspace ?? null;
       if (nextActive !== prevActiveWorkspaceRef.current) {
         prevActiveWorkspaceRef.current = nextActive;
-        setSelectedProject(nextActive);
-        await loadResources(nextActive);
+        const matched = nextActive
+          ? data.projects.find((p) => p.path === nextActive)
+          : undefined;
+        const nextId = matched?.id ?? null;
+        setSelectedProjectId(nextId);
+        await loadResources(matched?.path || null, nextId);
         return;
       }
-      const currentSelected = selectedProjectRef.current;
-      if (currentSelected) {
-        const updatedProj = data.projects.find((p) => p.path === currentSelected);
+      const currentSelectedId = selectedProjectIdRef.current;
+      if (currentSelectedId) {
+        const updatedProj = data.projects.find((p) => p.id === currentSelectedId);
         if (updatedProj) {
           setResources((prev) => {
             if (!prev?.projectInfo || prev.projectInfo.name === updatedProj.name) {
@@ -129,11 +138,15 @@ export function App() {
         }
         const activeWs = init.activeWorkspace ?? null;
         prevActiveWorkspaceRef.current = activeWs;
-        const initialProject = init.hasHostWorkspace
-          ? activeWs
-          : (activeWs ?? init.projects[0]?.path ?? null);
-        setSelectedProject(initialProject);
-        await loadResources(initialProject);
+        const matchedActive = activeWs
+          ? init.projects.find((p) => p.path === activeWs)
+          : undefined;
+        const initialProj = init.hasHostWorkspace
+          ? matchedActive ?? null
+          : (matchedActive ?? init.projects[0] ?? null);
+        const initialId = initialProj?.id ?? null;
+        setSelectedProjectId(initialId);
+        await loadResources(initialProj?.path || null, initialId);
       } catch (err) {
         if (mounted) {
           const msg = err instanceof Error ? err.message : 'Failed to load Lift panel';
@@ -195,33 +208,22 @@ export function App() {
     };
   }, [syncActiveConversationProject]);
 
-  const handleSelectProject = async (project: string | null) => {
-    setSelectedProject(project);
+  const handleSelectProject = async (projectId: string | null) => {
+    setSelectedProjectId(projectId);
+    const target = projectId ? projects.find((p) => p.id === projectId) : undefined;
     try {
-      await loadResources(project);
+      await loadResources(target?.path || null, projectId);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to load resources', true);
     }
   };
 
-  const handleRegisterProject = async (path: string) => {
+  const handleRenameProject = async (id: string, name: string) => {
     try {
-      const data = await registerProject(path);
+      const data = await renameProject(id, name);
       setProjects(data.projects);
-      setSelectedProject(data.registeredPath);
-      await loadResources(data.registeredPath);
-      showToast(t.toastProjectAdded);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to add project', true);
-    }
-  };
-
-  const handleRenameProject = async (path: string, name: string) => {
-    try {
-      const data = await renameProject(path, name);
-      setProjects(data.projects);
-      if (selectedProject === data.renamedPath) {
-        await loadResources(data.renamedPath);
+      if (selectedProjectId === data.renamedId) {
+        await loadResources(data.renamedPath || null, data.renamedId);
       }
       showToast(t.toastProjectRenamed);
     } catch (err) {
@@ -229,37 +231,32 @@ export function App() {
     }
   };
 
-  const handleRemoveProject = async (path: string) => {
-    try {
-      const data = await removeProject(path);
-      setProjects(data.projects);
-      if (selectedProject === data.removedPath) {
-        const fallback = data.activeWorkspace ?? null;
-        setSelectedProject(fallback);
-        await loadResources(fallback);
-      }
-      showToast(t.toastProjectRemoved);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to remove project', true);
+  const handleSaveProfile = async () => {
+    if (!selectedProject || !selectedProjectObj) {
+      showToast(t.noFolderPathHint, true);
+      return;
     }
-  };
-
-  const handleSaveProfile = async (name: string) => {
     try {
-      await saveProfile({ name, project: selectedProject });
+      const res = await saveProfile({
+        projectName: selectedProjectObj.name,
+        project: selectedProject,
+      });
       const data = await rescanProjects();
       setProfiles(data.profiles);
-      showToast(`${t.saveBtn}: ${name}`);
+      showToast(`${t.saveBtn}: ${res.profile.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to save profile', true);
     }
   };
 
   const handleApplyProfile = async (name: string) => {
-    if (!selectedProject) return;
+    if (!selectedProject) {
+      showToast(t.noFolderPathHint, true);
+      return;
+    }
     try {
       await applyProfile({ name, project: selectedProject });
-      await loadResources(selectedProject);
+      await loadResources(selectedProject, selectedProjectId);
       showToast(`${t.applyBtn}: ${name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to apply profile', true);
@@ -293,6 +290,10 @@ export function App() {
   };
 
   const handleToggleSkill = async (skill: SkillResource) => {
+    if (isPathlessProject) {
+      showToast(t.noFolderPathHint, true);
+      return;
+    }
     try {
       await toggleSkill({
         name: skill.name,
@@ -301,7 +302,7 @@ export function App() {
         enable: !skill.enabled,
         path: skill.path,
       });
-      await loadResources(selectedProject);
+      await loadResources(selectedProject, selectedProjectId);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to toggle skill', true);
     }
@@ -311,13 +312,17 @@ export function App() {
     skill: SkillResource,
     nextMode: 'auto' | 'manual',
   ) => {
+    if (isPathlessProject) {
+      showToast(t.noFolderPathHint, true);
+      return;
+    }
     try {
       await setSkillInvocationMode({
         path: skill.path,
         mode: nextMode,
         writable: skill.writable,
       });
-      await loadResources(selectedProject);
+      await loadResources(selectedProject, selectedProjectId);
       showToast(`${t.toastModeUpdated}: ${skill.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to update skill mode', true);
@@ -325,22 +330,30 @@ export function App() {
   };
 
   const handleTogglePlugin = async (plugin: PluginResource) => {
+    if (isPathlessProject) {
+      showToast(t.noFolderPathHint, true);
+      return;
+    }
     try {
       await togglePlugin({
         name: plugin.name,
         path: plugin.path,
         enable: plugin.enabled === false,
       });
-      await loadResources(selectedProject);
+      await loadResources(selectedProject, selectedProjectId);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to toggle plugin', true);
     }
   };
 
   const handleRemovePlugin = async (plugin: PluginResource) => {
+    if (isPathlessProject) {
+      showToast(t.noFolderPathHint, true);
+      return;
+    }
     try {
       await removePlugin({ name: plugin.name, path: plugin.path });
-      await loadResources(selectedProject);
+      await loadResources(selectedProject, selectedProjectId);
       showToast(`${t.toastPluginRemoved}: ${plugin.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to remove plugin', true);
@@ -348,22 +361,30 @@ export function App() {
   };
 
   const handleToggleMcp = async (mcp: McpResource) => {
+    if (isPathlessProject) {
+      showToast(t.noFolderPathHint, true);
+      return;
+    }
     try {
       await toggleMcp({
         name: mcp.name,
         enable: !mcp.enabled,
         configPath: mcp.configPath,
       });
-      await loadResources(selectedProject);
+      await loadResources(selectedProject, selectedProjectId);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to toggle MCP', true);
     }
   };
 
   const handleRemoveMcp = async (mcp: McpResource) => {
+    if (isPathlessProject) {
+      showToast(t.noFolderPathHint, true);
+      return;
+    }
     try {
       await removeMcp({ name: mcp.name, configPath: mcp.configPath });
-      await loadResources(selectedProject);
+      await loadResources(selectedProject, selectedProjectId);
       showToast(`${t.toastMcpRemoved}: ${mcp.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to remove MCP', true);
@@ -371,6 +392,10 @@ export function App() {
   };
 
   const handleMoveSkill = async (skill: SkillResource, toScope: ResourceScope) => {
+    if (isPathlessProject) {
+      showToast(t.noFolderPathHint, true);
+      return;
+    }
     try {
       await moveSkill({
         name: skill.name,
@@ -378,7 +403,7 @@ export function App() {
         toScope,
         project: selectedProject,
       });
-      await loadResources(selectedProject);
+      await loadResources(selectedProject, selectedProjectId);
       showToast(toScope === 'project' ? t.toastMovedToProject : t.toastMovedToGlobal);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to move skill', true);
@@ -386,6 +411,10 @@ export function App() {
   };
 
   const handleMovePlugin = async (plugin: PluginResource, toScope: ResourceScope) => {
+    if (isPathlessProject) {
+      showToast(t.noFolderPathHint, true);
+      return;
+    }
     try {
       await movePlugin({
         name: plugin.name,
@@ -393,7 +422,7 @@ export function App() {
         toScope,
         project: selectedProject,
       });
-      await loadResources(selectedProject);
+      await loadResources(selectedProject, selectedProjectId);
       showToast(toScope === 'project' ? t.toastMovedToProject : t.toastMovedToGlobal);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to move plugin', true);
@@ -401,6 +430,10 @@ export function App() {
   };
 
   const handleMoveMcp = async (mcp: McpResource, toScope: ResourceScope) => {
+    if (isPathlessProject) {
+      showToast(t.noFolderPathHint, true);
+      return;
+    }
     if (!mcp.configPath) return;
     try {
       await moveMcp({
@@ -409,7 +442,7 @@ export function App() {
         toScope,
         project: selectedProject,
       });
-      await loadResources(selectedProject);
+      await loadResources(selectedProject, selectedProjectId);
       showToast(toScope === 'project' ? t.toastMovedToProject : t.toastMovedToGlobal);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to move MCP', true);
@@ -417,9 +450,13 @@ export function App() {
   };
 
   const handleSaveSecrets = async (env: Record<string, string>) => {
+    if (isPathlessProject) {
+      showToast(t.noFolderPathHint, true);
+      return;
+    }
     try {
       await saveMcpSecrets({ project: selectedProject, env });
-      await loadResources(selectedProject);
+      await loadResources(selectedProject, selectedProjectId);
       showToast(t.toastSecretsSaved);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to save secrets', true);
@@ -430,7 +467,7 @@ export function App() {
     if (!selectedProject) return;
     try {
       await exportBundle({ project: selectedProject });
-      await loadResources(selectedProject);
+      await loadResources(selectedProject, selectedProjectId);
       showToast(t.toastBundleExported);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to export bundle', true);
@@ -446,7 +483,7 @@ export function App() {
       additive,
       allowMissingEnv: true,
     });
-    await loadResources(selectedProject);
+    await loadResources(selectedProject, selectedProjectId);
     showToast(res.ok ? t.syncComplete : t.syncWarnings, !res.ok);
     return res.report;
   };
@@ -455,15 +492,10 @@ export function App() {
     <div className="panel-layout">
       <Sidebar
         projects={projects}
-        profiles={profiles}
-        selectedProject={selectedProject}
+        selectedProjectId={selectedProjectId}
         t={t}
         onSelectProject={handleSelectProject}
-        onRegisterProject={handleRegisterProject}
         onRenameProject={handleRenameProject}
-        onRemoveProject={handleRemoveProject}
-        onSaveProfile={handleSaveProfile}
-        onApplyProfile={handleApplyProfile}
       />
 
       <main className="panel-main">
@@ -480,8 +512,10 @@ export function App() {
                   : `${t.projectConfigBadge} (${resources.projectInfo.detectedDirs.join(', ')})`}
               </span>
             </div>
-            {resources.projectInfo.inheritsGlobal && (
-              <div className="context-banner-desc">{t.inheritsGlobalHint}</div>
+            {(isPathlessProject || resources.projectInfo.inheritsGlobal) && (
+              <div className="context-banner-desc">
+                {isPathlessProject ? t.noFolderPathHint : t.inheritsGlobalHint}
+              </div>
             )}
           </div>
         )}
@@ -596,16 +630,20 @@ export function App() {
             <CommandsTab
               selectedProject={selectedProject}
               t={t}
-              onRefresh={() => loadResources(selectedProject)}
+              onRefresh={() => loadResources(selectedProject, selectedProjectId)}
               onNotify={showToast}
             />
           ) : activeTab === 'sync' ? (
             <SyncRemoteTab
               selectedProject={selectedProject}
+              selectedProjectName={selectedProjectObj?.name ?? null}
               bundle={resources.bundle}
+              profiles={profiles}
               t={t}
               onExportBundle={handleExportBundle}
               onSyncBundle={handleSyncBundle}
+              onSaveProfile={handleSaveProfile}
+              onApplyProfile={handleApplyProfile}
             />
           ) : (
             <SettingsTab
