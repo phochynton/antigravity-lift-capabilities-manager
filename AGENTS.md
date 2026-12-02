@@ -22,3 +22,9 @@ npm run build     # Compile TypeScript, build web UI into sidecars/panel/, and b
 3. **Context Budget Integrity**: Never double-count plugin-bundled Skills or MCPs in total Context Budget calculations. Always sort Context Budget breakdowns and capability lists descending by token usage.
 4. **System-Layer Isolation**: Never expose or attempt to mutate `/opt/antigravity/` read-only system resources in user-facing management views.
 5. **Global Disable Safety**: Any UI action that disables a `Global` capability must warn the user that it affects all projects.
+
+## Branching & Release Workflow
+
+- **`develop`**: Active development and experimental branch. Work on new features/fixes here first.
+- **`main`**: Ready-to-install stable release branch (must always include built `sidecars/panel/` artifacts, source, `tests/`, and documentation—never strip `tests/` or docs from `main`). Merge from `develop` into `main` only after `npm test` and `npm run build` pass.
+
