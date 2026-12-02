@@ -8,6 +8,7 @@ import {
   FileText,
   FolderGit2,
   Globe,
+  Power,
   Terminal,
   X,
 } from 'lucide-react';
@@ -194,7 +195,7 @@ export function SkillsTab({
               <h3 className="card-title">{skill.name}</h3>
               <div className="badge-row">
                 <span className="badge accent">{originLabel(skill)}</span>
-                <span className={`badge ${mode === 'auto' ? 'success' : 'warning'}`}>
+                <span className={`badge ${mode === 'auto' ? 'warning' : 'success'}`}>
                   {mode === 'auto' ? t.skillModeAuto : t.skillModeManual}
                 </span>
                 {canToggleEnable && (
@@ -210,13 +211,14 @@ export function SkillsTab({
               </div>
             </div>
           </button>
-          {canToggleEnable && (
+          {canSwitchMode && (
             <button
               type="button"
-              className={`switch ${skill.enabled ? 'on' : ''}`}
+              className={`switch ${mode === 'manual' ? 'mode-manual' : 'mode-auto'}`}
               disabled={busyKey === key}
-              onClick={() => handleToggleClick(skill)}
-              aria-label={`Toggle ${skill.name}`}
+              onClick={() => handleModeChange(skill, mode === 'auto' ? 'manual' : 'auto')}
+              aria-label={`${skill.name}: ${mode === 'auto' ? t.switchToManual : t.switchToAuto}`}
+              title={mode === 'auto' ? t.switchToManual : t.switchToAuto}
             >
               <span className="switch-thumb" />
             </button>
@@ -258,22 +260,15 @@ export function SkillsTab({
             {skill.description && <div className="card-desc">{skill.description}</div>}
 
             <div className="card-actions">
-              {canSwitchMode ? (
+              {canToggleEnable ? (
                 <button
                   type="button"
                   className="btn btn-sm"
                   disabled={busyKey === key}
-                  onClick={() => handleModeChange(skill, mode === 'auto' ? 'manual' : 'auto')}
+                  onClick={() => handleToggleClick(skill)}
                 >
-                  {mode === 'auto' ? (
-                    <>
-                      <Terminal size={12} aria-hidden="true" /> {t.switchToManual}
-                    </>
-                  ) : (
-                    <>
-                      <Bot size={12} aria-hidden="true" /> {t.switchToAuto}
-                    </>
-                  )}
+                  <Power size={12} aria-hidden="true" />{' '}
+                  {skill.enabled ? t.disableSkillBtn : t.enableSkillBtn}
                 </button>
               ) : (
                 <span className="readonly-note">

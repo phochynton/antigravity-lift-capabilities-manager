@@ -78,6 +78,8 @@ export interface Messages {
   previewSkillMd: string;
   switchToManual: string;
   switchToAuto: string;
+  disableSkillBtn: string;
+  enableSkillBtn: string;
   noSkillsInFilter: string;
   noPlugins: string;
   installed: string;
@@ -247,6 +249,8 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     previewSkillMd: '檢視 SKILL.md',
     switchToManual: '改為手動指令 (/)',
     switchToAuto: '改為自動觸發',
+    disableSkillBtn: '停用',
+    enableSkillBtn: '啟用',
     noSkillsInFilter: '此分類下沒有找到符合的 Skill。',
     noPlugins: '尚未安裝任何使用者外掛。',
     installed: '已安裝',
@@ -411,6 +415,8 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     previewSkillMd: '查看 SKILL.md',
     switchToManual: '改为手动指令 (/)',
     switchToAuto: '改为自动触发',
+    disableSkillBtn: '停用',
+    enableSkillBtn: '启用',
     noSkillsInFilter: '此分类下未找到匹配的 Skill。',
     noPlugins: '尚未安装任何用户插件。',
     installed: '已安装',
@@ -575,6 +581,8 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     previewSkillMd: 'Preview SKILL.md',
     switchToManual: 'Set Manual (/cmd)',
     switchToAuto: 'Set Auto-invoked',
+    disableSkillBtn: 'Disable',
+    enableSkillBtn: 'Enable',
     noSkillsInFilter: 'No skills found in this category.',
     noPlugins: 'No user-installed plugins detected.',
     installed: 'Installed',

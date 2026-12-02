@@ -661,6 +661,25 @@ select {
   background: var(--success);
 }
 
+.switch.mode-auto {
+  background: var(--warning-soft);
+  border-color: rgba(251, 191, 36, 0.5);
+}
+
+.switch.mode-auto .switch-thumb {
+  background: var(--warning);
+}
+
+.switch.mode-manual {
+  background: var(--success-soft);
+  border-color: rgba(56, 211, 153, 0.5);
+}
+
+.switch.mode-manual .switch-thumb {
+  transform: translateX(16px);
+  background: var(--success);
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
