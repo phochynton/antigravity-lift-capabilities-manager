@@ -278,5 +278,37 @@ describe('Plugin Inspector & MCP Manager', () => {
         }),
       ).rejects.toThrow(/already exists/i);
     });
+
+    it('resolvePluginRoots and resolveMcpConfigPaths use AGY2 native paths only (with env override)', async () => {
+      const { resolvePluginRoots } = await import('../../src/core/plugins.js');
+      const { resolveMcpConfigPaths } = await import('../../src/core/mcp.js');
+      const root = makeTempDir('lift-agy2-roots-');
+      const geminiHome = join(root, 'gemini');
+      const projectDir = join(root, 'proj');
+      const customPlugins = join(root, 'custom-plugins');
+      const customMcp = join(root, 'custom_mcp.json');
+
+      const pluginRoots = await resolvePluginRoots({ geminiHome, projectDir });
+      expect(pluginRoots).toContain(join(projectDir, '.agents', 'plugins'));
+      expect(pluginRoots).toContain(join(geminiHome, 'config', 'plugins'));
+      expect(pluginRoots).not.toContain(join(geminiHome, 'plugins'));
+      expect(pluginRoots).not.toContain('/opt/antigravity/plugins');
+
+      const pluginRootsWithEnv = await resolvePluginRoots({
+        geminiHome,
+        projectDir,
+        envPluginsRoot: customPlugins,
+      });
+      expect(pluginRootsWithEnv).toContain(customPlugins);
+
+      const mcpPaths = resolveMcpConfigPaths(geminiHome, projectDir);
+      expect(mcpPaths).toEqual([join(geminiHome, 'config', 'mcp_config.json')]);
+
+      const mcpPathsWithEnv = resolveMcpConfigPaths(geminiHome, projectDir, customMcp);
+      expect(mcpPathsWithEnv).toEqual([
+        join(geminiHome, 'config', 'mcp_config.json'),
+        customMcp,
+      ]);
+    });
   });
 });

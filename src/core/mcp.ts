@@ -405,17 +405,16 @@ export async function moveMcpServer(opts: {
 
 export function resolveMcpConfigPaths(
   geminiHome: string,
-  projectDir?: string,
+  _projectDir?: string,
+  envMcpConfigPath?: string,
 ): string[] {
-  const paths: string[] = [];
-  if (projectDir) {
-    paths.push(join(projectDir, '.agents', 'mcp_config.json'));
-    paths.push(join(projectDir, '.mcp.json'));
+  const paths: string[] = [join(geminiHome, 'config', 'mcp_config.json')];
+  if (envMcpConfigPath && envMcpConfigPath.trim()) {
+    const trimmed = envMcpConfigPath.trim();
+    if (!paths.includes(trimmed)) {
+      paths.push(trimmed);
+    }
   }
-  paths.push(join(geminiHome, 'antigravity', 'mcp_config.json'));
-  paths.push(join(geminiHome, 'antigravity-cli', 'mcp_config.json'));
-  paths.push(join(geminiHome, 'config', 'mcp_config.json'));
-  paths.push(join(geminiHome, 'mcp_config.json'));
   return paths;
 }
 

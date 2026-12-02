@@ -148,8 +148,6 @@ export async function resolvePluginRoots(opts: {
   }
   roots.push(join(opts.geminiHome, 'config', 'plugins'));
   roots.push(...(await readPluginsJsonEntries(join(opts.geminiHome, 'config', 'plugins.json'))));
-  roots.push(join(opts.geminiHome, 'plugins'));
-  roots.push(DEFAULT_PLUGINS_ROOT);
 
   return Array.from(new Set(roots));
 }
