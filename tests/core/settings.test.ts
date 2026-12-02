@@ -72,4 +72,35 @@ describe('Lift Settings & Weekly Auto-Update', () => {
       ),
     ).toBe(true);
   });
+
+  it('persists theme, fontSize, and dismissedHistoryPaths with defaults and validation', async () => {
+    const liftHome = makeTempDir();
+    const initial = await readLiftSettings(liftHome);
+    expect(initial.theme).toBe('auto');
+    expect(initial.fontSize).toBe('md');
+    expect(initial.dismissedHistoryPaths).toBeUndefined();
+
+    const updated = await writeLiftSettings(liftHome, {
+      theme: 'light',
+      fontSize: 'lg',
+      dismissedHistoryPaths: ['/tmp/old-proj', '/tmp/old-proj'],
+    });
+    expect(updated.theme).toBe('light');
+    expect(updated.fontSize).toBe('lg');
+    expect(updated.dismissedHistoryPaths).toEqual(['/tmp/old-proj']);
+
+    const reloaded = await readLiftSettings(liftHome);
+    expect(reloaded).toEqual(updated);
+
+    // Invalid values fall back to safe defaults
+    writeFileSync(
+      join(liftHome, 'settings.json'),
+      JSON.stringify({ locale: 'en', theme: 'neon', fontSize: 'xl', dismissedHistoryPaths: [123, '/tmp/ok'] }),
+      'utf8',
+    );
+    const sanitized = await readLiftSettings(liftHome);
+    expect(sanitized.theme).toBe('auto');
+    expect(sanitized.fontSize).toBe('md');
+    expect(sanitized.dismissedHistoryPaths).toEqual(['/tmp/ok']);
+  });
 });

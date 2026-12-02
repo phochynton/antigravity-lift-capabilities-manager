@@ -99,4 +99,43 @@ describe('Lift local state', () => {
     await expect(readRegistry(home)).rejects.toThrow(/Malformed JSON/);
     expect(readFileSync(regPath, 'utf8')).toBe('{broken json');
   });
+
+  it('retries atomicWriteJson up to 3 times on EPERM/EBUSY and cleans up temp file on permanent failure', async () => {
+    const { readdirSync } = await import('node:fs');
+    const { atomicWriteJson } = await import('../../src/core/state.js');
+    const home = makeTempHome();
+    const target = join(home, 'retry.json');
+
+    let attempts = 0;
+    await atomicWriteJson(
+      target,
+      { ok: true },
+      undefined,
+      async (from, to) => {
+        attempts++;
+        if (attempts <= 2) {
+          const err = new Error('EPERM') as NodeJS.ErrnoException;
+          err.code = attempts === 1 ? 'EPERM' : 'EBUSY';
+          throw err;
+        }
+        const { rename } = await import('node:fs/promises');
+        await rename(from, to);
+      },
+    );
+    expect(attempts).toBe(3);
+    expect(JSON.parse(readFileSync(target, 'utf8'))).toEqual({ ok: true });
+    expect(readdirSync(home).filter((f) => f.startsWith('.tmp-'))).toEqual([]);
+
+    let failAttempts = 0;
+    await expect(
+      atomicWriteJson(target, { ok: false }, undefined, async () => {
+        failAttempts++;
+        const err = new Error('EPERM persistent') as NodeJS.ErrnoException;
+        err.code = 'EPERM';
+        throw err;
+      }),
+    ).rejects.toThrow(/EPERM persistent/);
+    expect(failAttempts).toBe(4); // 1 initial + 3 retries
+    expect(readdirSync(home).filter((f) => f.startsWith('.tmp-'))).toEqual([]);
+  });
 });

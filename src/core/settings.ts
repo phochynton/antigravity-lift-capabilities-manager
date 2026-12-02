@@ -8,10 +8,15 @@ import type { SupportedLocale } from './i18n.js';
 const execFileAsync = promisify(execFile);
 
 export type LocalePreference = 'auto' | SupportedLocale;
+export type ThemePreference = 'auto' | 'light' | 'dark';
+export type FontSizePreference = 'sm' | 'md' | 'lg';
 
 export interface LiftSettings {
   locale: LocalePreference;
   autoUpdateWeekly: boolean;
+  theme: ThemePreference;
+  fontSize: FontSizePreference;
+  dismissedHistoryPaths?: string[];
   lastUpdateCheckAt?: string;
   lastUpdateStatus?: 'up-to-date' | 'update-available' | 'updated' | 'error';
   lastUpdateMessage?: string;
@@ -31,6 +36,8 @@ export interface UpdateCheckResult {
 const DEFAULT_SETTINGS: LiftSettings = {
   locale: 'auto',
   autoUpdateWeekly: false,
+  theme: 'auto',
+  fontSize: 'md',
 };
 
 const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -39,14 +46,38 @@ function isValidLocalePref(value: unknown): value is LocalePreference {
   return value === 'auto' || value === 'zh-TW' || value === 'zh-CN' || value === 'en';
 }
 
+function isValidThemePref(value: unknown): value is ThemePreference {
+  return value === 'auto' || value === 'light' || value === 'dark';
+}
+
+function isValidFontSizePref(value: unknown): value is FontSizePreference {
+  return value === 'sm' || value === 'md' || value === 'lg';
+}
+
+function sanitizeDismissedPaths(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const cleaned = Array.from(
+    new Set(
+      value
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim()),
+    ),
+  );
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 export async function readLiftSettings(liftHome: string): Promise<LiftSettings> {
   const settingsPath = join(liftHome, 'settings.json');
   try {
     const raw = await readFile(settingsPath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<LiftSettings>;
+    const dismissedHistoryPaths = sanitizeDismissedPaths(parsed.dismissedHistoryPaths);
     return {
       locale: isValidLocalePref(parsed.locale) ? parsed.locale : 'auto',
       autoUpdateWeekly: Boolean(parsed.autoUpdateWeekly),
+      theme: isValidThemePref(parsed.theme) ? parsed.theme : 'auto',
+      fontSize: isValidFontSizePref(parsed.fontSize) ? parsed.fontSize : 'md',
+      ...(dismissedHistoryPaths ? { dismissedHistoryPaths } : {}),
       lastUpdateCheckAt:
         typeof parsed.lastUpdateCheckAt === 'string' ? parsed.lastUpdateCheckAt : undefined,
       lastUpdateStatus:
@@ -79,20 +110,37 @@ export async function writeLiftSettings(
   patch: Partial<LiftSettings>,
 ): Promise<LiftSettings> {
   const current = await readLiftSettings(liftHome);
+  const nextDismissed =
+    patch.dismissedHistoryPaths !== undefined
+      ? sanitizeDismissedPaths(patch.dismissedHistoryPaths)
+      : current.dismissedHistoryPaths;
   const next: LiftSettings = {
     ...current,
     ...patch,
     locale: patch.locale !== undefined && isValidLocalePref(patch.locale) ? patch.locale : current.locale,
     autoUpdateWeekly:
       patch.autoUpdateWeekly !== undefined ? Boolean(patch.autoUpdateWeekly) : current.autoUpdateWeekly,
+    theme: patch.theme !== undefined && isValidThemePref(patch.theme) ? patch.theme : current.theme,
+    fontSize:
+      patch.fontSize !== undefined && isValidFontSizePref(patch.fontSize)
+        ? patch.fontSize
+        : current.fontSize,
   };
+  if (nextDismissed) {
+    next.dismissedHistoryPaths = nextDismissed;
+  } else {
+    delete next.dismissedHistoryPaths;
+  }
   const settingsPath = join(liftHome, 'settings.json');
   await mkdir(dirname(settingsPath), { recursive: true });
   await writeFile(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
   return next;
 }
 
-export function isWeeklyUpdateDue(settings: LiftSettings, nowMs = Date.now()): boolean {
+export function isWeeklyUpdateDue(
+  settings: Pick<LiftSettings, 'autoUpdateWeekly' | 'lastUpdateCheckAt'>,
+  nowMs = Date.now(),
+): boolean {
   if (!settings.autoUpdateWeekly) return false;
   if (!settings.lastUpdateCheckAt) return true;
   const parsed = Date.parse(settings.lastUpdateCheckAt);

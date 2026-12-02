@@ -46,10 +46,17 @@ async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
   }
 }
 
-async function atomicWriteJson(
+function isRetryableRenameError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null || !('code' in err)) return false;
+  const code = (err as NodeJS.ErrnoException).code;
+  return code === 'EPERM' || code === 'EBUSY';
+}
+
+export async function atomicWriteJson(
   filePath: string,
   data: unknown,
   mode?: number,
+  renameFn: (oldPath: string, newPath: string) => Promise<void> = rename,
 ): Promise<void> {
   const dir = dirname(filePath);
   await mkdir(dir, { recursive: true });
@@ -63,7 +70,19 @@ async function atomicWriteJson(
     if (mode !== undefined) {
       await chmod(tmpPath, mode);
     }
-    await rename(tmpPath, filePath);
+    const maxRetries = 3;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await renameFn(tmpPath, filePath);
+        break;
+      } catch (err) {
+        if (attempt < maxRetries && isRetryableRenameError(err)) {
+          await new Promise((r) => setTimeout(r, 50));
+          continue;
+        }
+        throw err;
+      }
+    }
   } catch (err) {
     await unlink(tmpPath).catch(() => {});
     throw err;
