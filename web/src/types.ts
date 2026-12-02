@@ -4,12 +4,14 @@ export type SkillInvocationMode = 'auto' | 'manual' | 'builtin';
 export type SkillOrigin = 'project' | 'global' | 'builtin' | 'plugin' | 'workflow';
 
 export interface ProjectInfo {
+  id: string;
   path: string;
   name: string;
   hasProjectConfig: boolean;
   inheritsGlobal: boolean;
   detectedDirs: string[];
   source: 'workspace' | 'antigravity' | 'registered';
+  configJsonPath?: string;
 }
 
 export interface SkillResource {

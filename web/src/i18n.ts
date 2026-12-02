@@ -12,15 +12,20 @@ export interface Messages {
   addBtn: string;
   renameProjectTitle: string;
   renameProjectPlaceholder: string;
+  renameProjectWarning: string;
   toastProjectRenamed: string;
   removeProjectTitle: string;
   toastProjectRemoved: string;
+  expandProjects: string;
+  collapseProjects: string;
   profiles: string;
   saveProfilePlaceholder: string;
+  saveCurrentProjectProfile: string;
   saveBtn: string;
   applyBtn: string;
   noProjects: string;
   noProfiles: string;
+  noFolderPathHint: string;
   inheritsGlobalBadge: string;
   inheritsGlobalHint: string;
   projectConfigBadge: string;
@@ -146,17 +151,22 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     addProject: '手動加入專案',
     addProjectPlaceholder: '/path/to/project',
     addBtn: '加入',
-    renameProjectTitle: '自訂專案名稱',
-    renameProjectPlaceholder: '輸入自訂專案名稱（留空恢復預設）',
+    renameProjectTitle: '更改專案名稱',
+    renameProjectPlaceholder: '輸入新的專案名稱',
+    renameProjectWarning: '警告：這將直接修改 Antigravity 專案設定檔（config/projects）中的 name 欄位。確定要更改嗎？',
     toastProjectRenamed: '已更新專案名稱',
     removeProjectTitle: '從列表移除專案',
     toastProjectRemoved: '已移除專案',
+    expandProjects: '展開全部',
+    collapseProjects: '收起',
     profiles: '設定檔 (Profiles)',
     saveProfilePlaceholder: '設定檔名稱',
+    saveCurrentProjectProfile: '儲存目前專案為設定檔',
     saveBtn: '儲存',
     applyBtn: '套用',
     noProjects: '尚未偵測到專案',
     noProfiles: '尚無已儲存的設定檔',
+    noFolderPathHint: '此專案目前沒有本地資料夾路徑，僅可檢視全域繼承狀態，無法寫入專案設定。',
     inheritsGlobalBadge: '繼承全域設定',
     inheritsGlobalHint: '此專案無獨立設定目錄（.agents / .gemini），目前直接套用全域設定。',
     projectConfigBadge: '獨立專案設定',
@@ -277,17 +287,22 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     addProject: '手动添加项目',
     addProjectPlaceholder: '/path/to/project',
     addBtn: '添加',
-    renameProjectTitle: '自定义项目名称',
-    renameProjectPlaceholder: '输入自定义项目名称（留空恢复默认）',
+    renameProjectTitle: '更改项目名称',
+    renameProjectPlaceholder: '输入新的项目名称',
+    renameProjectWarning: '警告：这将直接修改 Antigravity 项目配置文件（config/projects）中的 name 字段。确定要更改吗？',
     toastProjectRenamed: '已更新项目名称',
     removeProjectTitle: '从列表移除项目',
     toastProjectRemoved: '已移除项目',
+    expandProjects: '展开全部',
+    collapseProjects: '收起',
     profiles: '配置文件 (Profiles)',
     saveProfilePlaceholder: '配置文件名称',
+    saveCurrentProjectProfile: '保存当前项目为配置文件',
     saveBtn: '保存',
     applyBtn: '应用',
     noProjects: '尚未检测到项目',
     noProfiles: '暂无已保存的配置文件',
+    noFolderPathHint: '此项目当前没有本地文件夹路径，仅可查看全局继承状态，无法写入项目配置。',
     inheritsGlobalBadge: '继承全局配置',
     inheritsGlobalHint: '此项目无独立配置目录（.agents / .gemini），当前直接继承全局配置。',
     projectConfigBadge: '独立项目配置',
@@ -408,17 +423,22 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     addProject: 'Add project path',
     addProjectPlaceholder: '/path/to/project',
     addBtn: 'Add',
-    renameProjectTitle: 'Rename project',
-    renameProjectPlaceholder: 'Custom project name (blank to reset)',
+    renameProjectTitle: 'Change project name',
+    renameProjectPlaceholder: 'Enter new project name',
+    renameProjectWarning: 'Warning: This directly modifies the name field in Antigravity project config JSON (config/projects). Continue?',
     toastProjectRenamed: 'Project name updated',
     removeProjectTitle: 'Remove project from list',
     toastProjectRemoved: 'Project removed',
+    expandProjects: 'Show all',
+    collapseProjects: 'Collapse',
     profiles: 'Profiles',
     saveProfilePlaceholder: 'profile-name',
+    saveCurrentProjectProfile: 'Save current project as profile',
     saveBtn: 'Save',
     applyBtn: 'Apply',
     noProjects: 'No projects detected',
     noProfiles: 'No saved profiles',
+    noFolderPathHint: 'This project has no local folder path; only inherited global status can be viewed.',
     inheritsGlobalBadge: 'Inherits Global',
     inheritsGlobalHint: 'No project-level (.agents / .gemini) config directory found; inheriting Global settings.',
     projectConfigBadge: 'Project Config',

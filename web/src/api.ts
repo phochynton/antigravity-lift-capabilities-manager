@@ -145,11 +145,11 @@ export async function registerProject(
 }
 
 export async function renameProject(
-  path: string,
+  id: string,
   name: string,
-): Promise<{ projects: ProjectInfo[]; renamedPath: string }> {
+): Promise<{ projects: ProjectInfo[]; renamedId: string; renamedPath: string }> {
   const ctx = await getHostWorkspaceContext();
-  return postApi('/api/projects/rename', { path, name, ...ctx });
+  return postApi('/api/projects/rename', { id, name, ...ctx });
 }
 
 export async function removeProject(
@@ -185,8 +185,14 @@ export async function applyUpdate(): Promise<{
   return postApi('/api/update/apply', {});
 }
 
-export async function fetchResources(project: string | null): Promise<ResourcesResponse> {
-  return postApi('/api/resources', { project: project ?? 'global' });
+export async function fetchResources(
+  project: string | null,
+  projectId?: string | null,
+): Promise<ResourcesResponse> {
+  return postApi('/api/resources', {
+    project: project ?? 'global',
+    projectId: projectId ?? null,
+  });
 }
 
 export async function fetchSkillContent(params: {
@@ -282,7 +288,8 @@ export async function syncBundle(params: {
 }
 
 export async function saveProfile(params: {
-  name: string;
+  name?: string;
+  projectName?: string;
   description?: string;
   project: string | null;
 }): Promise<{ ok: boolean; profile: LiftProfile }> {
