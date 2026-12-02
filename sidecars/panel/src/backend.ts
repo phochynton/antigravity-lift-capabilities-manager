@@ -36,8 +36,11 @@ import {
   togglePlugin,
 } from '../../../src/core/plugins.js';
 import {
+  getAntigravityProjectConfigDir,
   inspectProjectConfig,
+  readAntigravityProjectConfigs,
   readAntigravityRecentProjectEntries,
+  renameAntigravityProjectJson,
   scanLocalProjects,
   uriToLocalPath,
 } from '../../../src/core/projects.js';
@@ -387,18 +390,31 @@ export async function dispatchApi(
       }
 
       case '/api/projects/rename': {
-        const rawPath = String(payload.path ?? '').trim();
-        if (!rawPath) {
-          return { status: 400, body: { error: 'Missing project path' } };
+        const projectId = String(payload.id ?? '').trim();
+        const nextName = String(payload.name ?? '').trim();
+        if (!projectId) {
+          return { status: 400, body: { error: 'Missing project id' } };
         }
-        const resolved = resolvePathWithTilde(homedir(), rawPath);
-        const nextName = String(payload.name ?? '');
-        await renameProject(paths.liftHome, resolved, nextName);
+        if (!nextName) {
+          return { status: 400, body: { error: 'Missing project name' } };
+        }
+        let renamed: { id: string; name: string; configJsonPath: string };
+        try {
+          renamed = await renameAntigravityProjectJson(paths.geminiHome, projectId, nextName);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = /not found/i.test(msg) ? 404 : 400;
+          return { status, body: { error: msg } };
+        }
         const projects = await scanLocalProjects({
           workspaceFolders: parseWorkspaceHints(payload),
           liftHome: paths.liftHome,
         });
-        return { status: 200, body: { projects, renamedPath: resolved } };
+        const matched = projects.find((p) => p.id === renamed.id);
+        return {
+          status: 200,
+          body: { projects, renamedId: renamed.id, renamedPath: matched?.path ?? '' },
+        };
       }
 
       case '/api/projects/remove': {
@@ -564,41 +580,75 @@ export async function dispatchApi(
           readMergedMcpConfigWithSource(mcpPaths),
           listDisabledMcps(paths.liftHome),
           readLocalSecrets(paths.liftHome),
-          projectDir
-            ? (async () => {
-                const [reg, agEntries] = await Promise.all([
-                  readRegistry(paths.liftHome),
-                  readAntigravityRecentProjectEntries(),
-                ]);
-                const saved = reg.projectDetails?.[projectDir];
-                const agLabel = agEntries.find((e) => e.path === projectDir)?.label;
-                const customName = saved?.customName?.trim() || undefined;
-                const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || undefined;
+          (async () => {
+            const projectId =
+              typeof payload.projectId === 'string' && payload.projectId.trim()
+                ? payload.projectId.trim()
+                : null;
+            const cfgEntries = await readAntigravityProjectConfigs(
+              getAntigravityProjectConfigDir(paths.geminiHome),
+            );
+            const matchedCfg = projectId
+              ? cfgEntries.find((c) => c.id === projectId)
+              : undefined;
 
-                if (existsSync(projectDir)) {
-                  return inspectProjectConfig(projectDir, 'workspace', {
+            if (!projectDir) {
+              if (matchedCfg) {
+                return {
+                  id: matchedCfg.id,
+                  path: matchedCfg.path,
+                  name: matchedCfg.name,
+                  hasProjectConfig: false,
+                  inheritsGlobal: true,
+                  detectedDirs: [],
+                  source: 'antigravity' as const,
+                  configJsonPath: matchedCfg.configJsonPath,
+                };
+              }
+              return null;
+            }
+
+            const [reg, agEntries] = await Promise.all([
+              readRegistry(paths.liftHome),
+              readAntigravityRecentProjectEntries(),
+            ]);
+            const saved = reg.projectDetails?.[projectDir];
+            const agLabel = agEntries.find((e) => e.path === projectDir)?.label;
+            const customName = matchedCfg?.name || saved?.customName?.trim() || undefined;
+            const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || undefined;
+
+            const info = existsSync(projectDir)
+              ? await inspectProjectConfig(projectDir, 'workspace', {
+                  customName,
+                  antigravityLabel: agLabel,
+                  envProjectName,
+                })
+              : saved
+                ? {
+                    id: projectDir,
+                    path: projectDir,
+                    name: customName || agLabel || saved.name || projectDir,
+                    hasProjectConfig: saved.hasProjectConfig,
+                    inheritsGlobal: saved.inheritsGlobal,
+                    detectedDirs: saved.detectedDirs,
+                    source: saved.source,
+                  }
+                : await inspectProjectConfig(projectDir, 'workspace', {
                     customName,
                     antigravityLabel: agLabel,
                     envProjectName,
                   });
-                }
-                const fallbackName = customName || agLabel || saved?.name;
-                return saved
-                  ? {
-                      path: projectDir,
-                      name: fallbackName || projectDir,
-                      hasProjectConfig: saved.hasProjectConfig,
-                      inheritsGlobal: saved.inheritsGlobal,
-                      detectedDirs: saved.detectedDirs,
-                      source: saved.source,
-                    }
-                  : inspectProjectConfig(projectDir, 'workspace', {
-                      customName,
-                      antigravityLabel: agLabel,
-                      envProjectName,
-                    });
-              })()
-            : Promise.resolve(null),
+
+            if (matchedCfg) {
+              return {
+                ...info,
+                id: matchedCfg.id,
+                name: matchedCfg.name,
+                configJsonPath: matchedCfg.configJsonPath,
+              };
+            }
+            return info;
+          })(),
         ]);
 
         let bundle: BundleManifest | null = null;
@@ -1064,7 +1114,14 @@ export async function dispatchApi(
       }
 
       case '/api/profiles/save': {
-        const name = String(payload.name ?? '').trim();
+        const rawName = String(payload.name ?? payload.projectName ?? '').trim();
+        const sanitizedName = rawName
+          .replace(/\.\./g, '-')
+          .replace(/[/\\:*?"<>|]+/g, '-')
+          .replace(/-+/g, '-')
+          .replace(/^-|-$/g, '')
+          .trim();
+        const name = sanitizedName;
         if (!name) return { status: 400, body: { error: 'Missing profile name' } };
         const projectParam = typeof payload.project === 'string' ? payload.project : null;
         let manifest: BundleManifest;
