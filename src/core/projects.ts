@@ -1,15 +1,17 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { readRegistry, upsertProjectRegistry } from './state.js';
 
 export interface ProjectInfo {
+  id: string;
   path: string;
   name: string;
   hasProjectConfig: boolean;
   inheritsGlobal: boolean;
   detectedDirs: string[];
   source: 'workspace' | 'antigravity' | 'registered';
+  configJsonPath?: string;
 }
 
 const CONFIG_MARKERS = ['.antigravity', '.agents', '.agent', '.gemini'] as const;
@@ -102,6 +104,7 @@ export async function inspectProjectConfig(
   const hasProjectConfig = detectedDirs.length > 0;
   const name = await resolveProjectName(resolved, nameOpts);
   return {
+    id: resolved,
     path: resolved,
     name,
     hasProjectConfig,
@@ -356,12 +359,154 @@ export async function readAntigravityRecentProjects(
   return entries.map((e) => e.path);
 }
 
+export interface AntigravityConfigProjectEntry {
+  id: string;
+  name: string;
+  path: string;
+  configJsonPath: string;
+}
+
+export function getAntigravityProjectConfigDir(
+  geminiHome: string = process.env.GEMINI_HOME?.trim() || join(homedir(), '.gemini'),
+): string {
+  return join(geminiHome, 'config', 'projects');
+}
+
+function extractPrimaryFolderPathFromConfig(parsed: {
+  projectResources?: {
+    resources?: Array<{
+      folderUri?: string;
+      gitFolder?: { folderUri?: string };
+    }>;
+  };
+}): string {
+  const resources = parsed.projectResources?.resources;
+  if (!Array.isArray(resources)) return '';
+  for (const item of resources) {
+    const rawUri =
+      typeof item?.gitFolder?.folderUri === 'string'
+        ? item.gitFolder.folderUri
+        : typeof item?.folderUri === 'string'
+          ? item.folderUri
+          : '';
+    if (rawUri) {
+      const localPath = uriToLocalPath(rawUri);
+      if (localPath) return resolve(localPath);
+    }
+  }
+  return '';
+}
+
+export async function readAntigravityProjectConfigs(
+  configDir: string = getAntigravityProjectConfigDir(),
+): Promise<AntigravityConfigProjectEntry[]> {
+  let files: string[];
+  try {
+    files = await readdir(configDir);
+  } catch {
+    return [];
+  }
+
+  const entries: AntigravityConfigProjectEntry[] = [];
+  const seenIds = new Set<string>();
+
+  for (const file of files.sort()) {
+    if (!file.endsWith('.json')) continue;
+    const filePath = join(configDir, file);
+    try {
+      const raw = await readFile(filePath, 'utf8');
+      const parsed = JSON.parse(raw) as {
+        id?: unknown;
+        name?: unknown;
+        sidecar?: { sidecarId?: unknown } | null;
+        projectResources?: {
+          resources?: Array<{
+            folderUri?: string;
+            gitFolder?: { folderUri?: string };
+          }>;
+        };
+      };
+      if (parsed.sidecar && typeof parsed.sidecar.sidecarId === 'string' && parsed.sidecar.sidecarId.trim()) {
+        continue;
+      }
+      const stem = file.slice(0, -'.json'.length);
+      const id =
+        typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim() : stem;
+      if (!id || id === 'outside-of-project' || seenIds.has(id)) {
+        continue;
+      }
+      seenIds.add(id);
+      const name =
+        typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : id;
+      const folderPath = extractPrimaryFolderPathFromConfig(parsed);
+      entries.push({
+        id,
+        name,
+        path: folderPath,
+        configJsonPath: filePath,
+      });
+    } catch {
+      // Ignore malformed or unreadable JSON files
+    }
+  }
+
+  return entries;
+}
+
+function detectJsonIndent(raw: string): number {
+  const match = raw.match(/\n([ ]+)"/);
+  if (match && match[1].length > 0 && match[1].length <= 8) {
+    return match[1].length;
+  }
+  return 2;
+}
+
+export async function renameAntigravityProjectJson(
+  geminiHome: string,
+  projectId: string,
+  nextName: string,
+): Promise<{ id: string; name: string; configJsonPath: string }> {
+  const trimmedId = projectId.trim();
+  const trimmedName = nextName.trim();
+  if (!trimmedId) {
+    throw new Error('Missing project id');
+  }
+  if (!trimmedName) {
+    throw new Error('Project name cannot be empty');
+  }
+
+  const configDir = getAntigravityProjectConfigDir(geminiHome);
+  const configs = await readAntigravityProjectConfigs(configDir);
+  const target = configs.find((c) => c.id === trimmedId);
+  if (!target) {
+    throw new Error(`Project config JSON not found for id: ${trimmedId}`);
+  }
+
+  const raw = await readFile(target.configJsonPath, 'utf8');
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  parsed.name = trimmedName;
+  const indent = detectJsonIndent(raw);
+  const trailingNewline = raw.endsWith('\n') ? '\n' : '';
+  const nextRaw = JSON.stringify(parsed, null, indent) + trailingNewline;
+  const tmpPath = `${target.configJsonPath}.tmp.${process.pid}.${Date.now()}`;
+  await writeFile(tmpPath, nextRaw, 'utf8');
+  await rename(tmpPath, target.configJsonPath);
+
+  return {
+    id: target.id,
+    name: trimmedName,
+    configJsonPath: target.configJsonPath,
+  };
+}
+
 export async function scanLocalProjects(opts: {
   workspaceFolders?: string[];
   antigravityStorageDirs?: string[];
+  antigravityProjectConfigDir?: string;
   liftHome: string;
 }): Promise<ProjectInfo[]> {
   const byPath = new Map<string, ProjectInfo['source']>();
+  const workspaceSet = new Set<string>();
   const antigravityLabels = new Map<string, string>();
   const registry = await readRegistry(opts.liftHome);
   const dismissed = new Set((registry.dismissedProjects ?? []).map((p) => resolve(p)));
@@ -370,7 +515,42 @@ export async function scanLocalProjects(opts: {
     const trimmed = ws.trim();
     if (!trimmed) continue;
     const resolved = resolve(trimmed);
+    workspaceSet.add(resolved);
     byPath.set(resolved, 'workspace');
+  }
+
+  const configEntries = await readAntigravityProjectConfigs(
+    opts.antigravityProjectConfigDir ?? getAntigravityProjectConfigDir(),
+  );
+  const configCoveredPaths = new Set<string>();
+  const results: ProjectInfo[] = [];
+
+  for (const entry of configEntries) {
+    if (entry.path) {
+      configCoveredPaths.add(entry.path);
+    }
+    const source: ProjectInfo['source'] =
+      entry.path && workspaceSet.has(entry.path) ? 'workspace' : 'antigravity';
+    if (entry.path && (await isDir(entry.path))) {
+      const inspected = await inspectProjectConfig(entry.path, source);
+      results.push({
+        ...inspected,
+        id: entry.id,
+        name: entry.name,
+        configJsonPath: entry.configJsonPath,
+      });
+    } else {
+      results.push({
+        id: entry.id,
+        path: entry.path,
+        name: entry.name,
+        hasProjectConfig: false,
+        inheritsGlobal: true,
+        detectedDirs: [],
+        source,
+        configJsonPath: entry.configJsonPath,
+      });
+    }
   }
 
   const antigravityEntries = await readAntigravityRecentProjectEntries(
@@ -393,8 +573,8 @@ export async function scanLocalProjects(opts: {
   }
 
   const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || undefined;
-  const results: ProjectInfo[] = [];
   for (const [projPath, source] of byPath.entries()) {
+    if (configCoveredPaths.has(projPath)) continue;
     const saved = registry.projectDetails?.[projPath];
     const customName = saved?.customName?.trim() || undefined;
     const antigravityLabel = antigravityLabels.get(projPath);
@@ -413,6 +593,7 @@ export async function scanLocalProjects(opts: {
       results.push(
         saved
           ? {
+              id: projPath,
               path: projPath,
               name: resolvedName,
               hasProjectConfig: saved.hasProjectConfig,
@@ -421,6 +602,7 @@ export async function scanLocalProjects(opts: {
               source,
             }
           : {
+              id: projPath,
               path: projPath,
               name: resolvedName,
               hasProjectConfig: false,
@@ -432,8 +614,9 @@ export async function scanLocalProjects(opts: {
     }
   }
 
-  if (results.length > 0) {
-    await upsertProjectRegistry(opts.liftHome, results);
+  const withPaths = results.filter((r) => Boolean(r.path));
+  if (withPaths.length > 0) {
+    await upsertProjectRegistry(opts.liftHome, withPaths);
   }
 
   const priority: Record<ProjectInfo['source'], number> = {
@@ -445,9 +628,8 @@ export async function scanLocalProjects(opts: {
   return results.sort((a, b) => {
     const pDiff = priority[a.source] - priority[b.source];
     if (pDiff !== 0) return pDiff;
-    if (a.source === 'registered') {
-      return a.name.localeCompare(b.name);
-    }
-    return 0;
+    const nameDiff = a.name.localeCompare(b.name);
+    if (nameDiff !== 0) return nameDiff;
+    return a.id.localeCompare(b.id);
   });
 }

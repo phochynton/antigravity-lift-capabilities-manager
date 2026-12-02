@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inspectProjectConfig, scanLocalProjects } from '../../src/core/projects.js';
+import {
+  inspectProjectConfig,
+  readAntigravityProjectConfigs,
+  renameAntigravityProjectJson,
+  scanLocalProjects,
+} from '../../src/core/projects.js';
 import { registerProject, renameProject, unregisterProject } from '../../src/core/state.js';
 
 describe('Project Detection & Folder Settings', () => {
@@ -237,5 +242,113 @@ describe('Project Detection & Folder Settings', () => {
     await registerProject(liftHome, proj);
     const afterReAdd = await scanLocalProjects({ antigravityStorageDirs: [storageDir], liftHome });
     expect(afterReAdd.some((p) => p.path === proj)).toBe(true);
+  });
+
+  it('scans config/projects/*.json with UUID primary key, excludes sidecar/outside-of-project, preserves shared folderUri & empty-resource projects', async () => {
+    const liftHome = makeTempDir('lift-home-');
+    const geminiHome = makeTempDir('lift-gemini-');
+    const configDir = join(geminiHome, 'config', 'projects');
+    mkdirSync(configDir, { recursive: true });
+    const sharedRepo = makeTempDir('lift-shared-repo-');
+
+    // Two projects sharing one folderUri
+    writeFileSync(
+      join(configDir, 'id-1.json'),
+      JSON.stringify({
+        id: 'id-1',
+        name: 'Beta Project',
+        projectResources: { resources: [{ gitFolder: { folderUri: `file://${sharedRepo}` } }] },
+      }),
+      'utf8',
+    );
+    writeFileSync(
+      join(configDir, 'id-2.json'),
+      JSON.stringify({
+        id: 'id-2',
+        name: 'Alpha Project',
+        projectResources: { resources: [{ folderUri: `file://${sharedRepo}` }] },
+      }),
+      'utf8',
+    );
+    // Empty-resource project (no sidecar, no folderUri) -> should be included as inheritsGlobal
+    writeFileSync(
+      join(configDir, 'id-empty.json'),
+      JSON.stringify({
+        id: 'id-empty',
+        name: 'Empty Project',
+        projectResources: {},
+      }),
+      'utf8',
+    );
+    // Sidecar entry -> excluded
+    writeFileSync(
+      join(configDir, 'sidecar-1.json'),
+      JSON.stringify({
+        id: 'sidecar-1',
+        name: 'antigravity-lift/panel',
+        projectResources: {},
+        sidecar: { sidecarId: 'antigravity-lift/panel' },
+      }),
+      'utf8',
+    );
+    // outside-of-project -> excluded
+    writeFileSync(
+      join(configDir, 'outside-of-project.json'),
+      JSON.stringify({
+        id: 'outside-of-project',
+        name: 'Outside',
+        projectResources: {},
+      }),
+      'utf8',
+    );
+    // Malformed JSON -> skipped gracefully
+    writeFileSync(join(configDir, 'broken.json'), '{not-valid-json', 'utf8');
+
+    const configs = await readAntigravityProjectConfigs(configDir);
+    expect(configs.map((c) => c.id).sort()).toEqual(['id-1', 'id-2', 'id-empty']);
+
+    const projects = await scanLocalProjects({
+      antigravityStorageDirs: [],
+      antigravityProjectConfigDir: configDir,
+      liftHome,
+    });
+
+    expect(projects.map((p) => p.id)).toEqual(['id-2', 'id-1', 'id-empty']);
+    expect(projects[0].name).toBe('Alpha Project');
+    expect(projects[0].path).toBe(sharedRepo);
+    expect(projects[1].name).toBe('Beta Project');
+    expect(projects[1].path).toBe(sharedRepo);
+    expect(projects[2].name).toBe('Empty Project');
+    expect(projects[2].path).toBe('');
+    expect(projects[2].inheritsGlobal).toBe(true);
+  });
+
+  it('renameAntigravityProjectJson updates existing JSON preserving fields/indentation and rejects missing/traversal ids', async () => {
+    const geminiHome = makeTempDir('lift-gemini-rename-');
+    const configDir = join(geminiHome, 'config', 'projects');
+    mkdirSync(configDir, { recursive: true });
+    const filePath = join(configDir, 'file-a.json');
+    writeFileSync(
+      filePath,
+      '{\n    "id": "uuid-real",\n    "name": "Old Name",\n    "customField": {\n        "keep": true\n    }\n}\n',
+      'utf8',
+    );
+
+    const updated = await renameAntigravityProjectJson(geminiHome, 'uuid-real', 'New Name');
+    expect(updated.id).toBe('uuid-real');
+    expect(updated.name).toBe('New Name');
+    expect(updated.configJsonPath).toBe(filePath);
+
+    const rawAfter = (await import('node:fs/promises')).readFile(filePath, 'utf8');
+    const content = await rawAfter;
+    expect(content).toContain('    "name": "New Name"');
+    expect(content).toContain('"keep": true');
+
+    await expect(
+      renameAntigravityProjectJson(geminiHome, '../outside', 'Evil'),
+    ).rejects.toThrow(/not found/i);
+    await expect(
+      renameAntigravityProjectJson(geminiHome, 'non-existent-id', 'Nope'),
+    ).rejects.toThrow(/not found/i);
   });
 });
