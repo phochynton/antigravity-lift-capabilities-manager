@@ -5,11 +5,13 @@ import {
   applyUpdate,
   checkForUpdates,
   exportBundle,
+  fetchHistoryFolders,
   fetchInitState,
   fetchResources,
   moveMcp,
   movePlugin,
   moveSkill,
+  removeHistoryFolder,
   removeMcp,
   removePlugin,
   renameProject,
@@ -24,6 +26,7 @@ import {
   toggleSkill,
   updateSettings,
 } from './api';
+import { applyAppearanceAttributes } from './appearance';
 import { CommandsTab } from './components/CommandsTab';
 import { ContextBudgetBar } from './components/ContextBudgetBar';
 import { McpServersTab } from './components/McpServersTab';
@@ -34,6 +37,7 @@ import { SkillsTab } from './components/SkillsTab';
 import { SyncRemoteTab } from './components/SyncRemoteTab';
 import { detectBrowserLocale, MESSAGES, type SupportedLocale } from './i18n';
 import type {
+  HistoryFolderEntry,
   LiftProfile,
   LiftSettings,
   McpResource,
@@ -50,9 +54,13 @@ export function App() {
   const [locale, setLocale] = useState<SupportedLocale>(() => detectBrowserLocale());
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [profiles, setProfiles] = useState<LiftProfile[]>([]);
+  const [activeWorkspacePaths, setActiveWorkspacePaths] = useState<string[]>([]);
+  const [historyFolders, setHistoryFolders] = useState<HistoryFolderEntry[]>([]);
   const [settings, setSettings] = useState<LiftSettings>({
     locale: 'auto',
     autoUpdateWeekly: false,
+    theme: 'auto',
+    fontSize: 'md',
   });
   const [version, setVersion] = useState<string>('0.1.0');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
@@ -68,6 +76,12 @@ export function App() {
 
   const selectedProjectObj = projects.find((p) => p.id === selectedProjectId) ?? null;
   const selectedProject = selectedProjectObj?.path || null;
+  const selectedProjectPaths =
+    selectedProjectObj?.paths && selectedProjectObj.paths.length > 0
+      ? selectedProjectObj.paths
+      : selectedProject
+        ? [selectedProject]
+        : undefined;
   const isPathlessProject = Boolean(selectedProjectObj && !selectedProjectObj.path);
 
   const t = MESSAGES[locale];
@@ -78,8 +92,12 @@ export function App() {
   }, []);
 
   const loadResources = useCallback(
-    async (projectPath: string | null, projectId: string | null = null) => {
-      const data = await fetchResources(projectPath, projectId);
+    async (
+      projectPath: string | null,
+      projectId: string | null = null,
+      projectPaths?: string[],
+    ) => {
+      const data = await fetchResources(projectPath, projectId, projectPaths);
       setResources(data);
       setLoadError(null);
     },
@@ -91,15 +109,16 @@ export function App() {
       const data = await rescanProjects();
       setProjects(data.projects);
       setProfiles(data.profiles);
+      setActiveWorkspacePaths(data.activeWorkspacePaths ?? (data.activeWorkspace ? [data.activeWorkspace] : []));
       const nextActive = data.activeWorkspace ?? null;
       if (nextActive !== prevActiveWorkspaceRef.current) {
         prevActiveWorkspaceRef.current = nextActive;
         const matched = nextActive
-          ? data.projects.find((p) => p.path === nextActive)
+          ? data.projects.find((p) => p.path === nextActive || p.paths?.includes(nextActive))
           : undefined;
         const nextId = matched?.id ?? null;
         setSelectedProjectId(nextId);
-        await loadResources(matched?.path || null, nextId);
+        await loadResources(matched?.path || null, nextId, matched?.paths);
         return;
       }
       const currentSelectedId = selectedProjectIdRef.current;
@@ -131,6 +150,9 @@ export function App() {
         setLocale(init.locale);
         setProjects(init.projects);
         setProfiles(init.profiles);
+        setActiveWorkspacePaths(
+          init.activeWorkspacePaths ?? (init.activeWorkspace ? [init.activeWorkspace] : []),
+        );
         if (init.settings) setSettings(init.settings);
         if (init.version) setVersion(init.version);
         if (init.autoUpdateResult?.status === 'updated') {
@@ -139,14 +161,14 @@ export function App() {
         const activeWs = init.activeWorkspace ?? null;
         prevActiveWorkspaceRef.current = activeWs;
         const matchedActive = activeWs
-          ? init.projects.find((p) => p.path === activeWs)
+          ? init.projects.find((p) => p.path === activeWs || p.paths?.includes(activeWs))
           : undefined;
         const initialProj = init.hasHostWorkspace
           ? matchedActive ?? null
           : (matchedActive ?? init.projects[0] ?? null);
         const initialId = initialProj?.id ?? null;
         setSelectedProjectId(initialId);
-        await loadResources(initialProj?.path || null, initialId);
+        await loadResources(initialProj?.path || null, initialId, initialProj?.paths);
       } catch (err) {
         if (mounted) {
           const msg = err instanceof Error ? err.message : 'Failed to load Lift panel';
@@ -184,6 +206,31 @@ export function App() {
   }, [locale]);
 
   useEffect(() => {
+    if (typeof document !== 'undefined') {
+      applyAppearanceAttributes(
+        document.documentElement,
+        settings.theme ?? 'auto',
+        settings.fontSize ?? 'md',
+      );
+    }
+  }, [settings.theme, settings.fontSize]);
+
+  useEffect(() => {
+    if (activeTab !== 'settings') return;
+    let cancelled = false;
+    fetchHistoryFolders()
+      .then((res) => {
+        if (!cancelled) setHistoryFolders(res.folders);
+      })
+      .catch(() => {
+        // ignore history fetch failure
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab]);
+
+  useEffect(() => {
     const handleFocus = () => {
       void syncActiveConversationProject();
     };
@@ -212,9 +259,28 @@ export function App() {
     setSelectedProjectId(projectId);
     const target = projectId ? projects.find((p) => p.id === projectId) : undefined;
     try {
-      await loadResources(target?.path || null, projectId);
+      await loadResources(target?.path || null, projectId, target?.paths);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to load resources', true);
+    }
+  };
+
+  const handleInspectHistoryFolder = async (folderPath: string) => {
+    setSelectedProjectId(null);
+    try {
+      await loadResources(folderPath, null, [folderPath]);
+      setActiveTab('skills');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to load resources', true);
+    }
+  };
+
+  const handleRemoveHistoryFolder = async (folderPath: string) => {
+    try {
+      const res = await removeHistoryFolder(folderPath);
+      setHistoryFolders(res.folders);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to remove history folder', true);
     }
   };
 
@@ -493,6 +559,7 @@ export function App() {
       <Sidebar
         projects={projects}
         selectedProjectId={selectedProjectId}
+        activeWorkspacePaths={activeWorkspacePaths}
         t={t}
         onSelectProject={handleSelectProject}
         onRenameProject={handleRenameProject}
@@ -649,10 +716,13 @@ export function App() {
             <SettingsTab
               settings={settings}
               version={version}
+              historyFolders={historyFolders}
               t={t}
               onUpdateSettings={handleUpdateSettings}
               onCheckUpdate={handleCheckUpdate}
               onApplyUpdate={handleApplyUpdate}
+              onInspectHistoryFolder={handleInspectHistoryFolder}
+              onRemoveHistoryFolder={handleRemoveHistoryFolder}
             />
           )}
         </section>

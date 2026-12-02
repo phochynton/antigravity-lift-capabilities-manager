@@ -1,24 +1,36 @@
-import { Download, Globe, RefreshCw } from 'lucide-react';
+import { Download, FolderOpen, Globe, Palette, RefreshCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { Messages } from '../i18n';
-import type { LiftSettings, UpdateCheckResult } from '../types';
+import type {
+  FontSizePreference,
+  HistoryFolderEntry,
+  LiftSettings,
+  ThemePreference,
+  UpdateCheckResult,
+} from '../types';
 
 interface SettingsTabProps {
   settings: LiftSettings;
   version: string;
+  historyFolders: HistoryFolderEntry[];
   t: Messages;
   onUpdateSettings: (patch: Partial<LiftSettings>) => Promise<void>;
   onCheckUpdate: () => Promise<UpdateCheckResult>;
   onApplyUpdate: () => Promise<UpdateCheckResult>;
+  onInspectHistoryFolder: (path: string) => Promise<void>;
+  onRemoveHistoryFolder: (path: string) => Promise<void>;
 }
 
 export function SettingsTab({
   settings,
   version,
+  historyFolders,
   t,
   onUpdateSettings,
   onCheckUpdate,
   onApplyUpdate,
+  onInspectHistoryFolder,
+  onRemoveHistoryFolder,
 }: SettingsTabProps) {
   const [checking, setChecking] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -56,9 +68,62 @@ export function SettingsTab({
   const statusMessage = updateResult?.message ?? settings.lastUpdateMessage;
   const statusKind = updateResult?.status ?? settings.lastUpdateStatus;
   const hasUpdate = updateResult?.status === 'update-available' && updateResult.commitsBehind > 0;
+  const currentTheme: ThemePreference = settings.theme ?? 'auto';
+  const currentFontSize: FontSizePreference = settings.fontSize ?? 'md';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="card">
+        <div className="card-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Palette size={15} />
+            <div>
+              <h3 className="card-title">{t.settingsAppearanceTitle}</h3>
+              <div className="card-desc" style={{ marginTop: 2 }}>
+                {t.settingsAppearanceDesc}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div style={{ marginTop: 10 }}>
+          <select
+            className="input"
+            value={currentTheme}
+            aria-label={t.settingsAppearanceTitle}
+            onChange={(e) =>
+              onUpdateSettings({ theme: e.target.value as ThemePreference })
+            }
+          >
+            <option value="auto">{t.themeAuto}</option>
+            <option value="light">{t.themeLight}</option>
+            <option value="dark">{t.themeDark}</option>
+          </select>
+        </div>
+
+        {currentTheme !== 'auto' && (
+          <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span className="card-meta" style={{ minWidth: 64 }}>{t.fontSizeLabel}</span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {(['sm', 'md', 'lg'] as const).map((size) => {
+                const label =
+                  size === 'sm' ? t.fontSizeSm : size === 'md' ? t.fontSizeMd : t.fontSizeLg;
+                return (
+                  <button
+                    key={size}
+                    type="button"
+                    className={`btn btn-sm ${currentFontSize === size ? 'btn-primary' : ''}`}
+                    onClick={() => void onUpdateSettings({ fontSize: size })}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="card">
         <div className="card-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -87,6 +152,72 @@ export function SettingsTab({
             <option value="en">English</option>
           </select>
         </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <FolderOpen size={15} />
+            <div>
+              <h3 className="card-title">{t.settingsHistoryTitle}</h3>
+              <div className="card-desc" style={{ marginTop: 2 }}>
+                {t.settingsHistoryDesc}
+              </div>
+            </div>
+          </div>
+          <span className="badge badge-square">{historyFolders.length}</span>
+        </div>
+
+        {historyFolders.length === 0 ? (
+          <div className="card-meta" style={{ marginTop: 10 }}>
+            {t.settingsHistoryEmpty}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}>
+            {historyFolders.map((folder) => (
+              <div
+                key={folder.path}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '6px 8px',
+                  borderRadius: 6,
+                  background: 'var(--surface-2)',
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="nav-item-text" style={{ fontSize: '0.9em', fontWeight: 500 }}>
+                    {folder.name}
+                  </div>
+                  <div className="card-meta nav-item-text" title={folder.path}>
+                    {folder.path}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void onInspectHistoryFolder(folder.path)}
+                    title={folder.path}
+                  >
+                    {t.inspectFolderBtn}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void onRemoveHistoryFolder(folder.path)}
+                    title={t.removeHistoryBtn}
+                    aria-label={t.removeHistoryBtn}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="card">

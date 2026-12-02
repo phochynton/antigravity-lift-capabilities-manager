@@ -1,11 +1,23 @@
-import { Check, ChevronsDown, ChevronsUp, FolderGit2, Globe, Pencil, Sparkles, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  FolderClock,
+  FolderGit2,
+  Globe,
+  Pencil,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { useState } from 'react';
+import { computeClientWorkspaceRelation } from '../appearance';
 import type { Messages } from '../i18n';
 import type { ProjectInfo } from '../types';
 
 interface SidebarProps {
   projects: ProjectInfo[];
   selectedProjectId: string | null;
+  activeWorkspacePaths: string[];
   t: Messages;
   onSelectProject: (projectId: string | null) => void;
   onRenameProject: (id: string, name: string) => Promise<void>;
@@ -14,6 +26,7 @@ interface SidebarProps {
 export function Sidebar({
   projects,
   selectedProjectId,
+  activeWorkspacePaths,
   t,
   onSelectProject,
   onRenameProject,
@@ -51,10 +64,52 @@ export function Sidebar({
     setConfirmingRename(false);
   };
 
-  const sourceTag = (proj: ProjectInfo): string => {
-    if (proj.source === 'workspace') return t.sourceWorkspace;
-    if (proj.source === 'antigravity') return t.sourceAntigravity;
-    return t.sourceRegistered;
+  const getProjPaths = (proj: ProjectInfo): string[] =>
+    proj.paths && proj.paths.length > 0 ? proj.paths : proj.path ? [proj.path] : [];
+
+  const selectedProj = projects.find((p) => p.id === selectedProjectId) ?? null;
+  const referencePaths =
+    activeWorkspacePaths.length > 0
+      ? activeWorkspacePaths
+      : selectedProj
+        ? getProjPaths(selectedProj)
+        : [];
+
+  const currentProjectId = (() => {
+    if (activeWorkspacePaths.length > 0) {
+      if (selectedProj && selectedProj.source === 'workspace') {
+        return selectedProj.id;
+      }
+      return projects.find((p) => p.source === 'workspace')?.id ?? null;
+    }
+    return selectedProjectId;
+  })();
+
+  const relationTag = (proj: ProjectInfo): { label: string; title?: string; isCurrent?: boolean } | null => {
+    const res = computeClientWorkspaceRelation(
+      getProjPaths(proj),
+      referencePaths,
+      proj.id === currentProjectId,
+    );
+    if (res.relation === 'current') {
+      return { label: t.relationCurrent, isCurrent: true };
+    }
+    if (res.relation === 'same') {
+      return { label: t.relationSame };
+    }
+    if (res.relation === 'superset') {
+      return {
+        label: t.relationSuperset,
+        title: `${t.extraFoldersLabel}:\n${res.extraPaths.join('\n')}`,
+      };
+    }
+    if (res.relation === 'subset') {
+      return {
+        label: t.relationSubset,
+        title: `${t.missingFoldersLabel}:\n${res.missingPaths.join('\n')}`,
+      };
+    }
+    return null;
   };
 
   return (
@@ -176,11 +231,31 @@ export function Sidebar({
                     }}
                   >
                     <span className="nav-item-label">
-                      <FolderGit2 size={14} style={{ flexShrink: 0 }} />
+                      {proj.isScheduled ? (
+                        <FolderClock size={14} style={{ flexShrink: 0 }} />
+                      ) : (
+                        <FolderGit2 size={14} style={{ flexShrink: 0 }} />
+                      )}
                       <span className="nav-item-text">{proj.name}</span>
                     </span>
                     <span className="nav-item-badges">
-                      <span className="mini-tag">{sourceTag(proj)}</span>
+                      {(() => {
+                        const rel = relationTag(proj);
+                        if (!rel) return null;
+                        return (
+                          <span
+                            className="mini-tag"
+                            title={rel.title}
+                            style={
+                              rel.isCurrent
+                                ? { background: 'var(--accent-soft)', color: 'var(--accent)' }
+                                : undefined
+                            }
+                          >
+                            {rel.label}
+                          </span>
+                        );
+                      })()}
                       {proj.inheritsGlobal && (
                         <span className="mini-tag warn">{t.inheritsGlobalBadge}</span>
                       )}
@@ -216,13 +291,13 @@ export function Sidebar({
           >
             {expanded ? (
               <>
-                <ChevronsUp size={13} aria-hidden="true" />
-                <span>{t.collapseProjects} &gt;&gt;</span>
+                <ChevronUp size={13} aria-hidden="true" />
+                <span>{t.collapseProjects}</span>
               </>
             ) : (
               <>
-                <ChevronsDown size={13} aria-hidden="true" />
-                <span>{t.expandProjects} &gt;&gt;</span>
+                <ChevronDown size={13} aria-hidden="true" />
+                <span>{t.expandProjects}</span>
               </>
             )}
           </button>
