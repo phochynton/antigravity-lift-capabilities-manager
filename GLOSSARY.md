@@ -12,8 +12,12 @@ This glossary defines the canonical English and Traditional Chinese (Taiwan) ter
 | **Manual (`/cmd`)** | **手動指令 (`/`)** | Skill mode (`disable-model-invocation: true`) that loads on demand only when explicitly invoked via `/command`, consuming `0` active context tokens. |
 | **Project Scope** | **專案範圍** | Capabilities stored inside a specific project (`.agents/`, `.gemini/`, `.mcp.json`) that apply only to that project. |
 | **Global Scope** | **全域範圍** | Capabilities stored in user home (`~/.gemini/`, `~/.agents/`) that apply across all projects. |
+| **Inherits Global** | **繼承全域設定** | State of a project with no independent `.agents`/`.gemini`/`.antigravity`/`.mcp.json` directory (or empty resources) that directly inherits Global capabilities. |
+| **Change Project Name** | **更改專案名稱** | Action (with warning confirmation) that updates the `name` field in an existing `~/.gemini/config/projects/<id>.json` file. |
 | **Move to Project** | **移至專案** | Relocates a Global capability into the currently selected project so other projects no longer load it. |
 | **Move to Global** | **移至全域** | Relocates a Project capability into Global scope so it is shared across all projects. |
 | **Context Budget** | **Context 預算** | Estimated token overhead of active Capabilities (enabled Auto-invoked Skills + enabled MCP servers), sorted highest-usage first. |
 | **Stashed / Disabled** | **已停用** | Temporarily disabled capability moved to `~/.lift/disabled/`. |
 | **Project Bundle** | **專案 Bundle** | Portable manifest (`.antigravity/bundle.json`) describing a project's Skills, Plugins, and MCPs for team/remote sync. |
+| **Profile** | **設定檔 (Profiles)** | Reusable snapshot of a project's Bundle saved under `~/.lift/profiles/` using the project's name, managed in the **Sync** tab. |
+| **Settings** | **設定** | Panel configuration tab for UI language (`auto` / `zh-TW` / `zh-CN` / `en`) and weekly/manual GitHub self-update checks. |
