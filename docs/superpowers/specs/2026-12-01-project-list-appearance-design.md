@@ -120,7 +120,7 @@ Users running Antigravity Lift on Windows and multi-root workspaces hit four pai
 ### 5.4 Frontend (`web/src/`)
 - **`Sidebar.tsx`**:
   - Remove `&gt;&gt;` from expand/collapse button; use clean `ChevronDown` / `ChevronUp` icons.
-  - For `proj.isScheduled`, render `<FolderClock size={14} />` instead of `<FolderGit2 size={14} />` and show a `排程` badge.
+  - For `proj.isScheduled`, render `<FolderClock size={14} />` instead of `<FolderGit2 size={14} />`.
   - Replace `sourceAntigravity` / `sourceRegistered` / `sourceWorkspace` badges with workspace-relation badges (`目前專案`, `相同工作區`, `相同工作區+`, `相同工作區-`) when applicable (plus tooltip showing extra/missing folders for `+` / `-`).
 - **`SettingsTab.tsx`**:
   - **外觀設定 (Appearance)**:
