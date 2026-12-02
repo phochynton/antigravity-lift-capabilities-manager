@@ -127,6 +127,26 @@ export interface Messages {
   lastChecked: string;
   neverChecked: string;
   toastSettingsSaved: string;
+  relationCurrent: string;
+  relationSame: string;
+  relationSuperset: string;
+  relationSubset: string;
+  extraFoldersLabel: string;
+  missingFoldersLabel: string;
+  settingsAppearanceTitle: string;
+  settingsAppearanceDesc: string;
+  themeAuto: string;
+  themeLight: string;
+  themeDark: string;
+  fontSizeLabel: string;
+  fontSizeSm: string;
+  fontSizeMd: string;
+  fontSizeLg: string;
+  settingsHistoryTitle: string;
+  settingsHistoryDesc: string;
+  settingsHistoryEmpty: string;
+  inspectFolderBtn: string;
+  removeHistoryBtn: string;
   // Commands tab
   sendToAgentTitle: string;
   sendToAgentDesc: string;
@@ -266,6 +286,26 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     lastChecked: '上次檢查',
     neverChecked: '尚未檢查',
     toastSettingsSaved: '設定已儲存',
+    relationCurrent: '目前專案',
+    relationSame: '相同工作區',
+    relationSuperset: '相同工作區+',
+    relationSubset: '相同工作區-',
+    extraFoldersLabel: '多出的資料夾',
+    missingFoldersLabel: '缺少的資料夾',
+    settingsAppearanceTitle: '外觀設定',
+    settingsAppearanceDesc: '跟隨 Antigravity 主題，或指定淺色 / 深色主題與字體大小。',
+    themeAuto: '跟隨 Antigravity 設定',
+    themeLight: '淺色主題 (Light)',
+    themeDark: '深色主題 (Dark)',
+    fontSizeLabel: '字體大小',
+    fontSizeSm: '小',
+    fontSizeMd: '標準',
+    fontSizeLg: '大',
+    settingsHistoryTitle: '各專案曾經使用過的資料夾',
+    settingsHistoryDesc: '由本機 IDE 歷史紀錄偵測到的資料夾，可檢視能力設定或從清單移除（不會改動 Antigravity 原生紀錄）。',
+    settingsHistoryEmpty: '目前沒有其他歷史資料夾紀錄。',
+    inspectFolderBtn: '檢視',
+    removeHistoryBtn: '刪除',
     sendToAgentTitle: '傳送至 Agent 對話',
     sendToAgentDesc: '透過側邊面板橋接將斜線指令或提示詞直接送入目前對話。',
     bridgeReady: '橋接已就緒',
@@ -402,6 +442,26 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     lastChecked: '上次检查',
     neverChecked: '尚未检查',
     toastSettingsSaved: '设置已保存',
+    relationCurrent: '当前项目',
+    relationSame: '相同工作区',
+    relationSuperset: '相同工作区+',
+    relationSubset: '相同工作区-',
+    extraFoldersLabel: '多出的文件夹',
+    missingFoldersLabel: '缺少的文件夹',
+    settingsAppearanceTitle: '外观设置',
+    settingsAppearanceDesc: '跟随 Antigravity 主题，或指定浅色 / 深色主题与字体大小。',
+    themeAuto: '跟随 Antigravity 设置',
+    themeLight: '浅色主题 (Light)',
+    themeDark: '深色主题 (Dark)',
+    fontSizeLabel: '字体大小',
+    fontSizeSm: '小',
+    fontSizeMd: '标准',
+    fontSizeLg: '大',
+    settingsHistoryTitle: '各项目曾经使用过的文件夹',
+    settingsHistoryDesc: '由本地 IDE 历史记录检测到的文件夹，可查看能力配置或从列表移除（不会改动 Antigravity 原生记录）。',
+    settingsHistoryEmpty: '当前没有其他历史文件夹记录。',
+    inspectFolderBtn: '查看',
+    removeHistoryBtn: '删除',
     sendToAgentTitle: '发送至 Agent 对话',
     sendToAgentDesc: '通过侧边面板桥接将斜线指令或提示词直接发送至当前对话。',
     bridgeReady: '桥接已就绪',
@@ -538,6 +598,26 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     lastChecked: 'Last checked',
     neverChecked: 'Never checked',
     toastSettingsSaved: 'Settings saved',
+    relationCurrent: 'Current Project',
+    relationSame: 'Same Workspace',
+    relationSuperset: 'Same Workspace+',
+    relationSubset: 'Same Workspace-',
+    extraFoldersLabel: 'Extra folders',
+    missingFoldersLabel: 'Missing folders',
+    settingsAppearanceTitle: 'Appearance',
+    settingsAppearanceDesc: 'Follow Antigravity theme, or choose Light / Dark theme and font size.',
+    themeAuto: 'Follow Antigravity',
+    themeLight: 'Light Theme',
+    themeDark: 'Dark Theme',
+    fontSizeLabel: 'Font size',
+    fontSizeSm: 'Small',
+    fontSizeMd: 'Medium',
+    fontSizeLg: 'Large',
+    settingsHistoryTitle: 'Previously Used Project Folders',
+    settingsHistoryDesc: 'Folders discovered from local IDE history. Inspect capabilities or remove from this list (never modifies Antigravity native history).',
+    settingsHistoryEmpty: 'No previously used folders found.',
+    inspectFolderBtn: 'Inspect',
+    removeHistoryBtn: 'Remove',
     sendToAgentTitle: 'A. Send to Agent Chat',
     sendToAgentDesc: 'Send slash commands or prompts directly into the active Antigravity conversation via sidecar bridge.',
     bridgeReady: 'Bridge Ready',

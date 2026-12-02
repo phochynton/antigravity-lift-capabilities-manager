@@ -6,12 +6,14 @@ export type SkillOrigin = 'project' | 'global' | 'builtin' | 'plugin' | 'workflo
 export interface ProjectInfo {
   id: string;
   path: string;
+  paths?: string[];
   name: string;
   hasProjectConfig: boolean;
   inheritsGlobal: boolean;
   detectedDirs: string[];
   source: 'workspace' | 'antigravity' | 'registered';
   configJsonPath?: string;
+  isScheduled?: boolean;
 }
 
 export interface SkillResource {
@@ -143,12 +145,24 @@ export interface MarketplaceItem {
   mcpTransport?: McpTransport;
 }
 
+export type ThemePreference = 'auto' | 'light' | 'dark';
+export type FontSizePreference = 'sm' | 'md' | 'lg';
+
 export interface LiftSettings {
   locale: 'auto' | 'zh-TW' | 'zh-CN' | 'en';
   autoUpdateWeekly: boolean;
+  theme?: ThemePreference;
+  fontSize?: FontSizePreference;
+  dismissedHistoryPaths?: string[];
   lastUpdateCheckAt?: string;
   lastUpdateStatus?: 'up-to-date' | 'update-available' | 'updated' | 'error';
   lastUpdateMessage?: string;
+}
+
+export interface HistoryFolderEntry {
+  path: string;
+  name: string;
+  exists: boolean;
 }
 
 export interface UpdateCheckResult {

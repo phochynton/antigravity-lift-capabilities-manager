@@ -1,6 +1,7 @@
 import type { SupportedLocale } from './i18n';
 import type {
   BundleManifest,
+  HistoryFolderEntry,
   LiftProfile,
   LiftSettings,
   ProjectInfo,
@@ -118,6 +119,7 @@ export async function fetchInitState(): Promise<{
   projects: ProjectInfo[];
   profiles: LiftProfile[];
   activeWorkspace: string | null;
+  activeWorkspacePaths?: string[];
   hasHostWorkspace?: boolean;
   settings?: LiftSettings;
   version?: string;
@@ -131,6 +133,7 @@ export async function rescanProjects(): Promise<{
   projects: ProjectInfo[];
   profiles: LiftProfile[];
   activeWorkspace?: string | null;
+  activeWorkspacePaths?: string[];
   hasHostWorkspace?: boolean;
 }> {
   const ctx = await getHostWorkspaceContext();
@@ -171,6 +174,16 @@ export async function updateSettings(
   return postApi('/api/settings/update', patch as Record<string, unknown>);
 }
 
+export async function fetchHistoryFolders(): Promise<{ folders: HistoryFolderEntry[] }> {
+  return postApi('/api/history/list', {});
+}
+
+export async function removeHistoryFolder(
+  path: string,
+): Promise<{ folders: HistoryFolderEntry[] }> {
+  return postApi('/api/history/remove', { path });
+}
+
 export async function checkForUpdates(): Promise<{
   result: UpdateCheckResult;
   settings: LiftSettings;
@@ -188,10 +201,12 @@ export async function applyUpdate(): Promise<{
 export async function fetchResources(
   project: string | null,
   projectId?: string | null,
+  projectPaths?: string[],
 ): Promise<ResourcesResponse> {
   return postApi('/api/resources', {
     project: project ?? 'global',
     projectId: projectId ?? null,
+    ...(projectPaths ? { projectPaths } : {}),
   });
 }
 
