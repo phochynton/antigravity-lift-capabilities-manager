@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,7 @@ import {
 import { resolveLocale, type SupportedLocale } from '../../../src/core/i18n.js';
 import {
   moveMcpServer,
+  readMcpConfig,
   readMergedMcpConfigWithSource,
   removeMcpServer,
   resolveMcpConfigPaths,
@@ -62,6 +63,7 @@ import {
   installSkillFromGitHub,
   listAllCallableSkills,
   moveSkill,
+  parseSkillFrontmatter,
   setSkillInvocationMode,
   toggleSkill,
   validateSkillName,
@@ -145,12 +147,24 @@ async function scanDisabledSkillsDir(dir: string, scope: ResourceScope) {
     if (!entry.isDirectory()) continue;
     if (entry.name === 'global' || entry.name === 'projects') continue;
     const skillPath = join(dir, entry.name);
+    const skillMdPath = join(skillPath, 'SKILL.md');
     let hasSkillMd = false;
+    let description: string | undefined;
+    let disableModelInvocation = false;
+    let userInvocable = true;
     try {
-      hasSkillMd = (await stat(join(skillPath, 'SKILL.md'))).isFile();
+      hasSkillMd = (await stat(skillMdPath)).isFile();
+      if (hasSkillMd) {
+        const content = await readFile(skillMdPath, 'utf8');
+        const parsed = parseSkillFrontmatter(content);
+        description = parsed.description;
+        disableModelInvocation = parsed.disableModelInvocation;
+        userInvocable = parsed.userInvocable;
+      }
     } catch {
       hasSkillMd = false;
     }
+    const invocationMode = disableModelInvocation ? ('manual' as const) : ('auto' as const);
     result.push({
       name: entry.name,
       path: skillPath,
@@ -158,24 +172,26 @@ async function scanDisabledSkillsDir(dir: string, scope: ResourceScope) {
       hasSkillMd,
       enabled: false,
       origin: scope,
-      invocationMode: 'auto' as const,
+      invocationMode,
+      ...(description ? { description } : {}),
+      disableModelInvocation,
+      userInvocable,
       writable: true,
     });
   }
   return result;
 }
 
-async function listDisabledSkills(liftHome: string, projectDir?: string) {
+async function listDisabledSkills(liftHome: string, projectDir?: string, geminiHome?: string) {
   const roots: Array<{ dir: string; scope: ResourceScope }> = [
-    { dir: getSkillStashRoot(liftHome, 'global'), scope: 'global' },
+    { dir: getSkillStashRoot(liftHome, 'global', undefined, geminiHome), scope: 'global' },
   ];
   if (projectDir) {
-    roots.push({ dir: getSkillStashRoot(liftHome, 'project', projectDir), scope: 'project' });
+    roots.push({
+      dir: getSkillStashRoot(liftHome, 'project', projectDir, geminiHome),
+      scope: 'project',
+    });
   }
-  roots.push({
-    dir: join(liftHome, 'disabled', 'skills'),
-    scope: projectDir ? 'project' : 'global',
-  });
 
   const seen = new Set<string>();
   const result = [];
@@ -218,13 +234,27 @@ async function listDisabledMcps(
   return results;
 }
 
+async function ensureLocalMcpsPluginConfig(projectDir: string): Promise<string> {
+  const pluginDir = join(resolve(projectDir), '.agents', 'plugins', 'local-mcps');
+  await mkdir(pluginDir, { recursive: true });
+  const pluginJsonPath = join(pluginDir, 'plugin.json');
+  if (!existsSync(pluginJsonPath)) {
+    await writeFile(
+      pluginJsonPath,
+      `${JSON.stringify({ name: 'local-mcps', displayName: 'Local MCPs', version: '1.0.0' }, null, 2)}\n`,
+      'utf8',
+    );
+  }
+  return join(pluginDir, 'mcp_config.json');
+}
+
 function getEnvPaths() {
   const liftHome = getLiftHome(process.env.LIFT_HOME);
   const geminiHome = process.env.GEMINI_HOME?.trim() || join(homedir(), '.gemini');
   const agentsHome = join(homedir(), '.agents');
   const mcpConfigPath =
     process.env.LIFT_MCP_CONFIG?.trim() ||
-    join(geminiHome, 'antigravity', 'mcp_config.json');
+    join(geminiHome, 'config', 'mcp_config.json');
   const pluginsRoot =
     process.env.LIFT_PLUGINS_ROOT?.trim() || DEFAULT_PLUGINS_ROOT;
   const builtinSkillsRoot = DEFAULT_BUILTIN_SKILLS_ROOT;
@@ -691,7 +721,7 @@ export async function dispatchApi(
           }
         };
         for (const dir of dirsForScan) {
-          for (const p of resolveMcpConfigPaths(paths.geminiHome, dir)) {
+          for (const p of resolveMcpConfigPaths(paths.geminiHome, dir, process.env.LIFT_MCP_CONFIG)) {
             addMcpPath(p);
           }
         }
@@ -724,7 +754,7 @@ export async function dispatchApi(
             ),
           ),
           Promise.all(
-            dirsForScan.map((dir) => listDisabledSkills(paths.liftHome, dir)),
+            dirsForScan.map((dir) => listDisabledSkills(paths.liftHome, dir, paths.geminiHome)),
           ),
           readMergedMcpConfigWithSource(mcpPaths),
           listDisabledMcps(paths.liftHome),
@@ -1012,17 +1042,10 @@ export async function dispatchApi(
         let activeRoot =
           scope === 'project' && resolvedProject
             ? join(resolvedProject, '.agents', 'skills')
-            : join(paths.geminiHome, 'skills');
+            : join(paths.geminiHome, 'config', 'skills');
 
         if (!enable && typeof payload.path === 'string') {
           activeRoot = resolve(payload.path, '..');
-        } else if (enable && scope === 'project' && resolvedProject) {
-          if (
-            !existsSync(join(resolvedProject, '.agents', 'skills')) &&
-            existsSync(join(resolvedProject, '.gemini', 'skills'))
-          ) {
-            activeRoot = join(resolvedProject, '.gemini', 'skills');
-          }
         }
 
         await toggleSkill({
@@ -1032,6 +1055,7 @@ export async function dispatchApi(
           enable,
           scope,
           projectDir: scope === 'project' ? resolvedProject : undefined,
+          geminiHome: paths.geminiHome,
         });
         return { status: 200, body: { ok: true } };
       }
@@ -1107,7 +1131,7 @@ export async function dispatchApi(
         const targetRoot =
           scope === 'project'
             ? join(resolve(projectParam!), '.agents', 'skills')
-            : join(paths.geminiHome, 'skills');
+            : join(paths.geminiHome, 'config', 'skills');
         const installed = await installSkillFromGitHub({
           source,
           targetRoot,
@@ -1137,7 +1161,7 @@ export async function dispatchApi(
           payload.scope === 'project' && hasProject ? 'project' : 'global';
         const configPath =
           scope === 'project'
-            ? join(resolve(projectParam!), '.agents', 'mcp_config.json')
+            ? await ensureLocalMcpsPluginConfig(projectParam!)
             : paths.mcpConfigPath;
         const transport = (payload.transport as McpTransport) ?? (payload.url ? 'http' : 'stdio');
         const entry: McpEntry = {
@@ -1179,15 +1203,10 @@ export async function dispatchApi(
         if (toScope === 'project' && (!projectParam || projectParam === 'global')) {
           return { status: 400, body: { error: 'Project is required to move to project scope' } };
         }
-        let targetRoot = join(paths.geminiHome, 'skills');
-        if (toScope === 'project' && projectParam) {
-          const resolvedProj = resolve(projectParam);
-          targetRoot =
-            !existsSync(join(resolvedProj, '.agents', 'skills')) &&
-            existsSync(join(resolvedProj, '.gemini', 'skills'))
-              ? join(resolvedProj, '.gemini', 'skills')
-              : join(resolvedProj, '.agents', 'skills');
-        }
+        const targetRoot =
+          toScope === 'project' && projectParam
+            ? join(resolve(projectParam), '.agents', 'skills')
+            : join(paths.geminiHome, 'config', 'skills');
         const result = await moveSkill({ name, sourcePath, targetRoot });
         return { status: 200, body: { ok: true, path: result.path } };
       }
@@ -1224,9 +1243,18 @@ export async function dispatchApi(
         }
         const targetConfigPath =
           toScope === 'project' && projectParam
-            ? join(resolve(projectParam), '.agents', 'mcp_config.json')
+            ? await ensureLocalMcpsPluginConfig(projectParam)
             : paths.mcpConfigPath;
         await moveMcpServer({ name, sourceConfigPath, targetConfigPath });
+        if (toScope === 'global' && projectParam) {
+          const localMcpsConfig = join(resolve(projectParam), '.agents', 'plugins', 'local-mcps', 'mcp_config.json');
+          if (normalizePath(sourceConfigPath) === normalizePath(localMcpsConfig)) {
+            const remaining = await readMcpConfig(sourceConfigPath).catch(() => ({}));
+            if (Object.keys(remaining).length === 0) {
+              await rm(dirname(localMcpsConfig), { recursive: true, force: true });
+            }
+          }
+        }
         return { status: 200, body: { ok: true, configPath: targetConfigPath } };
       }
 
