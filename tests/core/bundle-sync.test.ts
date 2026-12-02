@@ -41,10 +41,10 @@ describe('bundle manifest & strict sync engine', () => {
     geminiHome = join(rootDir, 'gemini-home');
     liftHome = join(rootDir, 'lift-home');
     pluginsRoot = join(rootDir, 'plugins');
-    mcpConfigPath = join(geminiHome, 'antigravity', 'mcp_config.json');
+    mcpConfigPath = join(geminiHome, 'config', 'mcp_config.json');
 
     await mkdir(projectDir, { recursive: true });
-    await mkdir(join(geminiHome, 'antigravity'), { recursive: true });
+    await mkdir(join(geminiHome, 'config'), { recursive: true });
     await mkdir(liftHome, { recursive: true });
     await mkdir(pluginsRoot, { recursive: true });
   });
@@ -124,8 +124,8 @@ describe('bundle manifest & strict sync engine', () => {
     expect(rawBundle).not.toContain('https://api.github.com');
   });
 
-  it('exportProjectToBundle vendors local-directory skills into <project>/.gemini/skills/ with source: "vendored"', async () => {
-    const agentSkillDir = join(projectDir, '.agent', 'skills', 'local-helper');
+  it('exportProjectToBundle vendors local-directory skills into <project>/.agents/skills/ with source: "vendored"', async () => {
+    const agentSkillDir = join(projectDir, '.agents', 'skills', 'local-helper');
     await mkdir(agentSkillDir, { recursive: true });
     await writeFile(join(agentSkillDir, 'SKILL.md'), '# Local Helper\n', 'utf8');
 
@@ -145,13 +145,13 @@ describe('bundle manifest & strict sync engine', () => {
     ]);
 
     expect(
-      await exists(join(projectDir, '.gemini', 'skills', 'local-helper', 'SKILL.md')),
+      await exists(join(projectDir, '.agents', 'skills', 'local-helper', 'SKILL.md')),
     ).toBe(true);
   });
 
   it('syncProject in default strict mode stashes extra project skills and project-tracked MCPs while protecting unrelated global MCPs', async () => {
-    const keptSkillDir = join(projectDir, '.gemini', 'skills', 'kept-skill');
-    const extraSkillDir = join(projectDir, '.gemini', 'skills', 'extra-skill');
+    const keptSkillDir = join(projectDir, '.agents', 'skills', 'kept-skill');
+    const extraSkillDir = join(projectDir, '.agents', 'skills', 'extra-skill');
     await mkdir(keptSkillDir, { recursive: true });
     await mkdir(extraSkillDir, { recursive: true });
     await writeFile(join(keptSkillDir, 'SKILL.md'), '# Kept\n', 'utf8');
@@ -254,7 +254,7 @@ describe('bundle manifest & strict sync engine', () => {
   });
 
   it('syncProject with additive: true leaves extra project skills and MCPs untouched', async () => {
-    const extraSkillDir = join(projectDir, '.gemini', 'skills', 'extra-skill');
+    const extraSkillDir = join(projectDir, '.agents', 'skills', 'extra-skill');
     await mkdir(extraSkillDir, { recursive: true });
     await writeFile(join(extraSkillDir, 'SKILL.md'), '# Extra\n', 'utf8');
 
@@ -423,7 +423,7 @@ describe('bundle manifest & strict sync engine', () => {
     await mkdir(join(pluginsRoot, 'platform-a'), { recursive: true });
     await mkdir(join(pluginsRoot, 'platform-b'), { recursive: true });
 
-    const ghSkillDir = join(projectDir, '.gemini', 'skills', 'gh-skill');
+    const ghSkillDir = join(projectDir, '.agents', 'skills', 'gh-skill');
     await mkdir(ghSkillDir, { recursive: true });
     await writeFile(join(ghSkillDir, 'SKILL.md'), '# GH Skill\n', 'utf8');
 
@@ -469,7 +469,7 @@ describe('bundle manifest & strict sync engine', () => {
   });
 
   it('syncProject cleanly rotates pre-existing stash when stashing the same extra skill twice', async () => {
-    const extraSkillDir = join(projectDir, '.gemini', 'skills', 'dup-skill');
+    const extraSkillDir = join(projectDir, '.agents', 'skills', 'dup-skill');
     await mkdir(extraSkillDir, { recursive: true });
     await writeFile(join(extraSkillDir, 'SKILL.md'), 'v1\n', 'utf8');
 

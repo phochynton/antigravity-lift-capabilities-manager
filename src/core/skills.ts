@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import type {
   ResourceScope,
   SkillEntry,
@@ -117,18 +117,18 @@ export function getProjectStashKey(projectDir: string): string {
 }
 
 export function getSkillStashRoot(
-  liftHome: string,
+  _liftHome: string,
   scope: ResourceScope,
   projectDir?: string,
+  geminiHome: string = process.env.GEMINI_HOME?.trim() || join(homedir(), '.gemini'),
 ): string {
-  const base = join(liftHome, 'disabled', 'skills');
   if (scope === 'global') {
-    return join(base, 'global');
+    return join(geminiHome, 'config', 'disabled-skills');
   }
   if (!projectDir) {
     throw new Error('projectDir is required for project-scoped skill stash');
   }
-  return join(base, 'projects', getProjectStashKey(projectDir));
+  return join(resolve(projectDir), '.agents', 'disabled-skills');
 }
 
 export function getSkillStashPath(opts: {
@@ -136,9 +136,13 @@ export function getSkillStashPath(opts: {
   name: string;
   scope: ResourceScope;
   projectDir?: string;
+  geminiHome?: string;
 }): string {
   const safeName = validateSkillName(opts.name);
-  return join(getSkillStashRoot(opts.liftHome, opts.scope, opts.projectDir), safeName);
+  return join(
+    getSkillStashRoot(opts.liftHome, opts.scope, opts.projectDir, opts.geminiHome),
+    safeName,
+  );
 }
 
 async function assertValidSkillDir(sourceDir: string): Promise<void> {
@@ -437,23 +441,58 @@ async function scanWorkflowsRoot(
   return results;
 }
 
+async function readSkillsJsonEntries(manifestPath: string): Promise<string[]> {
+  try {
+    const raw = await readFile(manifestPath, 'utf8');
+    const parsed = JSON.parse(raw) as { entries?: Array<{ path?: unknown }> };
+    if (!Array.isArray(parsed?.entries)) return [];
+    const baseDir = dirname(manifestPath);
+    const out: string[] = [];
+    for (const entry of parsed.entries) {
+      if (typeof entry?.path !== 'string') continue;
+      const trimmed = entry.path.trim();
+      if (!trimmed) continue;
+      if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+        out.push(join(homedir(), trimmed.slice(2)));
+      } else if (isAbsolute(trimmed)) {
+        out.push(trimmed);
+      } else {
+        out.push(resolve(baseDir, trimmed));
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export async function listSkills(opts: {
   projectDir?: string;
   geminiHome: string;
   agentsHome?: string;
 }): Promise<InstalledSkill[]> {
-  const roots: Array<{ dir: string; scope: ResourceScope; origin: SkillOrigin }> = [];
+  const roots: Array<{ dir: string; scope: ResourceScope; origin: SkillOrigin; writable: boolean }> = [];
   if (opts.projectDir) {
-    roots.push({ dir: join(opts.projectDir, '.agents', 'skills'), scope: 'project', origin: 'project' });
-    roots.push({ dir: join(opts.projectDir, '.gemini', 'skills'), scope: 'project', origin: 'project' });
-    roots.push({ dir: join(opts.projectDir, '.agent', 'skills'), scope: 'project', origin: 'project' });
+    roots.push({
+      dir: join(opts.projectDir, '.agents', 'skills'),
+      scope: 'project',
+      origin: 'project',
+      writable: true,
+    });
+    const projectDeclared = await readSkillsJsonEntries(join(opts.projectDir, '.agents', 'skills.json'));
+    for (const dir of projectDeclared) {
+      roots.push({ dir, scope: 'project', origin: 'project', writable: false });
+    }
   }
-  roots.push({ dir: join(opts.geminiHome, 'antigravity', 'skills'), scope: 'global', origin: 'global' });
-  roots.push({ dir: join(opts.geminiHome, 'antigravity-cli', 'skills'), scope: 'global', origin: 'global' });
-  roots.push({ dir: join(opts.geminiHome, 'config', 'skills'), scope: 'global', origin: 'global' });
-  roots.push({ dir: join(opts.geminiHome, 'skills'), scope: 'global', origin: 'global' });
-  if (opts.agentsHome) {
-    roots.push({ dir: join(opts.agentsHome, 'skills'), scope: 'global', origin: 'global' });
+  roots.push({
+    dir: join(opts.geminiHome, 'config', 'skills'),
+    scope: 'global',
+    origin: 'global',
+    writable: true,
+  });
+  const globalDeclared = await readSkillsJsonEntries(join(opts.geminiHome, 'config', 'skills.json'));
+  for (const dir of globalDeclared) {
+    roots.push({ dir, scope: 'global', origin: 'global', writable: false });
   }
 
   const seenPaths = new Set<string>();
@@ -466,7 +505,7 @@ export async function listSkills(opts: {
     seenPaths.add(resolvedRoot);
     const skills = await scanSkillsRoot(root.dir, root.scope, {
       origin: root.origin,
-      writable: true,
+      writable: root.writable,
     });
     allSkills.push(...skills);
   }
@@ -611,7 +650,7 @@ export async function vendorSkill(opts: {
   projectDir: string;
   name?: string;
 }): Promise<InstalledSkill> {
-  const targetRoot = join(opts.projectDir, '.gemini', 'skills');
+  const targetRoot = join(opts.projectDir, '.agents', 'skills');
   return installSkillFromLocal({
     sourceDir: opts.sourceDir,
     targetRoot,
@@ -761,6 +800,7 @@ export async function toggleSkill(opts: {
   enable: boolean;
   scope?: ResourceScope;
   projectDir?: string;
+  geminiHome?: string;
   overwriteStash?: boolean;
 }): Promise<void> {
   const safeName = validateSkillName(opts.name);
@@ -776,9 +816,8 @@ export async function toggleSkill(opts: {
     opts.scope ??
     (inferredProjectDir ? 'project' : 'global');
 
-  const stashRoot = getSkillStashRoot(opts.liftHome, scope, inferredProjectDir);
+  const stashRoot = getSkillStashRoot(opts.liftHome, scope, inferredProjectDir, opts.geminiHome);
   const stashPath = join(stashRoot, safeName);
-  const legacyStashPath = join(opts.liftHome, 'disabled', 'skills', safeName);
 
   if (!opts.enable) {
     if (!(await pathExists(activePath))) {
@@ -794,18 +833,13 @@ export async function toggleSkill(opts: {
     return;
   }
 
-  let sourceStashPath = stashPath;
-  if (!(await pathExists(sourceStashPath))) {
-    if (await pathExists(legacyStashPath)) {
-      sourceStashPath = legacyStashPath;
-    } else {
-      throw new Error(`Disabled skill "${safeName}" not found in ${stashRoot}`);
-    }
+  if (!(await pathExists(stashPath))) {
+    throw new Error(`Disabled skill "${safeName}" not found in ${stashRoot}`);
   }
   if (await pathExists(activePath)) {
     throw new Error(`Skill "${safeName}" is already active in ${opts.activeRoot}`);
   }
-  await moveDir(sourceStashPath, activePath);
+  await moveDir(stashPath, activePath);
 }
 
 export async function moveSkill(opts: {

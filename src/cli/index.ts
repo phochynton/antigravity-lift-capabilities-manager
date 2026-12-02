@@ -68,7 +68,7 @@ function buildContext(overrides: Partial<CliContext> = {}): CliContext {
     overrides.mcpConfigPath ??
     (env.LIFT_MCP_CONFIG && env.LIFT_MCP_CONFIG.trim().length > 0
       ? env.LIFT_MCP_CONFIG
-      : join(geminiHome, 'antigravity', 'mcp_config.json'));
+      : join(geminiHome, 'config', 'mcp_config.json'));
   const liftHome = overrides.liftHome ?? getLiftHome(env.LIFT_HOME);
   const pluginsRoot =
     overrides.pluginsRoot ??
@@ -244,14 +244,14 @@ export async function runCli(
                   })
                 : await installSkillFromLocal({
                     sourceDir,
-                    targetRoot: join(ctx.geminiHome, 'skills'),
+                    targetRoot: join(ctx.geminiHome, 'config', 'skills'),
                     scope,
                   });
           } else {
             const targetRoot =
               scope === 'project'
-                ? join(projectDir, '.gemini', 'skills')
-                : join(ctx.geminiHome, 'skills');
+                ? join(projectDir, '.agents', 'skills')
+                : join(ctx.geminiHome, 'config', 'skills');
             installed = await installSkillFromGitHub({
               source: target,
               targetRoot,
@@ -342,11 +342,8 @@ export async function runCli(
           const safeName = validateSkillName(name);
           const candidateRoots =
             scope === 'project'
-              ? [
-                  join(projectDir, '.gemini', 'skills'),
-                  join(projectDir, '.agent', 'skills'),
-                ]
-              : [join(ctx.geminiHome, 'skills')];
+              ? [join(projectDir, '.agents', 'skills')]
+              : [join(ctx.geminiHome, 'config', 'skills')];
 
           for (const activeRoot of candidateRoots) {
             if (await fileExists(join(activeRoot, safeName))) {

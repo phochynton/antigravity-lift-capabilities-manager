@@ -48,43 +48,58 @@ describe('Skill Manager', () => {
     }
   });
 
-  it('listSkills scans <project>/.gemini/skills, <project>/.agent/skills, and <geminiHome>/skills', async () => {
+  it('listSkills scans <project>/.agents/skills, <geminiHome>/config/skills, and skills.json (excluding legacy paths)', async () => {
     const root = makeTempDir();
     const projectDir = join(root, 'project');
     const geminiHome = join(root, 'gemini-home');
+    const externalSkillsRoot = join(root, 'external-skills');
 
-    createSkillDir(join(projectDir, '.gemini', 'skills'), 'proj-gemini-skill', true);
-    createSkillDir(join(projectDir, '.agent', 'skills'), 'proj-agent-skill', true);
-    createSkillDir(join(geminiHome, 'skills'), 'global-skill', true);
-    createSkillDir(join(geminiHome, 'skills'), 'incomplete-skill', false);
+    createSkillDir(join(projectDir, '.agents', 'skills'), 'proj-agents-skill', true);
+    createSkillDir(join(geminiHome, 'config', 'skills'), 'global-skill', true);
+    createSkillDir(join(geminiHome, 'config', 'skills'), 'incomplete-skill', false);
+    createSkillDir(externalSkillsRoot, 'ext-skill', true);
+
+    // Legacy paths must NOT be scanned
+    createSkillDir(join(projectDir, '.gemini', 'skills'), 'legacy-proj-skill', true);
+    createSkillDir(join(geminiHome, 'skills'), 'legacy-global-skill', true);
+
+    writeFileSync(
+      join(geminiHome, 'config', 'skills.json'),
+      JSON.stringify({ entries: [{ path: externalSkillsRoot }] }),
+      'utf8',
+    );
 
     const skills = await listSkills({ projectDir, geminiHome });
     expect(skills).toHaveLength(4);
 
     const byName = new Map(skills.map((s) => [s.name, s]));
-    expect(byName.get('proj-gemini-skill')).toMatchObject({
-      name: 'proj-gemini-skill',
+    expect(byName.get('proj-agents-skill')).toMatchObject({
+      name: 'proj-agents-skill',
       scope: 'project',
       hasSkillMd: true,
-      path: join(projectDir, '.gemini', 'skills', 'proj-gemini-skill'),
-    });
-    expect(byName.get('proj-agent-skill')).toMatchObject({
-      name: 'proj-agent-skill',
-      scope: 'project',
-      hasSkillMd: true,
-      path: join(projectDir, '.agent', 'skills', 'proj-agent-skill'),
+      writable: true,
+      path: join(projectDir, '.agents', 'skills', 'proj-agents-skill'),
     });
     expect(byName.get('global-skill')).toMatchObject({
       name: 'global-skill',
       scope: 'global',
       hasSkillMd: true,
-      path: join(geminiHome, 'skills', 'global-skill'),
+      writable: true,
+      path: join(geminiHome, 'config', 'skills', 'global-skill'),
     });
     expect(byName.get('incomplete-skill')).toMatchObject({
       name: 'incomplete-skill',
       scope: 'global',
       hasSkillMd: false,
     });
+    expect(byName.get('ext-skill')).toMatchObject({
+      name: 'ext-skill',
+      scope: 'global',
+      hasSkillMd: true,
+      writable: false,
+    });
+    expect(byName.has('legacy-proj-skill')).toBe(false);
+    expect(byName.has('legacy-global-skill')).toBe(false);
   });
 
   it('listSkills returns empty array when skill directories do not exist', async () => {
@@ -96,7 +111,7 @@ describe('Skill Manager', () => {
     expect(skills).toEqual([]);
   });
 
-  it('vendorSkill copies a local skill into <project>/.gemini/skills/<name> and rejects missing SKILL.md', async () => {
+  it('vendorSkill copies a local skill into <project>/.agents/skills/<name> and rejects missing SKILL.md', async () => {
     const root = makeTempDir();
     const sourceRoot = join(root, 'sources');
     const projectDir = join(root, 'my-project');
@@ -108,7 +123,7 @@ describe('Skill Manager', () => {
       name: 'my-skill',
       scope: 'project',
       hasSkillMd: true,
-      path: join(projectDir, '.gemini', 'skills', 'my-skill'),
+      path: join(projectDir, '.agents', 'skills', 'my-skill'),
     });
     expect(existsSync(join(vendored.path, 'SKILL.md'))).toBe(true);
     expect(readFileSync(join(vendored.path, 'helper.txt'), 'utf8')).toBe('helper for my-skill');
@@ -144,10 +159,10 @@ describe('Skill Manager', () => {
     ).rejects.toThrow();
   });
 
-  it('toggleSkill(false) moves skill to scoped stash and toggleSkill(true) restores it', async () => {
+  it('toggleSkill(false) moves skill to .agents/disabled-skills and toggleSkill(true) restores it', async () => {
     const root = makeTempDir();
     const projectDir = join(root, 'my-proj');
-    const activeRoot = join(projectDir, '.gemini', 'skills');
+    const activeRoot = join(projectDir, '.agents', 'skills');
     const liftHome = join(root, 'lift-home');
 
     createSkillDir(activeRoot, 'toggle-me', true);
@@ -162,6 +177,7 @@ describe('Skill Manager', () => {
       projectDir,
     });
     expect(existsSync(activePath)).toBe(false);
+    expect(existsSync(join(projectDir, '.agents', 'disabled-skills', 'toggle-me', 'SKILL.md'))).toBe(true);
 
     await toggleSkill({
       name: 'toggle-me',
@@ -178,20 +194,21 @@ describe('Skill Manager', () => {
     const root = makeTempDir();
     const projA = join(root, 'proj-a');
     const projB = join(root, 'proj-b');
-    const globalRoot = join(root, 'gemini', 'skills');
+    const geminiHome = join(root, 'gemini');
+    const globalRoot = join(geminiHome, 'config', 'skills');
     const liftHome = join(root, 'lift-home');
 
-    createSkillDir(join(projA, '.gemini', 'skills'), 'shared-name', true);
-    createSkillDir(join(projB, '.gemini', 'skills'), 'shared-name', true);
+    createSkillDir(join(projA, '.agents', 'skills'), 'shared-name', true);
+    createSkillDir(join(projB, '.agents', 'skills'), 'shared-name', true);
     createSkillDir(globalRoot, 'shared-name', true);
 
-    writeFileSync(join(projA, '.gemini', 'skills', 'shared-name', 'SKILL.md'), 'projA\n', 'utf8');
-    writeFileSync(join(projB, '.gemini', 'skills', 'shared-name', 'SKILL.md'), 'projB\n', 'utf8');
+    writeFileSync(join(projA, '.agents', 'skills', 'shared-name', 'SKILL.md'), 'projA\n', 'utf8');
+    writeFileSync(join(projB, '.agents', 'skills', 'shared-name', 'SKILL.md'), 'projB\n', 'utf8');
     writeFileSync(join(globalRoot, 'shared-name', 'SKILL.md'), 'global\n', 'utf8');
 
     await toggleSkill({
       name: 'shared-name',
-      activeRoot: join(projA, '.gemini', 'skills'),
+      activeRoot: join(projA, '.agents', 'skills'),
       liftHome,
       enable: false,
       scope: 'project',
@@ -199,7 +216,7 @@ describe('Skill Manager', () => {
     });
     await toggleSkill({
       name: 'shared-name',
-      activeRoot: join(projB, '.gemini', 'skills'),
+      activeRoot: join(projB, '.agents', 'skills'),
       liftHome,
       enable: false,
       scope: 'project',
@@ -211,11 +228,13 @@ describe('Skill Manager', () => {
       liftHome,
       enable: false,
       scope: 'global',
+      geminiHome,
     });
+    expect(existsSync(join(geminiHome, 'config', 'disabled-skills', 'shared-name', 'SKILL.md'))).toBe(true);
 
     await toggleSkill({
       name: 'shared-name',
-      activeRoot: join(projA, '.gemini', 'skills'),
+      activeRoot: join(projA, '.agents', 'skills'),
       liftHome,
       enable: true,
       scope: 'project',
@@ -223,7 +242,7 @@ describe('Skill Manager', () => {
     });
     await toggleSkill({
       name: 'shared-name',
-      activeRoot: join(projB, '.gemini', 'skills'),
+      activeRoot: join(projB, '.agents', 'skills'),
       liftHome,
       enable: true,
       scope: 'project',
@@ -235,26 +254,27 @@ describe('Skill Manager', () => {
       liftHome,
       enable: true,
       scope: 'global',
+      geminiHome,
     });
 
-    expect(readFileSync(join(projA, '.gemini', 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe('projA\n');
-    expect(readFileSync(join(projB, '.gemini', 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe('projB\n');
+    expect(readFileSync(join(projA, '.agents', 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe('projA\n');
+    expect(readFileSync(join(projB, '.agents', 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe('projB\n');
     expect(readFileSync(join(globalRoot, 'shared-name', 'SKILL.md'), 'utf8')).toBe('global\n');
 
     // Re-stashing with overwriteStash: true cleanly rotates existing stash
     await toggleSkill({
       name: 'shared-name',
-      activeRoot: join(projA, '.gemini', 'skills'),
+      activeRoot: join(projA, '.agents', 'skills'),
       liftHome,
       enable: false,
       scope: 'project',
       projectDir: projA,
     });
-    createSkillDir(join(projA, '.gemini', 'skills'), 'shared-name', true);
-    writeFileSync(join(projA, '.gemini', 'skills', 'shared-name', 'SKILL.md'), 'projA-v2\n', 'utf8');
+    createSkillDir(join(projA, '.agents', 'skills'), 'shared-name', true);
+    writeFileSync(join(projA, '.agents', 'skills', 'shared-name', 'SKILL.md'), 'projA-v2\n', 'utf8');
     await toggleSkill({
       name: 'shared-name',
-      activeRoot: join(projA, '.gemini', 'skills'),
+      activeRoot: join(projA, '.agents', 'skills'),
       liftHome,
       enable: false,
       scope: 'project',
@@ -263,13 +283,13 @@ describe('Skill Manager', () => {
     });
     await toggleSkill({
       name: 'shared-name',
-      activeRoot: join(projA, '.gemini', 'skills'),
+      activeRoot: join(projA, '.agents', 'skills'),
       liftHome,
       enable: true,
       scope: 'project',
       projectDir: projA,
     });
-    expect(readFileSync(join(projA, '.gemini', 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe('projA-v2\n');
+    expect(readFileSync(join(projA, '.agents', 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe('projA-v2\n');
   });
 
   it('toggleSkill throws clear errors when skill is missing from active or stash', async () => {
@@ -421,8 +441,8 @@ describe('Skill Manager', () => {
       'utf8',
     );
 
-    // Global antigravity/skills (manual via disable-model-invocation: true)
-    const manualDir = createSkillDir(join(geminiHome, 'antigravity', 'skills'), 'manual-skill', false);
+    // Global config/skills (manual via disable-model-invocation: true)
+    const manualDir = createSkillDir(join(geminiHome, 'config', 'skills'), 'manual-skill', false);
     writeFileSync(
       join(manualDir, 'SKILL.md'),
       '---\nname: manual-skill\ndescription: User only\ndisable-model-invocation: true\n---\n# Manual\n',

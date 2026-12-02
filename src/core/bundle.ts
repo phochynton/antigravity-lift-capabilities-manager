@@ -256,7 +256,7 @@ export async function exportProjectToBundle(opts: {
     geminiHome: opts.geminiHome,
   });
 
-  const vendoredRoot = resolve(join(opts.projectDir, '.gemini', 'skills'));
+  const vendoredRoot = resolve(join(opts.projectDir, '.agents', 'skills'));
   const skillMap = new Map<string, SkillEntry>();
 
   for (const skill of installedSkills) {
@@ -416,23 +416,23 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
     const safeSkillName = validateSkillName(skill.name);
     const targetRoot =
       skill.scope === 'project'
-        ? join(opts.projectDir, '.gemini', 'skills')
-        : join(opts.geminiHome, 'skills');
+        ? join(opts.projectDir, '.agents', 'skills')
+        : join(opts.geminiHome, 'config', 'skills');
     const targetDir = join(targetRoot, safeSkillName);
     const stashDir = getSkillStashPath({
       liftHome,
       name: safeSkillName,
       scope: skill.scope,
       projectDir: opts.projectDir,
+      geminiHome: opts.geminiHome,
     });
-    const legacyStashDir = join(liftHome, 'disabled', 'skills', safeSkillName);
 
     try {
       if (await pathExists(join(targetDir, 'SKILL.md'))) {
         continue;
       }
 
-      if ((await pathExists(stashDir)) || (await pathExists(legacyStashDir))) {
+      if (await pathExists(stashDir)) {
         await toggleSkill({
           name: safeSkillName,
           activeRoot: targetRoot,
@@ -440,6 +440,7 @@ export async function syncProject(opts: SyncOptions): Promise<SyncReport> {
           enable: true,
           scope: skill.scope,
           projectDir: opts.projectDir,
+          geminiHome: opts.geminiHome,
         });
         report.installedSkills.push(safeSkillName);
         continue;

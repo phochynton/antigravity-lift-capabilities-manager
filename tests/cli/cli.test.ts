@@ -17,12 +17,12 @@ describe('lift CLI', () => {
     tmpRoot = await mkdtemp(join(tmpdir(), 'lift-cli-test-'));
     projectDir = join(tmpRoot, 'project');
     geminiHome = join(tmpRoot, 'gemini');
-    mcpConfigPath = join(geminiHome, 'antigravity', 'mcp_config.json');
+    mcpConfigPath = join(geminiHome, 'config', 'mcp_config.json');
     liftHome = join(tmpRoot, 'lift-home');
     pluginsRoot = join(tmpRoot, 'plugins');
 
     await mkdir(projectDir, { recursive: true });
-    await mkdir(join(geminiHome, 'antigravity'), { recursive: true });
+    await mkdir(join(geminiHome, 'config'), { recursive: true });
     await mkdir(liftHome, { recursive: true });
     await mkdir(pluginsRoot, { recursive: true });
   });
@@ -61,7 +61,7 @@ describe('lift CLI', () => {
   }
 
   it('`lift init` creates .antigravity/bundle.json in a temp project dir', async () => {
-    const skillDir = join(projectDir, '.gemini', 'skills', 'alpha-skill');
+    const skillDir = join(projectDir, '.agents', 'skills', 'alpha-skill');
     await mkdir(skillDir, { recursive: true });
     await writeFile(join(skillDir, 'SKILL.md'), '# Alpha Skill\n', 'utf8');
 
@@ -93,7 +93,7 @@ describe('lift CLI', () => {
   });
 
   it('`lift sync` exits 0 when bundle is satisfied', async () => {
-    const skillDir = join(projectDir, '.gemini', 'skills', 'alpha-skill');
+    const skillDir = join(projectDir, '.agents', 'skills', 'alpha-skill');
     await mkdir(skillDir, { recursive: true });
     await writeFile(join(skillDir, 'SKILL.md'), '# Alpha Skill\n', 'utf8');
     await mkdir(join(pluginsRoot, 'github'), { recursive: true });
@@ -119,7 +119,7 @@ describe('lift CLI', () => {
   });
 
   it('`lift sync` exits non-zero when required plugin or env is missing in non-TTY, and supports --additive and --allow-missing-env', async () => {
-    const extraSkillDir = join(projectDir, '.gemini', 'skills', 'extra-skill');
+    const extraSkillDir = join(projectDir, '.agents', 'skills', 'extra-skill');
     await mkdir(extraSkillDir, { recursive: true });
     await writeFile(join(extraSkillDir, 'SKILL.md'), '# Extra\n', 'utf8');
 
@@ -168,11 +168,11 @@ describe('lift CLI', () => {
 
   it('`lift status` outputs installed vs bundle diff cleanly and matches skill scopes', async () => {
     // Installed: extra-skill (project), github plugin, extra-mcp, and global-only skill with same name as declared project skill
-    const extraSkillDir = join(projectDir, '.gemini', 'skills', 'extra-skill');
+    const extraSkillDir = join(projectDir, '.agents', 'skills', 'extra-skill');
     await mkdir(extraSkillDir, { recursive: true });
     await writeFile(join(extraSkillDir, 'SKILL.md'), '# Extra\n', 'utf8');
 
-    const globalCollisionSkill = join(geminiHome, 'skills', 'needed-skill');
+    const globalCollisionSkill = join(geminiHome, 'config', 'skills', 'needed-skill');
     await mkdir(globalCollisionSkill, { recursive: true });
     await writeFile(join(globalCollisionSkill, 'SKILL.md'), '# Global\n', 'utf8');
 
@@ -255,7 +255,7 @@ describe('lift CLI', () => {
     ).toBe(0);
 
     // Add an .agent/skills skill and remove it via `lift remove skill`
-    const agentSkillDir = join(projectDir, '.agent', 'skills', 'agent-only');
+    const agentSkillDir = join(projectDir, '.agents', 'skills', 'agent-only');
     await mkdir(agentSkillDir, { recursive: true });
     await writeFile(join(agentSkillDir, 'SKILL.md'), '# Agent Only\n', 'utf8');
 
