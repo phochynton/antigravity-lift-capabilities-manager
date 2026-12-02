@@ -37,22 +37,25 @@ function estimateMcpTokens(mcp) {
     return 0;
   }
   if (Array.isArray(mcp.tools) && mcp.tools.length > 0) {
-    const header = estimateTokens(mcp.name ?? "") + 10;
-    let toolTokens = 0;
-    for (const tool of mcp.tools) {
-      if (tool.eager) {
-        const schemaStr = tool.inputSchema !== void 0 ? JSON.stringify(tool.inputSchema) : "";
-        toolTokens += estimateTokens(`${tool.name} ${tool.description ?? ""} ${schemaStr}`) + 10;
-      } else {
-        toolTokens += DEFAULT_MCP_LAZY_TOOL_TOKENS;
-      }
-    }
-    return header + toolTokens;
+    const toolNames = mcp.tools.map((t) => t.name).join(" ");
+    return estimateTokens(`${mcp.name ?? ""} ${toolNames}`) + 10;
   }
   if (typeof mcp.toolCount === "number" && mcp.toolCount > 0) {
     return 10 + mcp.toolCount * DEFAULT_MCP_LAZY_TOOL_TOKENS;
   }
   return DEFAULT_MCP_BASELINE_TOKENS;
+}
+function estimateMcpSpecTokens(mcp) {
+  if (!mcp.enabled || !Array.isArray(mcp.tools) || mcp.tools.length === 0) {
+    return void 0;
+  }
+  const header = estimateTokens(mcp.name ?? "") + 10;
+  let total = 0;
+  for (const tool of mcp.tools) {
+    const schemaStr = tool.inputSchema !== void 0 ? JSON.stringify(tool.inputSchema) : "";
+    total += estimateTokens(`${tool.name} ${tool.description ?? ""} ${schemaStr}`) + 10;
+  }
+  return header + total;
 }
 function roundPct(value) {
   return Math.round(value * 10) / 10;
@@ -78,13 +81,15 @@ function buildContextBudget(input) {
     const tokens = estimateMcpTokens(mcp);
     if (tokens > 0) {
       const hasKnownTools = Array.isArray(mcp.tools) && mcp.tools.length > 0;
+      const specTokens = estimateMcpSpecTokens(mcp);
       rawItems.push({
         kind: "mcp",
         name: mcp.name ?? "mcp",
         scope: mcp.scope,
         tokens,
         estimated: !hasKnownTools,
-        ...mcp.pluginName ? { pluginName: mcp.pluginName } : {}
+        ...mcp.pluginName ? { pluginName: mcp.pluginName } : {},
+        ...typeof specTokens === "number" ? { specTokens } : {}
       });
     }
   }

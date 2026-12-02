@@ -147,6 +147,14 @@ export interface Messages {
   settingsHistoryEmpty: string;
   inspectFolderBtn: string;
   removeHistoryBtn: string;
+  budgetResizeHint: string;
+  budgetUnitTokens: string;
+  budgetStatusStandby: string;
+  budgetStatusExpanded: string;
+  budgetStatusIndex: string;
+  budgetStatusSpec: string;
+  budgetStatusDisconnected: string;
+  budgetStatusEstimated: string;
   // Commands tab
   sendToAgentTitle: string;
   sendToAgentDesc: string;
@@ -306,6 +314,14 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     settingsHistoryEmpty: '目前沒有其他歷史資料夾紀錄。',
     inspectFolderBtn: '檢視',
     removeHistoryBtn: '刪除',
+    budgetResizeHint: '↘ 右下角可拖曳調整列表高度',
+    budgetUnitTokens: '單位：tokens',
+    budgetStatusStandby: '待機',
+    budgetStatusExpanded: '展開',
+    budgetStatusIndex: '索引',
+    budgetStatusSpec: '規格',
+    budgetStatusDisconnected: '尚未連線',
+    budgetStatusEstimated: '估算',
     sendToAgentTitle: '傳送至 Agent 對話',
     sendToAgentDesc: '透過側邊面板橋接將斜線指令或提示詞直接送入目前對話。',
     bridgeReady: '橋接已就緒',
@@ -462,6 +478,14 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     settingsHistoryEmpty: '当前没有其他历史文件夹记录。',
     inspectFolderBtn: '查看',
     removeHistoryBtn: '删除',
+    budgetResizeHint: '↘ 右下角可拖拽调整列表高度',
+    budgetUnitTokens: '单位：tokens',
+    budgetStatusStandby: '待机',
+    budgetStatusExpanded: '展开',
+    budgetStatusIndex: '索引',
+    budgetStatusSpec: '规格',
+    budgetStatusDisconnected: '尚未连接',
+    budgetStatusEstimated: '估算',
     sendToAgentTitle: '发送至 Agent 对话',
     sendToAgentDesc: '通过侧边面板桥接将斜线指令或提示词直接发送至当前对话。',
     bridgeReady: '桥接已就绪',
@@ -618,6 +642,14 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     settingsHistoryEmpty: 'No previously used folders found.',
     inspectFolderBtn: 'Inspect',
     removeHistoryBtn: 'Remove',
+    budgetResizeHint: '↘ Drag bottom-right to resize',
+    budgetUnitTokens: 'Unit: tokens',
+    budgetStatusStandby: 'Standby',
+    budgetStatusExpanded: 'Full',
+    budgetStatusIndex: 'Index',
+    budgetStatusSpec: 'Spec',
+    budgetStatusDisconnected: 'Offline',
+    budgetStatusEstimated: 'Est.',
     sendToAgentTitle: 'A. Send to Agent Chat',
     sendToAgentDesc: 'Send slash commands or prompts directly into the active Antigravity conversation via sidecar bridge.',
     bridgeReady: 'Bridge Ready',

@@ -75,6 +75,7 @@ export interface ContextBudgetItem {
   estimated: boolean;
   pluginName?: string;
   expandedTokens?: number;
+  specTokens?: number;
 }
 
 export interface ContextBudgetSummary {

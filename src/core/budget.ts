@@ -41,6 +41,7 @@ export interface ContextBudgetItem {
   estimated: boolean;
   pluginName?: string;
   expandedTokens?: number;
+  specTokens?: number;
 }
 
 export interface ContextBudgetSummary {
@@ -48,6 +49,12 @@ export interface ContextBudgetSummary {
   windowTokens: number;
   windowPercent: number;
   breakdown: ContextBudgetItem[];
+}
+
+export function formatTokenK(tokens: number): string {
+  if (tokens < 1000) return String(Math.round(tokens));
+  const floored = Math.floor(tokens / 100) / 10;
+  return Number.isInteger(floored) ? `${floored}K` : `${floored.toFixed(1)}K`;
 }
 
 const CJK_CHAR_REGEX = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g;
@@ -90,23 +97,30 @@ export function estimateMcpTokens(mcp: {
     return 0;
   }
   if (Array.isArray(mcp.tools) && mcp.tools.length > 0) {
-    const header = estimateTokens(mcp.name ?? '') + 10;
-    let toolTokens = 0;
-    for (const tool of mcp.tools) {
-      if (tool.eager) {
-        const schemaStr = tool.inputSchema !== undefined ? JSON.stringify(tool.inputSchema) : '';
-        toolTokens +=
-          estimateTokens(`${tool.name} ${tool.description ?? ''} ${schemaStr}`) + 10;
-      } else {
-        toolTokens += DEFAULT_MCP_LAZY_TOOL_TOKENS;
-      }
-    }
-    return header + toolTokens;
+    const toolNames = mcp.tools.map((t) => t.name).join(' ');
+    return estimateTokens(`${mcp.name ?? ''} ${toolNames}`) + 10;
   }
   if (typeof mcp.toolCount === 'number' && mcp.toolCount > 0) {
     return 10 + mcp.toolCount * DEFAULT_MCP_LAZY_TOOL_TOKENS;
   }
   return DEFAULT_MCP_BASELINE_TOKENS;
+}
+
+export function estimateMcpSpecTokens(mcp: {
+  name?: string;
+  enabled: boolean;
+  tools?: BudgetMcpToolInput[];
+}): number | undefined {
+  if (!mcp.enabled || !Array.isArray(mcp.tools) || mcp.tools.length === 0) {
+    return undefined;
+  }
+  const header = estimateTokens(mcp.name ?? '') + 10;
+  let total = 0;
+  for (const tool of mcp.tools) {
+    const schemaStr = tool.inputSchema !== undefined ? JSON.stringify(tool.inputSchema) : '';
+    total += estimateTokens(`${tool.name} ${tool.description ?? ''} ${schemaStr}`) + 10;
+  }
+  return header + total;
 }
 
 function roundPct(value: number): number {
@@ -142,6 +156,7 @@ export function buildContextBudget(input: {
     const tokens = estimateMcpTokens(mcp);
     if (tokens > 0) {
       const hasKnownTools = Array.isArray(mcp.tools) && mcp.tools.length > 0;
+      const specTokens = estimateMcpSpecTokens(mcp);
       rawItems.push({
         kind: 'mcp',
         name: mcp.name ?? 'mcp',
@@ -149,6 +164,7 @@ export function buildContextBudget(input: {
         tokens,
         estimated: !hasKnownTools,
         ...(mcp.pluginName ? { pluginName: mcp.pluginName } : {}),
+        ...(typeof specTokens === 'number' ? { specTokens } : {}),
       });
     }
   }

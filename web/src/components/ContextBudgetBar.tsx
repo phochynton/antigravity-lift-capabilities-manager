@@ -1,11 +1,38 @@
 import { Activity, ChevronDown, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 import type { Messages } from '../i18n';
-import type { ContextBudgetSummary } from '../types';
+import type { ContextBudgetItem, ContextBudgetSummary } from '../types';
 
 interface ContextBudgetBarProps {
   budget?: ContextBudgetSummary;
   t: Messages;
+}
+
+function formatTokenK(tokens: number): string {
+  if (tokens < 1000) return String(Math.round(tokens));
+  const floored = Math.floor(tokens / 100) / 10;
+  return Number.isInteger(floored) ? `${floored}K` : `${floored.toFixed(1)}K`;
+}
+
+function TokenValue({
+  value,
+  bold = false,
+}: {
+  value: number;
+  bold?: boolean;
+}) {
+  const formatted = formatTokenK(value);
+  const exact = Math.round(value).toLocaleString();
+  const isAbbreviated = value >= 1000;
+  return (
+    <span
+      className={`budget-num tabular-nums ${bold ? 'bold' : 'muted'} ${isAbbreviated ? 'tok-tip dotted' : ''}`}
+      data-exact={isAbbreviated ? exact : undefined}
+      title={isAbbreviated ? exact : undefined}
+    >
+      {formatted}
+    </span>
+  );
 }
 
 export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
@@ -14,15 +41,56 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
   if (!budget) return null;
 
   const { totalTokens, windowTokens, windowPercent, breakdown } = budget;
-  const skillTokens = breakdown
-    .filter((b) => b.kind === 'skill')
-    .reduce((sum, b) => sum + b.tokens, 0);
+  const safeWindow = windowTokens > 0 ? windowTokens : 20_000;
   const mcpTokens = breakdown
     .filter((b) => b.kind === 'mcp')
     .reduce((sum, b) => sum + b.tokens, 0);
-  const safeWindow = windowTokens > 0 ? windowTokens : 20_000;
-  const skillWidth = Math.min(100, (skillTokens / safeWindow) * 100);
-  const mcpWidth = Math.min(Math.max(0, 100 - skillWidth), (mcpTokens / safeWindow) * 100);
+  const skillTokens = breakdown
+    .filter((b) => b.kind === 'skill')
+    .reduce((sum, b) => sum + b.tokens, 0);
+  const mcpWidth = Math.min(100, (mcpTokens / safeWindow) * 100);
+  const skillWidth = Math.min(Math.max(0, 100 - mcpWidth), (skillTokens / safeWindow) * 100);
+
+  const exactSummary = `${Math.round(totalTokens).toLocaleString()} / ${Math.round(safeWindow).toLocaleString()} (${windowPercent.toFixed(1)}%)`;
+  const shortSummary = `${formatTokenK(totalTokens)} / ${formatTokenK(safeWindow)} (${windowPercent.toFixed(1)}%)`;
+
+  const renderRightColumn = (item: ContextBudgetItem) => {
+    if (item.kind === 'skill') {
+      return (
+        <div className="budget-item-right">
+          <span className="budget-status">{t.budgetStatusStandby}</span>
+          <TokenValue value={item.tokens} bold />
+          {typeof item.expandedTokens === 'number' && (
+            <>
+              <span className="budget-status">{t.budgetStatusExpanded}</span>
+              <TokenValue value={item.expandedTokens} />
+            </>
+          )}
+        </div>
+      );
+    }
+
+    if (typeof item.specTokens === 'number' && !item.estimated) {
+      return (
+        <div className="budget-item-right">
+          <span className="budget-status">{t.budgetStatusIndex}</span>
+          <TokenValue value={item.tokens} bold />
+          <span className="budget-status">{t.budgetStatusSpec}</span>
+          <TokenValue value={item.specTokens} />
+        </div>
+      );
+    }
+
+    return (
+      <div className="budget-item-right">
+        <span className="budget-status">{t.budgetStatusDisconnected}</span>
+        <div className="budget-est-wrap">
+          <span className="mini-tag est-slate">{t.budgetStatusEstimated}</span>
+          <TokenValue value={item.tokens} bold />
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="budget-bar">
@@ -35,30 +103,36 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
         <div className="budget-summary-left">
           <Activity size={13} className="budget-icon" />
           <span className="budget-title">{t.contextBudgetTitle}</span>
-          <span className="budget-total tabular-nums">
-            ~{totalTokens.toLocaleString()} {t.tokensUnit}
-          </span>
-          <span className="budget-window tabular-nums">
-            ({windowPercent.toFixed(1)}% / {Math.round(safeWindow / 1000)}k)
-          </span>
           <span className="budget-legend tabular-nums">
-            <span className="budget-dot skill" />
-            <span>Skill {skillTokens.toLocaleString()}</span>
             <span className="budget-dot mcp" />
-            <span>MCP {mcpTokens.toLocaleString()}</span>
+            <span>MCP {formatTokenK(mcpTokens)}</span>
+            <span className="budget-dot skill" />
+            <span>SKILL {formatTokenK(skillTokens)}</span>
           </span>
         </div>
         <div className="budget-summary-right">
-          <span className="budget-toggle-label">
-            {t.contextBudgetBreakdown} ({breakdown.length})
+          <span
+            className="budget-window tabular-nums tok-tip"
+            data-exact={exactSummary}
+            title={exactSummary}
+          >
+            {shortSummary}
           </span>
           {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         </div>
       </button>
 
       <div className="budget-track" aria-hidden="true">
-        <div className="budget-fill-skill" style={{ width: `${skillWidth}%` }} />
-        <div className="budget-fill-mcp" style={{ width: `${mcpWidth}%` }} />
+        <div
+          className="budget-fill-mcp"
+          style={{ width: `${mcpWidth}%` }}
+          title={`MCP ${mcpTokens.toLocaleString()}`}
+        />
+        <div
+          className="budget-fill-skill"
+          style={{ width: `${skillWidth}%` }}
+          title={`SKILL ${skillTokens.toLocaleString()}`}
+        />
       </div>
 
       {expanded && (
@@ -67,53 +141,45 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
             <div className="budget-empty">{t.contextBudgetEmpty}</div>
           ) : (
             <>
-              <div className="budget-sub">{t.contextBudgetSub}</div>
-              <div className="budget-list">
+              <div className="budget-sub">
+                {t.contextBudgetBreakdown} ({breakdown.length}) · {t.contextBudgetSub}
+              </div>
+              <div className="resizable-list">
                 {breakdown.map((item) => (
                   <div
                     key={`${item.kind}:${item.scope}:${item.pluginName ?? ''}:${item.name}`}
-                    className="budget-row"
+                    className="budget-item-row"
                   >
-                    <div className="budget-row-meta">
-                      <span
-                        className={`mini-tag ${item.kind === 'mcp' ? 'mcp-purple' : 'skill-green'}`}
-                      >
-                        {item.kind === 'mcp' ? 'MCP' : 'Skill'}
-                      </span>
-                      <span className="budget-row-name" title={item.name}>
-                        {item.name}
-                      </span>
-                      <span className="mini-tag">
-                        {item.scope === 'project' ? t.originProject : t.originGlobal}
-                      </span>
-                      {item.pluginName && (
-                        <span className="mini-tag" title={t.managedByPlugin}>
-                          {item.pluginName}
+                    <div className="budget-item-left">
+                      <div className="budget-item-tags">
+                        <span
+                          className={`mini-tag ${item.kind === 'mcp' ? 'mcp-purple' : 'skill-green'}`}
+                        >
+                          {item.kind === 'mcp' ? 'MCP' : 'SKILL'}
                         </span>
+                        <span
+                          className={`mini-tag ${item.scope === 'project' ? 'scope-project' : 'scope-global'}`}
+                        >
+                          {item.scope === 'project' ? t.originProject : t.originGlobal}
+                        </span>
+                      </div>
+                      <div className="budget-item-name" title={item.name}>
+                        {item.name}
+                      </div>
+                      {item.pluginName && (
+                        <div className="budget-item-source" title={item.pluginName}>
+                          {item.pluginName}
+                        </div>
                       )}
                     </div>
-                    <div className="budget-row-bar-wrap">
-                      <div
-                        className={`budget-row-bar ${item.kind === 'mcp' ? 'mcp' : 'skill'}`}
-                        style={{ width: `${Math.min(100, Math.max(2, item.percentOfTotal))}%` }}
-                      />
-                    </div>
-                    <div
-                      className="budget-row-stats tabular-nums"
-                      title={
-                        typeof item.expandedTokens === 'number'
-                          ? `SKILL.md: ~${item.expandedTokens.toLocaleString()} tokens`
-                          : undefined
-                      }
-                    >
-                      <span>
-                        {item.estimated ? '~' : ''}
-                        {item.tokens.toLocaleString()}
-                      </span>
-                      <span className="budget-row-pct">{item.percentOfTotal.toFixed(1)}%</span>
-                    </div>
+
+                    {renderRightColumn(item)}
                   </div>
                 ))}
+              </div>
+              <div className="budget-footer-hint">
+                <span>{t.budgetResizeHint}</span>
+                <span>{t.budgetUnitTokens}</span>
               </div>
             </>
           )}

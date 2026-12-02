@@ -116,30 +116,30 @@ describe('Context Budget Calculator', () => {
     expect(DEFAULT_CONTEXT_WINDOW_TOKENS).toBe(20_000);
   });
 
-  it('supports Lazy and Eager MCP tool estimation and Skill expandedTokens', () => {
-    const lazyTokens = estimateMcpTokens({
-      enabled: true,
-      tools: [
-        { name: 'read_file' },
-        { name: 'list_dir' },
-      ],
-    });
-    // 2 lazy tools * 15 + header
-    expect(lazyTokens).toBeGreaterThan(30);
-    expect(lazyTokens).toBeLessThan(100);
+  it('supports MCP index (索引) vs spec (規格) token estimation, Skill expandedTokens, and formatTokenK', async () => {
+    const { estimateMcpSpecTokens, formatTokenK } = await import('../../src/core/budget.js');
+    const tools = [
+      {
+        name: 'search_code',
+        description: 'Search across workspace files with regex',
+        inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+      },
+      { name: 'read_file', description: 'Read a file' },
+    ];
 
-    const eagerTokens = estimateMcpTokens({
+    const indexTokens = estimateMcpTokens({
+      name: 'codegraph',
       enabled: true,
-      tools: [
-        {
-          name: 'search_code',
-          description: 'Search across workspace files with regex',
-          inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
-          eager: true,
-        },
-      ],
+      tools,
     });
-    expect(eagerTokens).toBeGreaterThan(lazyTokens);
+    const specTokens = estimateMcpSpecTokens({
+      name: 'codegraph',
+      enabled: true,
+      tools,
+    });
+    expect(indexTokens).toBeGreaterThan(0);
+    expect(indexTokens).toBeLessThan(100);
+    expect(specTokens).toBeGreaterThan(indexTokens);
 
     const budget = buildContextBudget({
       skills: [
@@ -154,14 +154,23 @@ describe('Context Budget Calculator', () => {
       ],
       mcps: [
         {
-          name: 'lazy-mcp',
+          name: 'codegraph',
           scope: 'global',
           enabled: true,
-          tools: [{ name: 'ping' }],
+          tools,
         },
       ],
     });
     expect(budget.breakdown.find((b) => b.name === 'my-skill')?.expandedTokens).toBe(850);
-    expect(budget.breakdown.find((b) => b.name === 'lazy-mcp')?.estimated).toBe(false);
+    const mcpItem = budget.breakdown.find((b) => b.name === 'codegraph');
+    expect(mcpItem?.estimated).toBe(false);
+    expect(mcpItem?.tokens).toBe(indexTokens);
+    expect(mcpItem?.specTokens).toBe(specTokens);
+
+    expect(formatTokenK(500)).toBe('500');
+    expect(formatTokenK(1840)).toBe('1.8K');
+    expect(formatTokenK(3450)).toBe('3.4K');
+    expect(formatTokenK(3120)).toBe('3.1K');
+    expect(formatTokenK(20000)).toBe('20K');
   });
 });
