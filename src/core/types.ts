@@ -50,6 +50,7 @@ export interface SavedProjectMeta {
 export interface LiftRegistry {
   projects: string[];
   projectDetails?: Record<string, SavedProjectMeta>;
+  dismissedProjects?: string[];
 }
 
 export interface LiftProfile {

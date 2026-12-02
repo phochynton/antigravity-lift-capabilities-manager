@@ -14,6 +14,7 @@ type SidecarGlobal = {
   sidecar?: {
     fetch?: (url: string, init?: RequestInit) => Promise<Response | Record<string, unknown>>;
     getWorkspaceUris?: () => Promise<string[]> | string[];
+    onWorkspaceChange?: (listener: (uris: string[]) => void) => (() => void) | void;
     agent?: {
       sendMessage?: (message: string) => Promise<unknown> | void;
     };
@@ -50,9 +51,20 @@ async function postApi<T>(
 }
 
 export function subscribeExtensionEvents(
-  _listener: (event: string, data: Record<string, unknown>) => void,
+  listener: (event: string, data: Record<string, unknown>) => void,
 ): () => void {
-  return () => {};
+  const onWorkspaceChange = (window as unknown as SidecarGlobal).sidecar?.onWorkspaceChange;
+  if (typeof onWorkspaceChange !== 'function') {
+    return () => {};
+  }
+  try {
+    const unsub = onWorkspaceChange((uris) => {
+      listener('workspaceChange', { workspaceUris: Array.isArray(uris) ? uris : [] });
+    });
+    return typeof unsub === 'function' ? unsub : () => {};
+  } catch {
+    return () => {};
+  }
 }
 
 function uriToFsPath(uri: string): string {
@@ -71,17 +83,33 @@ function uriToFsPath(uri: string): string {
   }
 }
 
-async function getHostWorkspacePaths(): Promise<string[]> {
+function hasHostWorkspaceApi(): boolean {
+  try {
+    return typeof (window as unknown as SidecarGlobal).sidecar?.getWorkspaceUris === 'function';
+  } catch {
+    return false;
+  }
+}
+
+async function getHostWorkspaceContext(): Promise<{
+  hasHostWorkspace: boolean;
+  workspaceUris: string[];
+}> {
+  const hasHostWorkspace = hasHostWorkspaceApi();
+  if (!hasHostWorkspace) {
+    return { hasHostWorkspace: false, workspaceUris: [] };
+  }
   try {
     const fn = (window as unknown as SidecarGlobal).sidecar?.getWorkspaceUris;
-    if (typeof fn !== 'function') return [];
-    const uris = await fn();
-    if (!Array.isArray(uris)) return [];
-    return uris
-      .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
-      .map(uriToFsPath);
+    const uris = typeof fn === 'function' ? await fn() : [];
+    const workspaceUris = Array.isArray(uris)
+      ? uris
+          .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+          .map(uriToFsPath)
+      : [];
+    return { hasHostWorkspace: true, workspaceUris };
   } catch {
-    return [];
+    return { hasHostWorkspace: true, workspaceUris: [] };
   }
 }
 
@@ -90,35 +118,45 @@ export async function fetchInitState(): Promise<{
   projects: ProjectInfo[];
   profiles: LiftProfile[];
   activeWorkspace: string | null;
+  hasHostWorkspace?: boolean;
   settings?: LiftSettings;
   version?: string;
   autoUpdateResult?: UpdateCheckResult | null;
 }> {
-  const workspaceUris = await getHostWorkspacePaths();
-  return postApi('/api/init', { workspaceUris });
+  const ctx = await getHostWorkspaceContext();
+  return postApi('/api/init', ctx);
 }
 
 export async function rescanProjects(): Promise<{
   projects: ProjectInfo[];
   profiles: LiftProfile[];
   activeWorkspace?: string | null;
+  hasHostWorkspace?: boolean;
 }> {
-  const workspaceUris = await getHostWorkspacePaths();
-  return postApi('/api/projects/rescan', { workspaceUris });
+  const ctx = await getHostWorkspaceContext();
+  return postApi('/api/projects/rescan', ctx);
 }
 
 export async function registerProject(
   path: string,
 ): Promise<{ projects: ProjectInfo[]; registeredPath: string }> {
-  return postApi('/api/projects/register', { path });
+  const ctx = await getHostWorkspaceContext();
+  return postApi('/api/projects/register', { path, ...ctx });
 }
 
 export async function renameProject(
   path: string,
   name: string,
 ): Promise<{ projects: ProjectInfo[]; renamedPath: string }> {
-  const workspaceUris = await getHostWorkspacePaths();
-  return postApi('/api/projects/rename', { path, name, workspaceUris });
+  const ctx = await getHostWorkspaceContext();
+  return postApi('/api/projects/rename', { path, name, ...ctx });
+}
+
+export async function removeProject(
+  path: string,
+): Promise<{ projects: ProjectInfo[]; removedPath: string; activeWorkspace?: string | null }> {
+  const ctx = await getHostWorkspaceContext();
+  return postApi('/api/projects/remove', { path, ...ctx });
 }
 
 export async function setLocaleSetting(

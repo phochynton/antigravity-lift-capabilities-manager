@@ -1,4 +1,4 @@
-import { Bookmark, Check, FolderGit2, Globe, MessageSquareText, Pencil, Plus, Sparkles, X } from 'lucide-react';
+import { Bookmark, Check, FolderGit2, Globe, MessageSquareText, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import type { Messages } from '../i18n';
 import type { LiftProfile, ProjectInfo } from '../types';
@@ -11,6 +11,7 @@ interface SidebarProps {
   onSelectProject: (project: string | null) => void;
   onRegisterProject: (path: string) => Promise<void>;
   onRenameProject: (path: string, name: string) => Promise<void>;
+  onRemoveProject: (path: string) => Promise<void>;
   onSaveProfile: (name: string) => Promise<void>;
   onApplyProfile: (name: string) => Promise<void>;
 }
@@ -23,6 +24,7 @@ export function Sidebar({
   onSelectProject,
   onRegisterProject,
   onRenameProject,
+  onRemoveProject,
   onSaveProfile,
   onApplyProfile,
 }: SidebarProps) {
@@ -216,6 +218,20 @@ export function Sidebar({
                   >
                     <Pencil size={11} />
                   </button>
+                  {proj.source !== 'workspace' && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ padding: '2px 5px', flexShrink: 0 }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void onRemoveProject(proj.path);
+                      }}
+                      title={t.removeProjectTitle}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  )}
                 </div>
               ),
             )

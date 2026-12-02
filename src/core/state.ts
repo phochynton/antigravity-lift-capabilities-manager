@@ -89,6 +89,9 @@ export async function readRegistry(liftHome: string): Promise<LiftRegistry> {
   if (data.projectDetails && typeof data.projectDetails === 'object') {
     registry.projectDetails = data.projectDetails;
   }
+  if (Array.isArray(data.dismissedProjects) && data.dismissedProjects.length > 0) {
+    registry.dismissedProjects = data.dismissedProjects;
+  }
   return registry;
 }
 
@@ -101,6 +104,31 @@ export async function registerProject(
   if (!registry.projects.includes(normalized)) {
     registry.projects.push(normalized);
   }
+  if (registry.dismissedProjects) {
+    const nextDismissed = registry.dismissedProjects.filter((p) => resolve(p) !== normalized);
+    if (nextDismissed.length > 0) {
+      registry.dismissedProjects = nextDismissed;
+    } else {
+      delete registry.dismissedProjects;
+    }
+  }
+  await atomicWriteJson(join(liftHome, REGISTRY_FILE), registry);
+  return registry;
+}
+
+export async function unregisterProject(
+  liftHome: string,
+  projectPath: string,
+): Promise<LiftRegistry> {
+  const normalized = resolve(projectPath);
+  const registry = await readRegistry(liftHome);
+  registry.projects = registry.projects.filter((p) => resolve(p) !== normalized);
+  if (registry.projectDetails) {
+    delete registry.projectDetails[normalized];
+  }
+  const dismissed = new Set((registry.dismissedProjects ?? []).map((p) => resolve(p)));
+  dismissed.add(normalized);
+  registry.dismissedProjects = Array.from(dismissed);
   await atomicWriteJson(join(liftHome, REGISTRY_FILE), registry);
   return registry;
 }

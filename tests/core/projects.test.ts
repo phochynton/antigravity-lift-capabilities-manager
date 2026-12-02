@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspectProjectConfig, scanLocalProjects } from '../../src/core/projects.js';
-import { registerProject, renameProject } from '../../src/core/state.js';
+import { registerProject, renameProject, unregisterProject } from '../../src/core/state.js';
 
 describe('Project Detection & Folder Settings', () => {
   const createdDirs: string[] = [];
@@ -211,5 +211,31 @@ describe('Project Detection & Folder Settings', () => {
     expect(preserved).toBeDefined();
     expect(preserved?.name).toBe('Renamed In Lift');
     expect(preserved?.source).toBe('registered');
+  });
+
+  it('removes dismissed projects from scanLocalProjects until explicitly re-registered', async () => {
+    const liftHome = makeTempDir('lift-home-');
+    const storageDir = makeTempDir('lift-ag-dismiss-');
+    const proj = makeTempDir('lift-dismiss-proj-');
+
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(join(storageDir, 'state.vscdb'));
+    db.exec('CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);');
+    db.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)').run(
+      'history.recentlyOpenedPathsList',
+      JSON.stringify({ entries: [{ folderUri: `file://${proj}`, label: 'Temp Proj' }] }),
+    );
+    db.close();
+
+    const first = await scanLocalProjects({ antigravityStorageDirs: [storageDir], liftHome });
+    expect(first.some((p) => p.path === proj)).toBe(true);
+
+    await unregisterProject(liftHome, proj);
+    const afterRemove = await scanLocalProjects({ antigravityStorageDirs: [storageDir], liftHome });
+    expect(afterRemove.some((p) => p.path === proj)).toBe(false);
+
+    await registerProject(liftHome, proj);
+    const afterReAdd = await scanLocalProjects({ antigravityStorageDirs: [storageDir], liftHome });
+    expect(afterReAdd.some((p) => p.path === proj)).toBe(true);
   });
 });

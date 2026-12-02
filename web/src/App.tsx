@@ -1,5 +1,5 @@
 import { FolderGit2, Layers, Puzzle, RefreshCw, Server, Settings, Terminal } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   applyProfile,
   applyUpdate,
@@ -13,6 +13,7 @@ import {
   registerProject,
   removeMcp,
   removePlugin,
+  removeProject,
   renameProject,
   rescanProjects,
   saveMcpSecrets,
@@ -63,6 +64,10 @@ export function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
 
+  const prevActiveWorkspaceRef = useRef<string | null>(null);
+  const selectedProjectRef = useRef<string | null>(null);
+  selectedProjectRef.current = selectedProject;
+
   const t = MESSAGES[locale];
 
   const showToast = useCallback((message: string, error = false) => {
@@ -75,6 +80,38 @@ export function App() {
     setResources(data);
     setLoadError(null);
   }, []);
+
+  const syncActiveConversationProject = useCallback(async () => {
+    try {
+      const data = await rescanProjects();
+      setProjects(data.projects);
+      setProfiles(data.profiles);
+      const nextActive = data.activeWorkspace ?? null;
+      if (nextActive !== prevActiveWorkspaceRef.current) {
+        prevActiveWorkspaceRef.current = nextActive;
+        setSelectedProject(nextActive);
+        await loadResources(nextActive);
+        return;
+      }
+      const currentSelected = selectedProjectRef.current;
+      if (currentSelected) {
+        const updatedProj = data.projects.find((p) => p.path === currentSelected);
+        if (updatedProj) {
+          setResources((prev) => {
+            if (!prev?.projectInfo || prev.projectInfo.name === updatedProj.name) {
+              return prev;
+            }
+            return {
+              ...prev,
+              projectInfo: { ...prev.projectInfo, name: updatedProj.name },
+            };
+          });
+        }
+      }
+    } catch {
+      // ignore silent background sync errors
+    }
+  }, [loadResources]);
 
   useEffect(() => {
     let mounted = true;
@@ -90,7 +127,11 @@ export function App() {
         if (init.autoUpdateResult?.status === 'updated') {
           showToast(init.autoUpdateResult.message);
         }
-        const initialProject = init.activeWorkspace ?? init.projects[0]?.path ?? null;
+        const activeWs = init.activeWorkspace ?? null;
+        prevActiveWorkspaceRef.current = activeWs;
+        const initialProject = init.hasHostWorkspace
+          ? activeWs
+          : (activeWs ?? init.projects[0]?.path ?? null);
         setSelectedProject(initialProject);
         await loadResources(initialProject);
       } catch (err) {
@@ -105,7 +146,9 @@ export function App() {
     })();
 
     const unsub = subscribeExtensionEvents((event, data) => {
-      if (event === 'projectsUpdated' && Array.isArray(data.projects)) {
+      if (event === 'workspaceChange') {
+        void syncActiveConversationProject();
+      } else if (event === 'projectsUpdated' && Array.isArray(data.projects)) {
         setProjects(data.projects as ProjectInfo[]);
       } else if (
         event === 'localeUpdated' &&
@@ -119,7 +162,7 @@ export function App() {
       mounted = false;
       unsub();
     };
-  }, [loadResources, showToast]);
+  }, [loadResources, showToast, syncActiveConversationProject]);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -128,35 +171,9 @@ export function App() {
   }, [locale]);
 
   useEffect(() => {
-    const syncActiveConversationProject = async () => {
-      try {
-        const data = await rescanProjects();
-        setProjects(data.projects);
-        setProfiles(data.profiles);
-        if (data.activeWorkspace && data.activeWorkspace !== selectedProject) {
-          setSelectedProject(data.activeWorkspace);
-          await loadResources(data.activeWorkspace);
-          return;
-        }
-        if (selectedProject) {
-          const updatedProj = data.projects.find((p) => p.path === selectedProject);
-          if (updatedProj) {
-            setResources((prev) => {
-              if (!prev?.projectInfo || prev.projectInfo.name === updatedProj.name) {
-                return prev;
-              }
-              return {
-                ...prev,
-                projectInfo: { ...prev.projectInfo, name: updatedProj.name },
-              };
-            });
-          }
-        }
-      } catch {
-        // ignore silent background sync errors
-      }
+    const handleFocus = () => {
+      void syncActiveConversationProject();
     };
-
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         void syncActiveConversationProject();
@@ -169,14 +186,14 @@ export function App() {
       }
     }, 3000);
 
-    window.addEventListener('focus', syncActiveConversationProject);
+    window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener('focus', syncActiveConversationProject);
+      window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [loadResources, selectedProject]);
+  }, [syncActiveConversationProject]);
 
   const handleSelectProject = async (project: string | null) => {
     setSelectedProject(project);
@@ -209,6 +226,21 @@ export function App() {
       showToast(t.toastProjectRenamed);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to rename project', true);
+    }
+  };
+
+  const handleRemoveProject = async (path: string) => {
+    try {
+      const data = await removeProject(path);
+      setProjects(data.projects);
+      if (selectedProject === data.removedPath) {
+        const fallback = data.activeWorkspace ?? null;
+        setSelectedProject(fallback);
+        await loadResources(fallback);
+      }
+      showToast(t.toastProjectRemoved);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to remove project', true);
     }
   };
 
@@ -429,6 +461,7 @@ export function App() {
         onSelectProject={handleSelectProject}
         onRegisterProject={handleRegisterProject}
         onRenameProject={handleRenameProject}
+        onRemoveProject={handleRemoveProject}
         onSaveProfile={handleSaveProfile}
         onApplyProfile={handleApplyProfile}
       />

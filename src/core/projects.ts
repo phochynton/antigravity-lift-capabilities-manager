@@ -363,6 +363,8 @@ export async function scanLocalProjects(opts: {
 }): Promise<ProjectInfo[]> {
   const byPath = new Map<string, ProjectInfo['source']>();
   const antigravityLabels = new Map<string, string>();
+  const registry = await readRegistry(opts.liftHome);
+  const dismissed = new Set((registry.dismissedProjects ?? []).map((p) => resolve(p)));
 
   for (const ws of opts.workspaceFolders ?? []) {
     const trimmed = ws.trim();
@@ -378,15 +380,14 @@ export async function scanLocalProjects(opts: {
     if (entry.label) {
       antigravityLabels.set(entry.path, entry.label);
     }
-    if (!byPath.has(entry.path)) {
+    if (!byPath.has(entry.path) && !dismissed.has(entry.path)) {
       byPath.set(entry.path, 'antigravity');
     }
   }
 
-  const registry = await readRegistry(opts.liftHome);
   for (const reg of registry.projects) {
     const resolved = resolve(reg);
-    if (!byPath.has(resolved)) {
+    if (!byPath.has(resolved) && !dismissed.has(resolved)) {
       byPath.set(resolved, 'registered');
     }
   }

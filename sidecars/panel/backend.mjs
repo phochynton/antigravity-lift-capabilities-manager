@@ -1425,6 +1425,9 @@ async function readRegistry(liftHome) {
   if (data.projectDetails && typeof data.projectDetails === "object") {
     registry.projectDetails = data.projectDetails;
   }
+  if (Array.isArray(data.dismissedProjects) && data.dismissedProjects.length > 0) {
+    registry.dismissedProjects = data.dismissedProjects;
+  }
   return registry;
 }
 async function registerProject(liftHome, projectPath) {
@@ -1433,6 +1436,27 @@ async function registerProject(liftHome, projectPath) {
   if (!registry.projects.includes(normalized)) {
     registry.projects.push(normalized);
   }
+  if (registry.dismissedProjects) {
+    const nextDismissed = registry.dismissedProjects.filter((p) => resolve3(p) !== normalized);
+    if (nextDismissed.length > 0) {
+      registry.dismissedProjects = nextDismissed;
+    } else {
+      delete registry.dismissedProjects;
+    }
+  }
+  await atomicWriteJson2(join4(liftHome, REGISTRY_FILE), registry);
+  return registry;
+}
+async function unregisterProject(liftHome, projectPath) {
+  const normalized = resolve3(projectPath);
+  const registry = await readRegistry(liftHome);
+  registry.projects = registry.projects.filter((p) => resolve3(p) !== normalized);
+  if (registry.projectDetails) {
+    delete registry.projectDetails[normalized];
+  }
+  const dismissed = new Set((registry.dismissedProjects ?? []).map((p) => resolve3(p)));
+  dismissed.add(normalized);
+  registry.dismissedProjects = Array.from(dismissed);
   await atomicWriteJson2(join4(liftHome, REGISTRY_FILE), registry);
   return registry;
 }
@@ -2321,6 +2345,8 @@ async function readAntigravityRecentProjectEntries(storageDirs = getAntigravityS
 async function scanLocalProjects(opts) {
   const byPath = /* @__PURE__ */ new Map();
   const antigravityLabels = /* @__PURE__ */ new Map();
+  const registry = await readRegistry(opts.liftHome);
+  const dismissed = new Set((registry.dismissedProjects ?? []).map((p) => resolve5(p)));
   for (const ws of opts.workspaceFolders ?? []) {
     const trimmed = ws.trim();
     if (!trimmed) continue;
@@ -2334,14 +2360,13 @@ async function scanLocalProjects(opts) {
     if (entry.label) {
       antigravityLabels.set(entry.path, entry.label);
     }
-    if (!byPath.has(entry.path)) {
+    if (!byPath.has(entry.path) && !dismissed.has(entry.path)) {
       byPath.set(entry.path, "antigravity");
     }
   }
-  const registry = await readRegistry(opts.liftHome);
   for (const reg of registry.projects) {
     const resolved = resolve5(reg);
-    if (!byPath.has(resolved)) {
+    if (!byPath.has(resolved) && !dismissed.has(resolved)) {
       byPath.set(resolved, "registered");
     }
   }
@@ -3139,16 +3164,31 @@ function isSafeProjectCwd(candidate) {
   }
   return existsSync2(join8(resolved, ".git")) || existsSync2(join8(resolved, ".antigravity")) || existsSync2(join8(resolved, ".agents")) || existsSync2(join8(resolved, ".agent")) || existsSync2(join8(resolved, ".gemini")) || existsSync2(join8(resolved, ".mcp.json"));
 }
+function normalizeWorkspaceEntries(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const resolved = [];
+  for (const item of rawList) {
+    if (typeof item !== "string" || !item.trim()) continue;
+    const localPath = uriToLocalPath(item) ?? item.trim();
+    if (localPath) {
+      resolved.push(resolve7(localPath));
+    }
+  }
+  return Array.from(new Set(resolved));
+}
 function parseWorkspaceHints(payload) {
-  const fromPayload = Array.isArray(payload?.workspaceUris) ? payload.workspaceUris.filter((v) => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()) : [];
+  const fromPayload = normalizeWorkspaceEntries(payload?.workspaceUris);
+  if (payload?.hasHostWorkspace === true && Array.isArray(payload?.workspaceUris)) {
+    return fromPayload;
+  }
   const raw = process.env.ANTIGRAVITY_WORKSPACE_DIRS || process.env.WORKSPACE_FOLDERS || process.env.ANTIGRAVITY_PROJECT_DIR || "";
-  const fromEnv = raw.trim() ? raw.split(process.platform === "win32" ? ";" : ":").map((s) => s.trim()).filter(Boolean) : [];
+  const fromEnv = raw.trim() ? raw.split(process.platform === "win32" ? ";" : ":").map((s) => s.trim()).filter(Boolean).map((s) => resolve7(uriToLocalPath(s) ?? s)) : [];
   const combined = Array.from(/* @__PURE__ */ new Set([...fromPayload, ...fromEnv]));
   if (combined.length > 0) {
     return combined;
   }
   const cwd = process.cwd();
-  return isSafeProjectCwd(cwd) ? [cwd] : [];
+  return isSafeProjectCwd(cwd) ? [resolve7(cwd)] : [];
 }
 async function dispatchApi(pathname, payload = {}, acceptLanguage) {
   const paths = getEnvPaths();
@@ -3156,6 +3196,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
     switch (pathname) {
       case "/api/init": {
         const workspaceHints = parseWorkspaceHints(payload);
+        const hasHostWorkspace = payload?.hasHostWorkspace === true;
         let settings = await readLiftSettings(paths.liftHome);
         const repoDir = resolvePluginRepoRoot();
         let autoUpdateResult = null;
@@ -3179,6 +3220,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             projects,
             profiles,
             activeWorkspace: workspaceHints[0] ?? null,
+            hasHostWorkspace,
             settings,
             version,
             autoUpdateResult
@@ -3199,7 +3241,8 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           body: {
             projects,
             profiles,
-            activeWorkspace: workspaceHints[0] ?? null
+            activeWorkspace: workspaceHints[0] ?? null,
+            hasHostWorkspace: payload?.hasHostWorkspace === true
           }
         };
       }
@@ -3211,7 +3254,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const resolved = resolvePathWithTilde(homedir4(), rawPath);
         await registerProject(paths.liftHome, resolved);
         const projects = await scanLocalProjects({
-          workspaceFolders: parseWorkspaceHints(),
+          workspaceFolders: parseWorkspaceHints(payload),
           liftHome: paths.liftHome
         });
         return { status: 200, body: { projects, registeredPath: resolved } };
@@ -3229,6 +3272,27 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           liftHome: paths.liftHome
         });
         return { status: 200, body: { projects, renamedPath: resolved } };
+      }
+      case "/api/projects/remove": {
+        const rawPath = String(payload.path ?? "").trim();
+        if (!rawPath) {
+          return { status: 400, body: { error: "Missing project path" } };
+        }
+        const resolved = resolvePathWithTilde(homedir4(), rawPath);
+        await unregisterProject(paths.liftHome, resolved);
+        const workspaceHints = parseWorkspaceHints(payload);
+        const projects = await scanLocalProjects({
+          workspaceFolders: workspaceHints,
+          liftHome: paths.liftHome
+        });
+        return {
+          status: 200,
+          body: {
+            projects,
+            removedPath: resolved,
+            activeWorkspace: workspaceHints[0] ?? null
+          }
+        };
       }
       case "/api/locale": {
         const nextLocale = String(payload.locale ?? "auto");

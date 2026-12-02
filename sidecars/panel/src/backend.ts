@@ -39,6 +39,7 @@ import {
   inspectProjectConfig,
   readAntigravityRecentProjectEntries,
   scanLocalProjects,
+  uriToLocalPath,
 } from '../../../src/core/projects.js';
 import {
   applyPluginUpdate,
@@ -66,6 +67,7 @@ import {
   registerProject,
   renameProject,
   saveProfile,
+  unregisterProject,
   writeLocalSecrets,
 } from '../../../src/core/state.js';
 import type {
@@ -267,12 +269,25 @@ function isSafeProjectCwd(candidate: string): boolean {
   );
 }
 
+function normalizeWorkspaceEntries(rawList: unknown): string[] {
+  if (!Array.isArray(rawList)) return [];
+  const resolved: string[] = [];
+  for (const item of rawList) {
+    if (typeof item !== 'string' || !item.trim()) continue;
+    const localPath = uriToLocalPath(item) ?? item.trim();
+    if (localPath) {
+      resolved.push(resolve(localPath));
+    }
+  }
+  return Array.from(new Set(resolved));
+}
+
 function parseWorkspaceHints(payload?: Record<string, unknown>): string[] {
-  const fromPayload = Array.isArray(payload?.workspaceUris)
-    ? payload.workspaceUris
-        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-        .map((v) => v.trim())
-    : [];
+  const fromPayload = normalizeWorkspaceEntries(payload?.workspaceUris);
+  if (payload?.hasHostWorkspace === true && Array.isArray(payload?.workspaceUris)) {
+    return fromPayload;
+  }
+
   const raw =
     process.env.ANTIGRAVITY_WORKSPACE_DIRS ||
     process.env.WORKSPACE_FOLDERS ||
@@ -283,13 +298,14 @@ function parseWorkspaceHints(payload?: Record<string, unknown>): string[] {
         .split(process.platform === 'win32' ? ';' : ':')
         .map((s) => s.trim())
         .filter(Boolean)
+        .map((s) => resolve(uriToLocalPath(s) ?? s))
     : [];
   const combined = Array.from(new Set([...fromPayload, ...fromEnv]));
   if (combined.length > 0) {
     return combined;
   }
   const cwd = process.cwd();
-  return isSafeProjectCwd(cwd) ? [cwd] : [];
+  return isSafeProjectCwd(cwd) ? [resolve(cwd)] : [];
 }
 
 export async function dispatchApi(
@@ -303,6 +319,7 @@ export async function dispatchApi(
     switch (pathname) {
       case '/api/init': {
         const workspaceHints = parseWorkspaceHints(payload);
+        const hasHostWorkspace = payload?.hasHostWorkspace === true;
         let settings = await readLiftSettings(paths.liftHome);
         const repoDir = resolvePluginRepoRoot();
         let autoUpdateResult = null;
@@ -327,6 +344,7 @@ export async function dispatchApi(
             projects,
             profiles,
             activeWorkspace: workspaceHints[0] ?? null,
+            hasHostWorkspace,
             settings,
             version,
             autoUpdateResult,
@@ -349,6 +367,7 @@ export async function dispatchApi(
             projects,
             profiles,
             activeWorkspace: workspaceHints[0] ?? null,
+            hasHostWorkspace: payload?.hasHostWorkspace === true,
           },
         };
       }
@@ -361,7 +380,7 @@ export async function dispatchApi(
         const resolved = resolvePathWithTilde(homedir(), rawPath);
         await registerProject(paths.liftHome, resolved);
         const projects = await scanLocalProjects({
-          workspaceFolders: parseWorkspaceHints(),
+          workspaceFolders: parseWorkspaceHints(payload),
           liftHome: paths.liftHome,
         });
         return { status: 200, body: { projects, registeredPath: resolved } };
@@ -380,6 +399,28 @@ export async function dispatchApi(
           liftHome: paths.liftHome,
         });
         return { status: 200, body: { projects, renamedPath: resolved } };
+      }
+
+      case '/api/projects/remove': {
+        const rawPath = String(payload.path ?? '').trim();
+        if (!rawPath) {
+          return { status: 400, body: { error: 'Missing project path' } };
+        }
+        const resolved = resolvePathWithTilde(homedir(), rawPath);
+        await unregisterProject(paths.liftHome, resolved);
+        const workspaceHints = parseWorkspaceHints(payload);
+        const projects = await scanLocalProjects({
+          workspaceFolders: workspaceHints,
+          liftHome: paths.liftHome,
+        });
+        return {
+          status: 200,
+          body: {
+            projects,
+            removedPath: resolved,
+            activeWorkspace: workspaceHints[0] ?? null,
+          },
+        };
       }
 
       case '/api/locale': {

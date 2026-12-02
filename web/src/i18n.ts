@@ -13,6 +13,8 @@ export interface Messages {
   renameProjectTitle: string;
   renameProjectPlaceholder: string;
   toastProjectRenamed: string;
+  removeProjectTitle: string;
+  toastProjectRemoved: string;
   profiles: string;
   saveProfilePlaceholder: string;
   saveBtn: string;
@@ -147,6 +149,8 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     renameProjectTitle: '自訂專案名稱',
     renameProjectPlaceholder: '輸入自訂專案名稱（留空恢復預設）',
     toastProjectRenamed: '已更新專案名稱',
+    removeProjectTitle: '從列表移除專案',
+    toastProjectRemoved: '已移除專案',
     profiles: '設定檔 (Profiles)',
     saveProfilePlaceholder: '設定檔名稱',
     saveBtn: '儲存',
@@ -276,6 +280,8 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     renameProjectTitle: '自定义项目名称',
     renameProjectPlaceholder: '输入自定义项目名称（留空恢复默认）',
     toastProjectRenamed: '已更新项目名称',
+    removeProjectTitle: '从列表移除项目',
+    toastProjectRemoved: '已移除项目',
     profiles: '配置文件 (Profiles)',
     saveProfilePlaceholder: '配置文件名称',
     saveBtn: '保存',
@@ -405,6 +411,8 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     renameProjectTitle: 'Rename project',
     renameProjectPlaceholder: 'Custom project name (blank to reset)',
     toastProjectRenamed: 'Project name updated',
+    removeProjectTitle: 'Remove project from list',
+    toastProjectRemoved: 'Project removed',
     profiles: 'Profiles',
     saveProfilePlaceholder: 'profile-name',
     saveBtn: 'Save',
