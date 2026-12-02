@@ -45,7 +45,7 @@ describe('Project Detection & Folder Settings', () => {
     expect(configuredInfo.detectedDirs).toContain('.mcp.json');
   });
 
-  it('merges active conversation workspaces and registered projects without filesystem crawling', async () => {
+  it('includes active conversation workspaces without reading registry.json or IDE history', async () => {
     const liftHome = makeTempDir('lift-home-');
     const wsDir = makeTempDir('lift-ws-');
     const regDir = makeTempDir('lift-reg-');
@@ -56,16 +56,18 @@ describe('Project Detection & Folder Settings', () => {
     const projects = await scanLocalProjects({
       workspaceFolders: [wsDir],
       antigravityStorageDirs: [emptyStorageDir],
+      antigravityProjectConfigDir: join(liftHome, 'no-configs'),
       liftHome,
     });
 
     const paths = projects.map((p) => p.path);
     expect(paths).toContain(wsDir);
-    expect(paths).toContain(regDir);
+    expect(paths).not.toContain(regDir);
     expect(projects[0].source).toBe('workspace');
+    expect(projects[0].paths).toEqual([wsDir]);
   });
 
-  it('reads Antigravity projects from state.vscdb, storage.json, and workspaceStorage/*/workspace.json', async () => {
+  it('lists Antigravity history folders from state.vscdb, storage.json, and workspaceStorage while filtering dismissedPaths', async () => {
     const userDir = makeTempDir('lift-ag-user-');
     const storageDir = join(userDir, 'globalStorage');
     const wsStorageDir = join(userDir, 'workspaceStorage');
@@ -106,18 +108,28 @@ describe('Project Detection & Folder Settings', () => {
     utimesSync(oldJson, new Date('2026-11-01T00:00:00Z'), new Date('2026-11-01T00:00:00Z'));
     utimesSync(newJson, new Date('2026-12-01T00:00:00Z'), new Date('2026-12-01T00:00:00Z'));
 
-    const projects = await scanLocalProjects({
+    // scanLocalProjects must NOT include IDE history folders or create registry.json
+    const scanned = await scanLocalProjects({
       antigravityStorageDirs: [storageDir],
+      antigravityProjectConfigDir: join(liftHome, 'no-configs'),
       liftHome,
     });
+    expect(scanned).toEqual([]);
+    const { existsSync } = await import('node:fs');
+    expect(existsSync(join(liftHome, 'registry.json'))).toBe(false);
 
-    const byPath = new Map(projects.map((p) => [p.path, p]));
-    expect(byPath.get(agProj1)?.source).toBe('antigravity');
-    expect(byPath.get(agProj2)?.source).toBe('antigravity');
-    expect(byPath.get(wsOldProj)?.source).toBe('antigravity');
-    expect(byPath.get(wsNewProj)?.source).toBe('antigravity');
-    const paths = projects.map((p) => p.path);
-    expect(paths.indexOf(wsNewProj)).toBeLessThan(paths.indexOf(wsOldProj));
+    // listAntigravityHistoryFolders returns them and filters dismissedPaths
+    const { listAntigravityHistoryFolders } = await import('../../src/core/projects.js');
+    const history = await listAntigravityHistoryFolders({
+      storageDirs: [storageDir],
+      dismissedPaths: [agProj2],
+    });
+    const historyPaths = history.map((h) => h.path);
+    expect(historyPaths).toContain(agProj1);
+    expect(historyPaths).not.toContain(agProj2);
+    expect(historyPaths).toContain(wsOldProj);
+    expect(historyPaths).toContain(wsNewProj);
+    expect(historyPaths.indexOf(wsNewProj)).toBeLessThan(historyPaths.indexOf(wsOldProj));
   });
 
   it('resolves custom project name from customName, Antigravity label, .antigravity/project.json, and bundle.json (ignoring package.json)', async () => {
@@ -161,87 +173,89 @@ describe('Project Detection & Folder Settings', () => {
     ).toBe('User Custom Name');
   });
 
-  it('updates immediately when Antigravity label changes or renameProject is called, and preserves projects without local folders', async () => {
+  it('keeps scheduled task projects (sidecar + non-empty resources) while hiding plugin panels (sidecar + empty resources)', async () => {
     const liftHome = makeTempDir('lift-home-');
-    const storageDir = makeTempDir('lift-ag-live-');
-    const wsProj = makeTempDir('lift-ws-persist-');
+    const geminiHome = makeTempDir('lift-gemini-');
+    const configDir = join(geminiHome, 'config', 'projects');
+    mkdirSync(configDir, { recursive: true });
+    const repoA = makeTempDir('lift-repo-a-');
+    const repoB = makeTempDir('lift-repo-b-');
 
-    const { DatabaseSync } = await import('node:sqlite');
-    const dbPath = join(storageDir, 'state.vscdb');
-    const db1 = new DatabaseSync(dbPath);
-    db1.exec('CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);');
-    db1
-      .prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)')
-      .run(
-        'history.recentlyOpenedPathsList',
-        JSON.stringify({ entries: [{ folderUri: `file://${wsProj}`, label: 'Initial Custom Name' }] }),
-      );
-    db1.close();
+    // Scheduled task with local folders -> kept with isScheduled=true and multi-folder paths
+    writeFileSync(
+      join(configDir, 'sched-1.json'),
+      JSON.stringify({
+        id: 'sched-1',
+        name: 'weekly-ssot-spec-lib-refactoring',
+        sidecar: { sidecarId: 'weekly-ssot-spec-lib-refactoring' },
+        projectResources: {
+          resources: [
+            { gitFolder: { folderUri: `file://${repoA}` } },
+            { folderUri: `file://${repoB}` },
+          ],
+        },
+      }),
+      'utf8',
+    );
+    // Scheduled task with non-local resources -> still kept because resources.length > 0
+    writeFileSync(
+      join(configDir, 'sched-remote.json'),
+      JSON.stringify({
+        id: 'sched-remote',
+        name: 'remote-cron',
+        sidecar: { sidecarId: 'remote-cron' },
+        projectResources: {
+          resources: [{ folderUri: 'vscode-remote://ssh-remote+box/workspace' }],
+        },
+      }),
+      'utf8',
+    );
+    // Plugin panel virtual project (sidecar + empty resources) -> hidden
+    writeFileSync(
+      join(configDir, 'panel-1.json'),
+      JSON.stringify({
+        id: 'panel-1',
+        name: 'antigravity-lift/panel',
+        sidecar: { sidecarId: 'antigravity-lift/panel' },
+        projectResources: {},
+      }),
+      'utf8',
+    );
 
-    // 1. Picks up Antigravity custom label
-    const first = await scanLocalProjects({
-      workspaceFolders: [wsProj],
-      antigravityStorageDirs: [storageDir],
+    const projects = await scanLocalProjects({
+      antigravityProjectConfigDir: configDir,
       liftHome,
     });
-    expect(first.find((p) => p.path === wsProj)?.name).toBe('Initial Custom Name');
-
-    // 2. Updates immediately when Antigravity custom label changes
-    const db2 = new DatabaseSync(dbPath);
-    db2
-      .prepare('UPDATE ItemTable SET value = ? WHERE key = ?')
-      .run(
-        JSON.stringify({ entries: [{ folderUri: `file://${wsProj}`, label: 'Updated AG Name' }] }),
-        'history.recentlyOpenedPathsList',
-      );
-    db2.close();
-
-    const updated = await scanLocalProjects({
-      workspaceFolders: [wsProj],
-      antigravityStorageDirs: [storageDir],
-      liftHome,
-    });
-    expect(updated.find((p) => p.path === wsProj)?.name).toBe('Updated AG Name');
-
-    // 3. renameProject overrides & persists even if folder is later removed
-    await renameProject(liftHome, wsProj, 'Renamed In Lift');
-    rmSync(wsProj, { recursive: true, force: true });
-
-    const afterDelete = await scanLocalProjects({
-      workspaceFolders: [],
-      antigravityStorageDirs: [storageDir],
-      liftHome,
-    });
-    const preserved = afterDelete.find((p) => p.path === wsProj);
-    expect(preserved).toBeDefined();
-    expect(preserved?.name).toBe('Renamed In Lift');
-    expect(preserved?.source).toBe('registered');
+    expect(projects.map((p) => p.id)).toEqual(['remote-cron' === 'remote-cron' ? 'sched-remote' : 'sched-remote', 'sched-1']);
+    const sched1 = projects.find((p) => p.id === 'sched-1');
+    expect(sched1?.isScheduled).toBe(true);
+    expect(sched1?.paths).toEqual([repoA, repoB]);
+    expect(projects.find((p) => p.id === 'sched-remote')?.isScheduled).toBe(true);
   });
 
-  it('removes dismissed projects from scanLocalProjects until explicitly re-registered', async () => {
-    const liftHome = makeTempDir('lift-home-');
-    const storageDir = makeTempDir('lift-ag-dismiss-');
-    const proj = makeTempDir('lift-dismiss-proj-');
+  it('computes workspace relation badges (current, same, superset, subset, none)', async () => {
+    const { computeWorkspaceRelation } = await import('../../src/core/projects.js');
+    const a = '/tmp/ws-a';
+    const b = '/tmp/ws-b';
+    const c = '/tmp/ws-c';
 
-    const { DatabaseSync } = await import('node:sqlite');
-    const db = new DatabaseSync(join(storageDir, 'state.vscdb'));
-    db.exec('CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);');
-    db.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)').run(
-      'history.recentlyOpenedPathsList',
-      JSON.stringify({ entries: [{ folderUri: `file://${proj}`, label: 'Temp Proj' }] }),
-    );
-    db.close();
+    expect(computeWorkspaceRelation([a, b], [a, b], true).relation).toBe('current');
+    expect(computeWorkspaceRelation([a, b], [a, b], false).relation).toBe('same');
 
-    const first = await scanLocalProjects({ antigravityStorageDirs: [storageDir], liftHome });
-    expect(first.some((p) => p.path === proj)).toBe(true);
+    const sup = computeWorkspaceRelation([a, b, c], [a, b], false);
+    expect(sup.relation).toBe('superset');
+    expect(sup.extraPaths).toEqual([c]);
 
-    await unregisterProject(liftHome, proj);
-    const afterRemove = await scanLocalProjects({ antigravityStorageDirs: [storageDir], liftHome });
-    expect(afterRemove.some((p) => p.path === proj)).toBe(false);
+    const sub = computeWorkspaceRelation([a], [a, b], false);
+    expect(sub.relation).toBe('subset');
+    expect(sub.missingPaths).toEqual([b]);
 
-    await registerProject(liftHome, proj);
-    const afterReAdd = await scanLocalProjects({ antigravityStorageDirs: [storageDir], liftHome });
-    expect(afterReAdd.some((p) => p.path === proj)).toBe(true);
+    const overlap = computeWorkspaceRelation([a, c], [a, b], false);
+    expect(overlap.relation).toBe('subset');
+    expect(overlap.missingPaths).toEqual([b]);
+
+    expect(computeWorkspaceRelation([c], [a, b], false).relation).toBe('none');
+    expect(computeWorkspaceRelation([], [a, b], false).relation).toBe('none');
   });
 
   it('scans config/projects/*.json with UUID primary key, excludes sidecar/outside-of-project, preserves shared folderUri & empty-resource projects', async () => {

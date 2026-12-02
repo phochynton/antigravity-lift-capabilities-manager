@@ -1,17 +1,33 @@
+import { existsSync, realpathSync } from 'node:fs';
 import { readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { readRegistry, upsertProjectRegistry } from './state.js';
+
+export function normalizePath(targetPath: string): string {
+  const trimmed = targetPath.trim();
+  if (!trimmed) return '';
+  let resolved = resolve(trimmed);
+  try {
+    if (existsSync(resolved)) {
+      resolved = realpathSync(resolved);
+    }
+  } catch {
+    // fallback to resolve()
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
 
 export interface ProjectInfo {
   id: string;
   path: string;
+  paths: string[];
   name: string;
   hasProjectConfig: boolean;
   inheritsGlobal: boolean;
   detectedDirs: string[];
   source: 'workspace' | 'antigravity' | 'registered';
   configJsonPath?: string;
+  isScheduled?: boolean;
 }
 
 const CONFIG_MARKERS = ['.antigravity', '.agents', '.agent', '.gemini'] as const;
@@ -106,6 +122,7 @@ export async function inspectProjectConfig(
   return {
     id: resolved,
     path: resolved,
+    paths: [resolved],
     name,
     hasProjectConfig,
     inheritsGlobal: !hasProjectConfig,
@@ -363,7 +380,9 @@ export interface AntigravityConfigProjectEntry {
   id: string;
   name: string;
   path: string;
+  paths: string[];
   configJsonPath: string;
+  isScheduled?: boolean;
 }
 
 export function getAntigravityProjectConfigDir(
@@ -372,16 +391,18 @@ export function getAntigravityProjectConfigDir(
   return join(geminiHome, 'config', 'projects');
 }
 
-function extractPrimaryFolderPathFromConfig(parsed: {
+function extractFolderPathsFromConfig(parsed: {
   projectResources?: {
     resources?: Array<{
       folderUri?: string;
       gitFolder?: { folderUri?: string };
     }>;
   };
-}): string {
+}): string[] {
   const resources = parsed.projectResources?.resources;
-  if (!Array.isArray(resources)) return '';
+  if (!Array.isArray(resources)) return [];
+  const result: string[] = [];
+  const seen = new Set<string>();
   for (const item of resources) {
     const rawUri =
       typeof item?.gitFolder?.folderUri === 'string'
@@ -391,10 +412,17 @@ function extractPrimaryFolderPathFromConfig(parsed: {
           : '';
     if (rawUri) {
       const localPath = uriToLocalPath(rawUri);
-      if (localPath) return resolve(localPath);
+      if (localPath) {
+        const resolved = resolve(localPath);
+        const key = normalizePath(resolved);
+        if (!seen.has(key)) {
+          seen.add(key);
+          result.push(resolved);
+        }
+      }
     }
   }
-  return '';
+  return result;
 }
 
 export async function readAntigravityProjectConfigs(
@@ -426,7 +454,14 @@ export async function readAntigravityProjectConfigs(
           }>;
         };
       };
-      if (parsed.sidecar && typeof parsed.sidecar.sidecarId === 'string' && parsed.sidecar.sidecarId.trim()) {
+      const rawResources = parsed.projectResources?.resources;
+      const hasResources = Array.isArray(rawResources) && rawResources.length > 0;
+      const hasSidecar = Boolean(
+        parsed.sidecar &&
+          typeof parsed.sidecar.sidecarId === 'string' &&
+          parsed.sidecar.sidecarId.trim(),
+      );
+      if (hasSidecar && !hasResources) {
         continue;
       }
       const stem = file.slice(0, -'.json'.length);
@@ -438,12 +473,14 @@ export async function readAntigravityProjectConfigs(
       seenIds.add(id);
       const name =
         typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : id;
-      const folderPath = extractPrimaryFolderPathFromConfig(parsed);
+      const folderPaths = extractFolderPathsFromConfig(parsed);
       entries.push({
         id,
         name,
-        path: folderPath,
+        path: folderPaths[0] ?? '',
+        paths: folderPaths,
         configJsonPath: filePath,
+        ...(hasSidecar ? { isScheduled: true } : {}),
       });
     } catch {
       // Ignore malformed or unreadable JSON files
@@ -499,124 +536,184 @@ export async function renameAntigravityProjectJson(
   };
 }
 
+export type WorkspaceRelation = 'current' | 'same' | 'superset' | 'subset' | 'none';
+
+export function computeWorkspaceRelation(
+  projectPaths: string[],
+  referencePaths: string[],
+  isCurrent: boolean,
+): {
+  relation: WorkspaceRelation;
+  extraPaths: string[];
+  missingPaths: string[];
+} {
+  if (isCurrent) {
+    return { relation: 'current', extraPaths: [], missingPaths: [] };
+  }
+  const projByKey = new Map<string, string>();
+  for (const p of projectPaths) {
+    const key = normalizePath(p);
+    if (key && !projByKey.has(key)) projByKey.set(key, p);
+  }
+  const refByKey = new Map<string, string>();
+  for (const r of referencePaths) {
+    const key = normalizePath(r);
+    if (key && !refByKey.has(key)) refByKey.set(key, r);
+  }
+
+  if (projByKey.size === 0 || refByKey.size === 0) {
+    return { relation: 'none', extraPaths: [], missingPaths: [] };
+  }
+
+  let intersectionCount = 0;
+  const extraPaths: string[] = [];
+  for (const [key, raw] of projByKey.entries()) {
+    if (refByKey.has(key)) {
+      intersectionCount++;
+    } else {
+      extraPaths.push(raw);
+    }
+  }
+
+  if (intersectionCount === 0) {
+    return { relation: 'none', extraPaths: [], missingPaths: [] };
+  }
+
+  const missingPaths: string[] = [];
+  for (const [key, raw] of refByKey.entries()) {
+    if (!projByKey.has(key)) {
+      missingPaths.push(raw);
+    }
+  }
+
+  if (missingPaths.length === 0 && extraPaths.length === 0) {
+    return { relation: 'same', extraPaths: [], missingPaths: [] };
+  }
+  if (missingPaths.length === 0 && extraPaths.length > 0) {
+    return { relation: 'superset', extraPaths, missingPaths: [] };
+  }
+  return { relation: 'subset', extraPaths, missingPaths };
+}
+
+export interface HistoryFolderEntry {
+  path: string;
+  name: string;
+  exists: boolean;
+}
+
+export async function listAntigravityHistoryFolders(opts?: {
+  storageDirs?: string[];
+  dismissedPaths?: string[];
+}): Promise<HistoryFolderEntry[]> {
+  const entries = await readAntigravityRecentProjectEntries(
+    opts?.storageDirs ?? getAntigravityStorageDirs(),
+  );
+  const dismissedSet = new Set(
+    (opts?.dismissedPaths ?? []).map((p) => normalizePath(p)).filter(Boolean),
+  );
+  const results: HistoryFolderEntry[] = [];
+  for (const entry of entries) {
+    const key = normalizePath(entry.path);
+    if (dismissedSet.has(key)) continue;
+    results.push({
+      path: entry.path,
+      name: entry.label?.trim() || basename(entry.path) || entry.path,
+      exists: existsSync(entry.path),
+    });
+  }
+  return results;
+}
+
 export async function scanLocalProjects(opts: {
   workspaceFolders?: string[];
   antigravityStorageDirs?: string[];
   antigravityProjectConfigDir?: string;
   liftHome: string;
 }): Promise<ProjectInfo[]> {
-  const byPath = new Map<string, ProjectInfo['source']>();
-  const workspaceSet = new Set<string>();
-  const antigravityLabels = new Map<string, string>();
-  const registry = await readRegistry(opts.liftHome);
-  const dismissed = new Set((registry.dismissedProjects ?? []).map((p) => resolve(p)));
-
+  const workspaceByNorm = new Map<string, string>();
   for (const ws of opts.workspaceFolders ?? []) {
     const trimmed = ws.trim();
     if (!trimmed) continue;
     const resolved = resolve(trimmed);
-    workspaceSet.add(resolved);
-    byPath.set(resolved, 'workspace');
+    const key = normalizePath(resolved);
+    if (!workspaceByNorm.has(key)) {
+      workspaceByNorm.set(key, resolved);
+    }
   }
 
   const configEntries = await readAntigravityProjectConfigs(
     opts.antigravityProjectConfigDir ?? getAntigravityProjectConfigDir(),
   );
-  const configCoveredPaths = new Set<string>();
+  const configCoveredKeys = new Set<string>();
   const results: ProjectInfo[] = [];
 
   for (const entry of configEntries) {
-    if (entry.path) {
-      configCoveredPaths.add(entry.path);
+    let matchesWorkspace = false;
+    for (const p of entry.paths) {
+      const key = normalizePath(p);
+      configCoveredKeys.add(key);
+      if (workspaceByNorm.has(key)) {
+        matchesWorkspace = true;
+      }
     }
-    const source: ProjectInfo['source'] =
-      entry.path && workspaceSet.has(entry.path) ? 'workspace' : 'antigravity';
-    if (entry.path && (await isDir(entry.path))) {
-      const inspected = await inspectProjectConfig(entry.path, source);
+    const source: ProjectInfo['source'] = matchesWorkspace ? 'workspace' : 'antigravity';
+    const existingDirs = entry.paths.filter((p) => existsSync(p));
+    if (existingDirs.length > 0) {
+      const detectedSet = new Set<string>();
+      for (const dir of existingDirs) {
+        const inspected = await inspectProjectConfig(dir, source);
+        for (const d of inspected.detectedDirs) detectedSet.add(d);
+      }
+      const detectedDirs = Array.from(detectedSet);
       results.push({
-        ...inspected,
         id: entry.id,
+        path: entry.path,
+        paths: entry.paths,
         name: entry.name,
+        hasProjectConfig: detectedDirs.length > 0,
+        inheritsGlobal: detectedDirs.length === 0,
+        detectedDirs,
+        source,
         configJsonPath: entry.configJsonPath,
+        ...(entry.isScheduled ? { isScheduled: true } : {}),
       });
     } else {
       results.push({
         id: entry.id,
         path: entry.path,
+        paths: entry.paths,
         name: entry.name,
         hasProjectConfig: false,
         inheritsGlobal: true,
         detectedDirs: [],
         source,
         configJsonPath: entry.configJsonPath,
+        ...(entry.isScheduled ? { isScheduled: true } : {}),
       });
     }
   }
 
-  const antigravityEntries = await readAntigravityRecentProjectEntries(
-    opts.antigravityStorageDirs ?? getAntigravityStorageDirs(),
-  );
-  for (const entry of antigravityEntries) {
-    if (entry.label) {
-      antigravityLabels.set(entry.path, entry.label);
-    }
-    if (!byPath.has(entry.path) && !dismissed.has(entry.path)) {
-      byPath.set(entry.path, 'antigravity');
-    }
-  }
-
-  for (const reg of registry.projects) {
-    const resolved = resolve(reg);
-    if (!byPath.has(resolved) && !dismissed.has(resolved)) {
-      byPath.set(resolved, 'registered');
-    }
-  }
-
   const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || undefined;
-  for (const [projPath, source] of byPath.entries()) {
-    if (configCoveredPaths.has(projPath)) continue;
-    const saved = registry.projectDetails?.[projPath];
-    const customName = saved?.customName?.trim() || undefined;
-    const antigravityLabel = antigravityLabels.get(projPath);
-
-    if (await isDir(projPath)) {
+  for (const [key, wsPath] of workspaceByNorm.entries()) {
+    if (configCoveredKeys.has(key)) continue;
+    if (await isDir(wsPath)) {
       results.push(
-        await inspectProjectConfig(projPath, source, {
-          customName,
-          antigravityLabel,
+        await inspectProjectConfig(wsPath, 'workspace', {
           envProjectName,
         }),
       );
     } else {
-      const resolvedName =
-        customName || antigravityLabel || saved?.name || basename(projPath) || projPath;
-      results.push(
-        saved
-          ? {
-              id: projPath,
-              path: projPath,
-              name: resolvedName,
-              hasProjectConfig: saved.hasProjectConfig,
-              inheritsGlobal: saved.inheritsGlobal,
-              detectedDirs: saved.detectedDirs,
-              source,
-            }
-          : {
-              id: projPath,
-              path: projPath,
-              name: resolvedName,
-              hasProjectConfig: false,
-              inheritsGlobal: true,
-              detectedDirs: [],
-              source,
-            },
-      );
+      results.push({
+        id: wsPath,
+        path: wsPath,
+        paths: [wsPath],
+        name: envProjectName || basename(wsPath) || wsPath,
+        hasProjectConfig: false,
+        inheritsGlobal: true,
+        detectedDirs: [],
+        source: 'workspace',
+      });
     }
-  }
-
-  const withPaths = results.filter((r) => Boolean(r.path) && !r.configJsonPath);
-  if (withPaths.length > 0) {
-    await upsertProjectRegistry(opts.liftHome, withPaths);
   }
 
   const priority: Record<ProjectInfo['source'], number> = {

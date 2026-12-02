@@ -157,55 +157,6 @@ export async function unregisterProject(
   return registry;
 }
 
-export async function upsertProjectRegistry(
-  liftHome: string,
-  items: Array<Omit<SavedProjectMeta, 'updatedAt'>>,
-): Promise<LiftRegistry> {
-  if (items.length === 0) {
-    return readRegistry(liftHome);
-  }
-  const registry = await readRegistry(liftHome);
-  const details: Record<string, SavedProjectMeta> = { ...(registry.projectDetails ?? {}) };
-  const now = new Date().toISOString();
-  let changed = false;
-
-  for (const item of items) {
-    const normalized = resolve(item.path);
-    if (!registry.projects.includes(normalized)) {
-      registry.projects.push(normalized);
-      changed = true;
-    }
-    const prev = details[normalized];
-    const nextMeta: SavedProjectMeta = {
-      path: normalized,
-      name: item.name,
-      ...(prev?.customName ? { customName: prev.customName } : {}),
-      hasProjectConfig: item.hasProjectConfig,
-      inheritsGlobal: item.inheritsGlobal,
-      detectedDirs: item.detectedDirs,
-      source: item.source,
-      updatedAt: now,
-    };
-    if (
-      !prev ||
-      prev.name !== nextMeta.name ||
-      prev.hasProjectConfig !== nextMeta.hasProjectConfig ||
-      prev.inheritsGlobal !== nextMeta.inheritsGlobal ||
-      prev.source !== nextMeta.source ||
-      JSON.stringify(prev.detectedDirs) !== JSON.stringify(nextMeta.detectedDirs)
-    ) {
-      details[normalized] = nextMeta;
-      changed = true;
-    }
-  }
-
-  if (changed) {
-    registry.projectDetails = details;
-    await atomicWriteJson(join(liftHome, REGISTRY_FILE), registry);
-  }
-  return registry;
-}
-
 export async function renameProject(
   liftHome: string,
   projectPath: string,
