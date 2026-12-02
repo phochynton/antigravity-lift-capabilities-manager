@@ -137,6 +137,34 @@ export async function writeLiftSettings(
   return next;
 }
 
+export interface HostAppearance {
+  theme: 'light' | 'dark';
+  fontSize: 12 | 14 | 16;
+}
+
+export async function readAntigravityHostAppearance(
+  geminiHome: string = process.env.GEMINI_HOME?.trim() || join(process.env.HOME || process.env.USERPROFILE || '', '.gemini'),
+): Promise<HostAppearance> {
+  const configPath = join(geminiHome, 'config', 'config.json');
+  try {
+    const raw = await readFile(configPath, 'utf8');
+    const parsed = JSON.parse(raw) as {
+      userSettings?: {
+        themeMode?: unknown;
+        fontSize?: unknown;
+      };
+    };
+    const mode = typeof parsed.userSettings?.themeMode === 'string' ? parsed.userSettings.themeMode : '';
+    const theme: 'light' | 'dark' = /light/i.test(mode) ? 'light' : 'dark';
+    const rawSize = Number(parsed.userSettings?.fontSize);
+    const fontSize: 12 | 14 | 16 =
+      rawSize <= 12 ? 12 : rawSize >= 16 ? 16 : 14;
+    return { theme, fontSize };
+  } catch {
+    return { theme: 'dark', fontSize: 14 };
+  }
+}
+
 export function isWeeklyUpdateDue(
   settings: Pick<LiftSettings, 'autoUpdateWeekly' | 'lastUpdateCheckAt'>,
   nowMs = Date.now(),

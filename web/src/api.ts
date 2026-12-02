@@ -122,6 +122,7 @@ export async function fetchInitState(): Promise<{
   activeWorkspacePaths?: string[];
   hasHostWorkspace?: boolean;
   settings?: LiftSettings;
+  hostAppearance?: { theme: 'light' | 'dark'; fontSize: 12 | 14 | 16 };
   version?: string;
   autoUpdateResult?: UpdateCheckResult | null;
 }> {
@@ -170,7 +171,11 @@ export async function setLocaleSetting(
 
 export async function updateSettings(
   patch: Partial<LiftSettings>,
-): Promise<{ settings: LiftSettings; locale: SupportedLocale }> {
+): Promise<{
+  settings: LiftSettings;
+  hostAppearance?: { theme: 'light' | 'dark'; fontSize: 12 | 14 | 16 };
+  locale: SupportedLocale;
+}> {
   return postApi('/api/settings/update', patch as Record<string, unknown>);
 }
 

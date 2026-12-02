@@ -103,4 +103,38 @@ describe('Lift Settings & Weekly Auto-Update', () => {
     expect(sanitized.fontSize).toBe('md');
     expect(sanitized.dismissedHistoryPaths).toEqual(['/tmp/ok']);
   });
+
+  it('reads Antigravity host appearance from config/config.json userSettings (themeMode & fontSize 12/14/16)', async () => {
+    const { mkdirSync } = await import('node:fs');
+    const { readAntigravityHostAppearance } = await import('../../src/core/settings.js');
+    const geminiHome = makeTempDir('lift-gemini-cfg-');
+    mkdirSync(join(geminiHome, 'config'), { recursive: true });
+
+    // Missing config.json -> dark, 14
+    expect(await readAntigravityHostAppearance(geminiHome)).toEqual({ theme: 'dark', fontSize: 14 });
+
+    writeFileSync(
+      join(geminiHome, 'config', 'config.json'),
+      JSON.stringify({
+        userSettings: {
+          themeMode: 'THEME_MODE_LIGHT',
+          fontSize: 16,
+        },
+      }),
+      'utf8',
+    );
+    expect(await readAntigravityHostAppearance(geminiHome)).toEqual({ theme: 'light', fontSize: 16 });
+
+    writeFileSync(
+      join(geminiHome, 'config', 'config.json'),
+      JSON.stringify({
+        userSettings: {
+          themeMode: 'THEME_MODE_DARK',
+          fontSize: 12,
+        },
+      }),
+      'utf8',
+    );
+    expect(await readAntigravityHostAppearance(geminiHome)).toEqual({ theme: 'dark', fontSize: 12 });
+  });
 });

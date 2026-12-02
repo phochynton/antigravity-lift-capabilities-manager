@@ -6,7 +6,7 @@ import { dirname as dirname7, join as join8, resolve as resolve7 } from "node:pa
 import { fileURLToPath } from "node:url";
 
 // src/core/budget.ts
-var DEFAULT_CONTEXT_WINDOW_TOKENS = 2e5;
+var DEFAULT_CONTEXT_WINDOW_TOKENS = 2e4;
 var DEFAULT_MCP_BASELINE_TOKENS = 500;
 var SKILL_PROMPT_OVERHEAD_TOKENS = 15;
 var CJK_CHAR_REGEX = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g;
@@ -2613,6 +2613,20 @@ async function writeLiftSettings(liftHome, patch) {
 `, "utf8");
   return next;
 }
+async function readAntigravityHostAppearance(geminiHome = process.env.GEMINI_HOME?.trim() || join7(process.env.HOME || process.env.USERPROFILE || "", ".gemini")) {
+  const configPath = join7(geminiHome, "config", "config.json");
+  try {
+    const raw = await readFile8(configPath, "utf8");
+    const parsed = JSON.parse(raw);
+    const mode = typeof parsed.userSettings?.themeMode === "string" ? parsed.userSettings.themeMode : "";
+    const theme = /light/i.test(mode) ? "light" : "dark";
+    const rawSize = Number(parsed.userSettings?.fontSize);
+    const fontSize = rawSize <= 12 ? 12 : rawSize >= 16 ? 16 : 14;
+    return { theme, fontSize };
+  } catch {
+    return { theme: "dark", fontSize: 14 };
+  }
+}
 function isWeeklyUpdateDue(settings, nowMs = Date.now()) {
   if (!settings.autoUpdateWeekly) return false;
   if (!settings.lastUpdateCheckAt) return true;
@@ -3358,13 +3372,14 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           autoUpdateResult = await applyPluginUpdate({ repoDir, liftHome: paths.liftHome });
           settings = await readLiftSettings(paths.liftHome);
         }
-        const [projects, profiles, version] = await Promise.all([
+        const [projects, profiles, version, hostAppearance] = await Promise.all([
           scanLocalProjects({
             workspaceFolders: workspaceHints,
             liftHome: paths.liftHome
           }),
           listProfiles(paths.liftHome),
-          readPluginVersion(repoDir)
+          readPluginVersion(repoDir),
+          readAntigravityHostAppearance(paths.geminiHome)
         ]);
         const locale = settings.locale === "auto" ? resolveLocale(acceptLanguage) : settings.locale;
         return {
@@ -3377,6 +3392,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             activeWorkspacePaths: workspaceHints,
             hasHostWorkspace,
             settings,
+            hostAppearance,
             version,
             autoUpdateResult
           }
@@ -3474,12 +3490,13 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       }
       case "/api/settings/get": {
         const repoDir = resolvePluginRepoRoot();
-        const [settings, version] = await Promise.all([
+        const [settings, version, hostAppearance] = await Promise.all([
           readLiftSettings(paths.liftHome),
-          readPluginVersion(repoDir)
+          readPluginVersion(repoDir),
+          readAntigravityHostAppearance(paths.geminiHome)
         ]);
         const locale = settings.locale === "auto" ? resolveLocale(acceptLanguage) : settings.locale;
-        return { status: 200, body: { settings, locale, version } };
+        return { status: 200, body: { settings, hostAppearance, locale, version } };
       }
       case "/api/settings/update": {
         const patch = {};
@@ -3495,9 +3512,12 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (payload.fontSize === "sm" || payload.fontSize === "md" || payload.fontSize === "lg") {
           patch.fontSize = payload.fontSize;
         }
-        const settings = await writeLiftSettings(paths.liftHome, patch);
+        const [settings, hostAppearance] = await Promise.all([
+          writeLiftSettings(paths.liftHome, patch),
+          readAntigravityHostAppearance(paths.geminiHome)
+        ]);
         const locale = settings.locale === "auto" ? resolveLocale(acceptLanguage) : settings.locale;
-        return { status: 200, body: { settings, locale } };
+        return { status: 200, body: { settings, hostAppearance, locale } };
       }
       case "/api/history/list": {
         const settings = await readLiftSettings(paths.liftHome);

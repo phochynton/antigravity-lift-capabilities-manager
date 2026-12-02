@@ -14,7 +14,15 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
   if (!budget) return null;
 
   const { totalTokens, windowTokens, windowPercent, breakdown } = budget;
-  const barWidth = Math.min(100, Math.max(totalTokens > 0 ? 1.5 : 0, windowPercent));
+  const skillTokens = breakdown
+    .filter((i) => i.kind === 'skill')
+    .reduce((acc, i) => acc + i.tokens, 0);
+  const mcpTokens = breakdown
+    .filter((i) => i.kind === 'mcp')
+    .reduce((acc, i) => acc + i.tokens, 0);
+  const safeWindow = windowTokens > 0 ? windowTokens : 20_000;
+  const skillPct = Math.min(100, (skillTokens / safeWindow) * 100);
+  const mcpPct = Math.min(Math.max(0, 100 - skillPct), (mcpTokens / safeWindow) * 100);
 
   return (
     <div className="budget-bar">
@@ -43,8 +51,32 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
       </button>
 
       <div className="budget-track" aria-hidden="true">
-        <div className="budget-fill" style={{ width: `${barWidth}%` }} />
+        {skillTokens > 0 && (
+          <div
+            className="budget-fill-skill"
+            style={{ width: `${Math.max(1.5, skillPct)}%` }}
+          />
+        )}
+        {mcpTokens > 0 && (
+          <div
+            className="budget-fill-mcp"
+            style={{ width: `${Math.max(1.5, mcpPct)}%` }}
+          />
+        )}
       </div>
+
+      {totalTokens > 0 && (
+        <div className="budget-legend tabular-nums">
+          <span className="budget-legend-item">
+            <span className="budget-dot skill" />
+            <span>Skill ~{skillTokens.toLocaleString()}</span>
+          </span>
+          <span className="budget-legend-item">
+            <span className="budget-dot mcp" />
+            <span>MCP ~{mcpTokens.toLocaleString()}</span>
+          </span>
+        </div>
+      )}
 
       {expanded && (
         <div className="budget-breakdown">
@@ -60,7 +92,9 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
                     className="budget-row"
                   >
                     <div className="budget-row-meta">
-                      <span className={`mini-tag ${item.kind === 'mcp' ? 'accent' : ''}`}>
+                      <span
+                        className={`mini-tag ${item.kind === 'mcp' ? 'mcp-tag' : 'skill-tag'}`}
+                      >
                         {item.kind === 'mcp' ? 'MCP' : 'Skill'}
                       </span>
                       <span className="budget-row-name" title={item.name}>
@@ -77,7 +111,7 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
                     </div>
                     <div className="budget-row-bar-wrap">
                       <div
-                        className="budget-row-bar"
+                        className={`budget-row-bar ${item.kind === 'mcp' ? 'mcp' : 'skill'}`}
                         style={{ width: `${Math.min(100, Math.max(2, item.percentOfTotal))}%` }}
                       />
                     </div>

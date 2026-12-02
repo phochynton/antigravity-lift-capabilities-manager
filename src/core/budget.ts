@@ -1,6 +1,6 @@
 import type { ResourceScope } from './types.js';
 
-export const DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000;
+export const DEFAULT_CONTEXT_WINDOW_TOKENS = 20_000;
 export const DEFAULT_MCP_BASELINE_TOKENS = 500;
 export const SKILL_PROMPT_OVERHEAD_TOKENS = 15;
 

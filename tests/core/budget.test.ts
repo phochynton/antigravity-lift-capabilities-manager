@@ -57,7 +57,8 @@ describe('Context Budget Calculator', () => {
   it('buildContextBudget sums atomic units without double-counting plugins, sorts descending, and handles zero total', () => {
     const empty = buildContextBudget({ skills: [], mcps: [] });
     expect(empty.totalTokens).toBe(0);
-    expect(empty.windowTokens).toBe(DEFAULT_CONTEXT_WINDOW_TOKENS);
+    expect(DEFAULT_CONTEXT_WINDOW_TOKENS).toBe(20_000);
+    expect(empty.windowTokens).toBe(20_000);
     expect(empty.windowPercent).toBe(0);
     expect(empty.breakdown).toEqual([]);
 

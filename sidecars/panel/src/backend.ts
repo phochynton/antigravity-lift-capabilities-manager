@@ -50,6 +50,7 @@ import {
   applyPluginUpdate,
   checkPluginUpdate,
   isWeeklyUpdateDue,
+  readAntigravityHostAppearance,
   readLiftSettings,
   readPluginVersion,
   writeLiftSettings,
@@ -332,13 +333,14 @@ export async function dispatchApi(
           autoUpdateResult = await applyPluginUpdate({ repoDir, liftHome: paths.liftHome });
           settings = await readLiftSettings(paths.liftHome);
         }
-        const [projects, profiles, version] = await Promise.all([
+        const [projects, profiles, version, hostAppearance] = await Promise.all([
           scanLocalProjects({
             workspaceFolders: workspaceHints,
             liftHome: paths.liftHome,
           }),
           listProfiles(paths.liftHome),
           readPluginVersion(repoDir),
+          readAntigravityHostAppearance(paths.geminiHome),
         ]);
         const locale: SupportedLocale =
           settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
@@ -352,6 +354,7 @@ export async function dispatchApi(
             activeWorkspacePaths: workspaceHints,
             hasHostWorkspace,
             settings,
+            hostAppearance,
             version,
             autoUpdateResult,
           },
@@ -461,13 +464,14 @@ export async function dispatchApi(
 
       case '/api/settings/get': {
         const repoDir = resolvePluginRepoRoot();
-        const [settings, version] = await Promise.all([
+        const [settings, version, hostAppearance] = await Promise.all([
           readLiftSettings(paths.liftHome),
           readPluginVersion(repoDir),
+          readAntigravityHostAppearance(paths.geminiHome),
         ]);
         const locale: SupportedLocale =
           settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
-        return { status: 200, body: { settings, locale, version } };
+        return { status: 200, body: { settings, hostAppearance, locale, version } };
       }
 
       case '/api/settings/update': {
@@ -497,10 +501,13 @@ export async function dispatchApi(
         ) {
           patch.fontSize = payload.fontSize;
         }
-        const settings = await writeLiftSettings(paths.liftHome, patch);
+        const [settings, hostAppearance] = await Promise.all([
+          writeLiftSettings(paths.liftHome, patch),
+          readAntigravityHostAppearance(paths.geminiHome),
+        ]);
         const locale: SupportedLocale =
           settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
-        return { status: 200, body: { settings, locale } };
+        return { status: 200, body: { settings, hostAppearance, locale } };
       }
 
       case '/api/history/list': {

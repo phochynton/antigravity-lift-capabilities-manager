@@ -5,14 +5,31 @@ export interface AttributeTarget {
   removeAttribute(name: string): void;
 }
 
+export interface HostAppearanceInfo {
+  theme: 'light' | 'dark';
+  fontSize: 12 | 14 | 16;
+}
+
 export function applyAppearanceAttributes(
   el: AttributeTarget,
   theme: ThemePreference,
   fontSize: FontSizePreference,
+  hostAppearance?: HostAppearanceInfo,
 ): void {
   if (theme === 'auto') {
-    el.removeAttribute('data-theme');
-    el.removeAttribute('data-font-size');
+    if (hostAppearance) {
+      const mappedSize: FontSizePreference =
+        hostAppearance.fontSize <= 12
+          ? 'sm'
+          : hostAppearance.fontSize >= 16
+            ? 'lg'
+            : 'md';
+      el.setAttribute('data-theme', hostAppearance.theme);
+      el.setAttribute('data-font-size', mappedSize);
+    } else {
+      el.removeAttribute('data-theme');
+      el.removeAttribute('data-font-size');
+    }
   } else {
     el.setAttribute('data-theme', theme);
     el.setAttribute('data-font-size', fontSize);
