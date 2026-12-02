@@ -122,4 +122,109 @@ describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)
     const saved = JSON.parse(readFileSync(profileFile, 'utf8')) as { name: string };
     expect(saved.name).toBe('工項差異管理-CODING-工作台');
   });
+
+  it('POST /api/resources aggregates multi-folder projectPaths, deduplicates symlinks, and handles paths: []', async () => {
+    const { root, configProjects } = setupIsolatedEnv();
+    const { symlinkSync } = await import('node:fs');
+    const dirA = join(root, 'ws-a');
+    const dirB = join(root, 'ws-b');
+    const dirALink = join(root, 'ws-a-link');
+
+    mkdirSync(join(dirA, '.agents', 'skills', 'skill-a'), { recursive: true });
+    writeFileSync(
+      join(dirA, '.agents', 'skills', 'skill-a', 'SKILL.md'),
+      '---\nname: skill-a\ndescription: Skill A\n---\n',
+      'utf8',
+    );
+    mkdirSync(join(dirB, '.agents', 'skills', 'skill-b'), { recursive: true });
+    writeFileSync(
+      join(dirB, '.agents', 'skills', 'skill-b', 'SKILL.md'),
+      '---\nname: skill-b\ndescription: Skill B\n---\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(dirB, '.mcp.json'),
+      JSON.stringify({ mcpServers: { 'mcp-b': { command: 'npx', args: ['-y', 'b'] } } }),
+      'utf8',
+    );
+    symlinkSync(dirA, dirALink);
+
+    writeFileSync(
+      join(configProjects, 'multi-uuid.json'),
+      JSON.stringify({
+        id: 'multi-uuid',
+        name: 'Multi Workspace',
+        projectResources: {
+          resources: [
+            { folderUri: `file://${dirA}` },
+            { folderUri: `file://${dirB}` },
+            { folderUri: `file://${dirALink}` },
+          ],
+        },
+      }),
+      'utf8',
+    );
+
+    const res = await dispatchApi('/api/resources', {
+      project: dirA,
+      projectId: 'multi-uuid',
+      projectPaths: [dirA, dirB, dirALink],
+    });
+    expect(res.status).toBe(200);
+    const body = res.body as {
+      skills: Array<{ name: string }>;
+      mcps: Array<{ name: string }>;
+      budget?: { breakdown: Array<{ name: string }> };
+    };
+    const skillNames = body.skills.map((s) => s.name);
+    expect(skillNames).toContain('skill-a');
+    expect(skillNames).toContain('skill-b');
+    // Symlinked dirA must not double-count skill-a
+    expect(skillNames.filter((n) => n === 'skill-a')).toHaveLength(1);
+    expect(body.mcps.map((m) => m.name)).toContain('mcp-b');
+    expect(body.budget?.breakdown.filter((b) => b.name === 'skill-a')).toHaveLength(1);
+
+    // Pathless projectPaths: [] must not crash
+    const emptyRes = await dispatchApi('/api/resources', {
+      project: 'global',
+      projectPaths: [],
+    });
+    expect(emptyRes.status).toBe(200);
+  });
+
+  it('POST /api/history/list and /api/history/remove filter and validate history paths, and /api/settings/update persists theme/fontSize', async () => {
+    const { root } = setupIsolatedEnv();
+    const storageDir = join(root, 'ag-storage');
+    mkdirSync(storageDir, { recursive: true });
+    process.env.LIFT_ANTIGRAVITY_STORAGE_DIRS = storageDir;
+
+    const histDir = join(root, 'hist-proj');
+    mkdirSync(histDir, { recursive: true });
+    writeFileSync(
+      join(storageDir, 'storage.json'),
+      JSON.stringify({ openedPathsList: { entries: [{ folderUri: `file://${histDir}` }] } }),
+      'utf8',
+    );
+
+    const list1 = await dispatchApi('/api/history/list', {});
+    expect(list1.status).toBe(200);
+    expect((list1.body as { folders: Array<{ path: string }> }).folders.map((f) => f.path)).toContain(histDir);
+
+    // Rejects arbitrary path not in history
+    const badRemove = await dispatchApi('/api/history/remove', { path: '/etc/passwd' });
+    expect(badRemove.status).toBe(400);
+
+    const okRemove = await dispatchApi('/api/history/remove', { path: histDir });
+    expect(okRemove.status).toBe(200);
+    expect((okRemove.body as { folders: Array<{ path: string }> }).folders).toEqual([]);
+
+    const settingsRes = await dispatchApi('/api/settings/update', {
+      theme: 'light',
+      fontSize: 'lg',
+    });
+    expect(settingsRes.status).toBe(200);
+    const settingsBody = settingsRes.body as { settings: { theme: string; fontSize: string } };
+    expect(settingsBody.settings.theme).toBe('light');
+    expect(settingsBody.settings.fontSize).toBe('lg');
+  });
 });
