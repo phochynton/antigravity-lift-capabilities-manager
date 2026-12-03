@@ -25,9 +25,12 @@ describe('Project Detection & Folder Settings', () => {
     }
   });
 
-  it('detects folder settings (.agents, .gemini, .antigravity, .mcp.json) and global inheritance', async () => {
+  it('detects AGY2 folder settings (.agents, .antigravity) and ignores legacy (.mcp.json, .gemini, .agent)', async () => {
     const plainRepo = makeTempDir('lift-plain-');
     mkdirSync(join(plainRepo, '.git'), { recursive: true });
+    mkdirSync(join(plainRepo, '.gemini', 'skills'), { recursive: true });
+    mkdirSync(join(plainRepo, '.agent', 'skills'), { recursive: true });
+    writeFileSync(join(plainRepo, '.mcp.json'), '{}', 'utf8');
 
     const info = await inspectProjectConfig(plainRepo, 'workspace');
     expect(info.hasProjectConfig).toBe(false);
@@ -36,13 +39,13 @@ describe('Project Detection & Folder Settings', () => {
 
     const configuredRepo = makeTempDir('lift-configured-');
     mkdirSync(join(configuredRepo, '.agents', 'skills'), { recursive: true });
-    writeFileSync(join(configuredRepo, '.mcp.json'), '{}', 'utf8');
+    mkdirSync(join(configuredRepo, '.antigravity'), { recursive: true });
 
     const configuredInfo = await inspectProjectConfig(configuredRepo, 'workspace');
     expect(configuredInfo.hasProjectConfig).toBe(true);
     expect(configuredInfo.inheritsGlobal).toBe(false);
     expect(configuredInfo.detectedDirs).toContain('.agents');
-    expect(configuredInfo.detectedDirs).toContain('.mcp.json');
+    expect(configuredInfo.detectedDirs).toContain('.antigravity');
   });
 
   it('includes active conversation workspaces without reading registry.json or IDE history', async () => {

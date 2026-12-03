@@ -30,22 +30,12 @@ export interface ProjectInfo {
   isScheduled?: boolean;
 }
 
-const CONFIG_MARKERS = ['.antigravity', '.agents', '.agent', '.gemini'] as const;
-const FILE_CONFIG_MARKERS = ['.mcp.json'] as const;
+const CONFIG_MARKERS = ['.antigravity', '.agents'] as const;
 
 async function isDir(targetPath: string): Promise<boolean> {
   try {
     const info = await stat(targetPath);
     return info.isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-async function isFile(targetPath: string): Promise<boolean> {
-  try {
-    const info = await stat(targetPath);
-    return info.isFile();
   } catch {
     return false;
   }
@@ -109,11 +99,6 @@ export async function inspectProjectConfig(
   for (const marker of CONFIG_MARKERS) {
     if (await isDir(join(resolved, marker))) {
       detectedDirs.push(marker);
-    }
-  }
-  for (const fileMarker of FILE_CONFIG_MARKERS) {
-    if (await isFile(join(resolved, fileMarker))) {
-      detectedDirs.push(fileMarker);
     }
   }
 

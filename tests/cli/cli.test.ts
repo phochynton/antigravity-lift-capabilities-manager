@@ -214,7 +214,7 @@ describe('lift CLI', () => {
     expect(diff.mcps.extra).toEqual(['extra-mcp']);
   });
 
-  it('`lift add` and `lift remove` vendor local project skills, update bundle.json, and handle .agent/skills', async () => {
+  it('`lift add` and `lift remove` vendor local project skills, update bundle.json, and handle .agents/skills', async () => {
     const localSkillSrc = join(tmpRoot, 'external-skills', 'portable-skill');
     await mkdir(localSkillSrc, { recursive: true });
     await writeFile(join(localSkillSrc, 'SKILL.md'), '# Portable Skill\n', 'utf8');
@@ -254,7 +254,7 @@ describe('lift CLI', () => {
       await runCli(['node', 'lift', 'add', 'plugin', 'github'], addPluginIo.ctx),
     ).toBe(0);
 
-    // Add an .agent/skills skill and remove it via `lift remove skill`
+    // Add an .agents/skills skill and remove it via `lift remove skill`
     const agentSkillDir = join(projectDir, '.agents', 'skills', 'agent-only');
     await mkdir(agentSkillDir, { recursive: true });
     await writeFile(join(agentSkillDir, 'SKILL.md'), '# Agent Only\n', 'utf8');

@@ -2131,20 +2131,11 @@ function normalizePath(targetPath) {
   }
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
-var CONFIG_MARKERS = [".antigravity", ".agents", ".agent", ".gemini"];
-var FILE_CONFIG_MARKERS = [".mcp.json"];
+var CONFIG_MARKERS = [".antigravity", ".agents"];
 async function isDir(targetPath) {
   try {
     const info = await stat4(targetPath);
     return info.isDirectory();
-  } catch {
-    return false;
-  }
-}
-async function isFile2(targetPath) {
-  try {
-    const info = await stat4(targetPath);
-    return info.isFile();
   } catch {
     return false;
   }
@@ -2184,11 +2175,6 @@ async function inspectProjectConfig(projectDir, source = "antigravity", nameOpts
   for (const marker of CONFIG_MARKERS) {
     if (await isDir(join6(resolved, marker))) {
       detectedDirs.push(marker);
-    }
-  }
-  for (const fileMarker of FILE_CONFIG_MARKERS) {
-    if (await isFile2(join6(resolved, fileMarker))) {
-      detectedDirs.push(fileMarker);
     }
   }
   const hasProjectConfig = detectedDirs.length > 0;
