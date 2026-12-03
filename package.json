@@ -1,6 +1,6 @@
 {
   "name": "antigravity-lift-capabilities-manager",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Unified CLI, TUI, and Web Dashboard manager for Antigravity Skills, Plugins, and MCP servers",
   "license": "Apache-2.0",
   "type": "module",

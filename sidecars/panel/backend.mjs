@@ -2884,7 +2884,7 @@ async function readPluginVersion(repoDir) {
     }
   } catch {
   }
-  return "0.1.0";
+  return "1.0.0";
 }
 async function runGit(repoDir, args, timeoutMs = 2e4) {
   const { stdout } = await execFileAsync("git", ["-C", repoDir, ...args], {

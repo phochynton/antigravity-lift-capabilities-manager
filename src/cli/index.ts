@@ -129,7 +129,7 @@ export async function runCli(
   program
     .name('lift')
     .description('Unified CLI, TUI, and Web Dashboard manager for Antigravity')
-    .version('0.1.0')
+    .version('1.0.0')
     .exitOverride()
     .configureOutput({
       writeOut: (str) => ctx.writeOut(str),

@@ -247,7 +247,7 @@ export async function readPluginVersion(repoDir: string): Promise<string> {
   } catch {
     // ignore
   }
-  return '0.1.0';
+  return '1.0.0';
 }
 
 async function runGit(repoDir: string, args: string[], timeoutMs = 20000): Promise<string> {

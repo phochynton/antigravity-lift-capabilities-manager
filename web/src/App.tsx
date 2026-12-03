@@ -73,7 +73,7 @@ export function App() {
     theme: 'auto',
     fontSize: 'md',
   });
-  const [version, setVersion] = useState<string>('0.1.0');
+  const [version, setVersion] = useState<string>('1.0.0');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [inspectedFolderPath, setInspectedFolderPath] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>('skills');
