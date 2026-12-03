@@ -377,6 +377,12 @@ export async function applyProfile(params: {
   return postApi('/api/profiles/apply', params);
 }
 
+export async function deleteProfile(params: {
+  name: string;
+}): Promise<{ ok: boolean; deleted: boolean }> {
+  return postApi('/api/profiles/delete', params);
+}
+
 export async function installPlugin(params: {
   source: string;
   scope: ResourceScope;

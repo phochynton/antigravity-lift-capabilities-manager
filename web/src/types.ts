@@ -177,7 +177,7 @@ export interface MarketplaceItem {
 }
 
 export type ThemePreference = 'auto' | 'light' | 'dark';
-export type FontSizePreference = 'sm' | 'md' | 'lg';
+export type FontSizePreference = 'auto' | 'sm' | 'md' | 'lg';
 
 export interface HostAppearance {
   theme?: 'light' | 'dark';

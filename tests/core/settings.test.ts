@@ -77,7 +77,7 @@ describe('Lift Settings & Weekly Auto-Update', () => {
     const liftHome = makeTempDir();
     const initial = await readLiftSettings(liftHome);
     expect(initial.theme).toBe('auto');
-    expect(initial.fontSize).toBe('md');
+    expect(initial.fontSize).toBe('auto');
     expect(initial.dismissedHistoryPaths).toBeUndefined();
 
     const updated = await writeLiftSettings(liftHome, {
@@ -100,7 +100,7 @@ describe('Lift Settings & Weekly Auto-Update', () => {
     );
     const sanitized = await readLiftSettings(liftHome);
     expect(sanitized.theme).toBe('auto');
-    expect(sanitized.fontSize).toBe('md');
+    expect(sanitized.fontSize).toBe('auto');
     expect(sanitized.dismissedHistoryPaths).toEqual(['/tmp/ok']);
   });
 

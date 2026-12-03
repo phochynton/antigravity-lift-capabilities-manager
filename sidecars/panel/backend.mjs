@@ -113,7 +113,7 @@ function buildContextBudget(input) {
 // src/core/bundle.ts
 import { mkdir as mkdir5, readFile as readFile5, rename as rename5, stat as stat3, unlink as unlink3, writeFile as writeFile5 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
-import { dirname as dirname5, isAbsolute as isAbsolute2, join as join5, resolve as resolve4, sep } from "node:path";
+import { dirname as dirname5, isAbsolute as isAbsolute2, join as join5, resolve as resolve4, sep as sep2 } from "node:path";
 
 // src/core/mcp.ts
 import {
@@ -1400,7 +1400,7 @@ async function moveSkill(opts) {
 // src/core/state.ts
 import { chmod, mkdir as mkdir4, readFile as readFile4, rename as rename4, unlink as unlink2, writeFile as writeFile4 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname4, join as join4, resolve as resolve3 } from "node:path";
+import { dirname as dirname4, join as join4, resolve as resolve3, sep } from "node:path";
 var REGISTRY_FILE = "registry.json";
 var PROFILES_DIR = "profiles";
 var SECRETS_FILE = "secrets.local.json";
@@ -1528,7 +1528,33 @@ async function unregisterProject(liftHome, projectPath) {
 async function saveProfile(liftHome, profile) {
   const safeName = validateProfileName(profile.name);
   const filePath = join4(liftHome, PROFILES_DIR, `${safeName}.json`);
-  await atomicWriteJson2(filePath, { ...profile, name: safeName });
+  const trimmedDesc = profile.description?.trim();
+  const payload = {
+    ...profile,
+    name: safeName,
+    ...trimmedDesc ? { description: trimmedDesc } : {}
+  };
+  if (!trimmedDesc) {
+    delete payload.description;
+  }
+  await atomicWriteJson2(filePath, payload);
+}
+async function deleteProfile(liftHome, name) {
+  const safeName = validateProfileName(name);
+  const profilesDir = resolve3(liftHome, PROFILES_DIR);
+  const filePath = resolve3(profilesDir, `${safeName}.json`);
+  if (!filePath.startsWith(`${profilesDir}${sep}`)) {
+    throw new Error(`Invalid profile path for "${safeName}"`);
+  }
+  try {
+    await unlink2(filePath);
+    return { deleted: true };
+  } catch (err) {
+    if (isEnoent4(err)) {
+      return { deleted: false };
+    }
+    throw err;
+  }
 }
 async function loadProfile(liftHome, name) {
   const safeName = validateProfileName(name);
@@ -1635,7 +1661,7 @@ function resolvePathWithTilde(baseDir, inputPath) {
 function isPathInsideOrEqual(targetPath, parentDir) {
   const resolvedTarget = resolve4(targetPath);
   const resolvedParent = resolve4(parentDir);
-  return resolvedTarget === resolvedParent || resolvedTarget.startsWith(resolvedParent + sep);
+  return resolvedTarget === resolvedParent || resolvedTarget.startsWith(resolvedParent + sep2);
 }
 async function atomicWriteJson3(filePath, data) {
   const dir = dirname5(filePath);
@@ -2702,7 +2728,7 @@ var DEFAULT_SETTINGS = {
   locale: "auto",
   autoUpdateWeekly: false,
   theme: "auto",
-  fontSize: "md"
+  fontSize: "auto"
 };
 var ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1e3;
 function isValidLocalePref(value) {
@@ -2712,7 +2738,7 @@ function isValidThemePref(value) {
   return value === "auto" || value === "light" || value === "dark";
 }
 function isValidFontSizePref(value) {
-  return value === "sm" || value === "md" || value === "lg";
+  return value === "auto" || value === "sm" || value === "md" || value === "lg";
 }
 function sanitizeDismissedPaths(value) {
   if (!Array.isArray(value)) return void 0;
@@ -2734,7 +2760,7 @@ async function readLiftSettings(liftHome) {
       locale: isValidLocalePref(parsed.locale) ? parsed.locale : "auto",
       autoUpdateWeekly: Boolean(parsed.autoUpdateWeekly),
       theme: isValidThemePref(parsed.theme) ? parsed.theme : "auto",
-      fontSize: isValidFontSizePref(parsed.fontSize) ? parsed.fontSize : "md",
+      fontSize: isValidFontSizePref(parsed.fontSize) ? parsed.fontSize : "auto",
       ...recordedHistoryPaths ? { recordedHistoryPaths } : {},
       ...dismissedHistoryPaths ? { dismissedHistoryPaths } : {},
       lastUpdateCheckAt: typeof parsed.lastUpdateCheckAt === "string" ? parsed.lastUpdateCheckAt : void 0,
@@ -4371,7 +4397,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (payload.theme === "auto" || payload.theme === "light" || payload.theme === "dark") {
           patch.theme = payload.theme;
         }
-        if (payload.fontSize === "sm" || payload.fontSize === "md" || payload.fontSize === "lg") {
+        if (payload.fontSize === "auto" || payload.fontSize === "sm" || payload.fontSize === "md" || payload.fontSize === "lg") {
           patch.fontSize = payload.fontSize;
         }
         const settings = await writeLiftSettings(paths.liftHome, patch);
@@ -5075,8 +5101,10 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         } else {
           manifest = { skills: [], plugins: [], mcps: [] };
         }
+        const rawDesc = typeof payload.description === "string" ? payload.description.trim() : "";
         const profile = {
           name,
+          ...rawDesc ? { description: rawDesc } : {},
           skills: manifest.skills,
           plugins: manifest.plugins,
           mcps: manifest.mcps
@@ -5100,6 +5128,14 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         };
         await writeBundle(resolve7(projectParam), bundle);
         return { status: 200, body: { ok: true, bundle } };
+      }
+      case "/api/profiles/delete": {
+        const name = String(payload.name ?? "").trim();
+        if (!name) {
+          return { status: 400, body: { error: "Missing profile name" } };
+        }
+        const res = await deleteProfile(paths.liftHome, name);
+        return { status: 200, body: { ok: true, deleted: res.deleted } };
       }
       default:
         return { status: 404, body: { error: `Unknown API route: ${pathname}` } };

@@ -74,6 +74,7 @@ import {
   validateSkillName,
 } from '../../../src/core/skills.js';
 import {
+  deleteProfile,
   getLiftHome,
   loadProfile,
   readLocalSecrets,
@@ -1260,6 +1261,7 @@ export async function dispatchApi(
           patch.theme = payload.theme;
         }
         if (
+          payload.fontSize === 'auto' ||
           payload.fontSize === 'sm' ||
           payload.fontSize === 'md' ||
           payload.fontSize === 'lg'
@@ -2110,8 +2112,10 @@ export async function dispatchApi(
         } else {
           manifest = { skills: [], plugins: [], mcps: [] };
         }
+        const rawDesc = typeof payload.description === 'string' ? payload.description.trim() : '';
         const profile: LiftProfile = {
           name,
+          ...(rawDesc ? { description: rawDesc } : {}),
           skills: manifest.skills,
           plugins: manifest.plugins,
           mcps: manifest.mcps,
@@ -2136,6 +2140,15 @@ export async function dispatchApi(
         };
         await writeBundle(resolve(projectParam), bundle);
         return { status: 200, body: { ok: true, bundle } };
+      }
+
+      case '/api/profiles/delete': {
+        const name = String(payload.name ?? '').trim();
+        if (!name) {
+          return { status: 400, body: { error: 'Missing profile name' } };
+        }
+        const res = await deleteProfile(paths.liftHome, name);
+        return { status: 200, body: { ok: true, deleted: res.deleted } };
       }
 
       default:

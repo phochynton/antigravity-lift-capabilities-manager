@@ -4,6 +4,7 @@ import type { Messages } from '../i18n';
 import type {
   FontSizePreference,
   HistoryFolderEntry,
+  HostAppearance,
   LiftSettings,
   ThemePreference,
   UpdateCheckResult,
@@ -12,6 +13,7 @@ import { CapabilityBadges } from './CapabilityBadges';
 
 interface SettingsTabProps {
   settings: LiftSettings;
+  hostAppearance?: HostAppearance;
   version: string;
   historyFolders: HistoryFolderEntry[];
   t: Messages;
@@ -24,6 +26,7 @@ interface SettingsTabProps {
 
 export function SettingsTab({
   settings,
+  hostAppearance,
   version,
   historyFolders,
   t,
@@ -70,13 +73,16 @@ export function SettingsTab({
   const statusKind = updateResult?.status ?? settings.lastUpdateStatus;
   const hasUpdate = updateResult?.status === 'update-available' && updateResult.commitsBehind > 0;
   const currentTheme: ThemePreference = settings.theme ?? 'auto';
-  const currentFontSize: FontSizePreference = settings.fontSize ?? 'md';
+  const currentFontSize: FontSizePreference =
+    settings.fontSize && settings.fontSize !== 'auto'
+      ? settings.fontSize
+      : (hostAppearance?.fontSize ?? 'md');
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div className="settings-tab" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="card">
         <div className="card-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
             <Palette size={15} />
             <div>
               <h3 className="card-title">{t.settingsAppearanceTitle}</h3>
@@ -102,32 +108,30 @@ export function SettingsTab({
           </select>
         </div>
 
-        {currentTheme !== 'auto' && (
-          <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="card-meta" style={{ minWidth: 64 }}>{t.fontSizeLabel}</span>
-            <div style={{ display: 'flex', gap: 6 }}>
-              {(['sm', 'md', 'lg'] as const).map((size) => {
-                const label =
-                  size === 'sm' ? t.fontSizeSm : size === 'md' ? t.fontSizeMd : t.fontSizeLg;
-                return (
-                  <button
-                    key={size}
-                    type="button"
-                    className={`btn btn-sm ${currentFontSize === size ? 'btn-primary' : ''}`}
-                    onClick={() => void onUpdateSettings({ fontSize: size })}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
+        <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span className="card-meta" style={{ minWidth: 64 }}>{t.fontSizeLabel}</span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {(['sm', 'md', 'lg'] as const).map((size) => {
+              const label =
+                size === 'sm' ? t.fontSizeSm : size === 'md' ? t.fontSizeMd : t.fontSizeLg;
+              return (
+                <button
+                  key={size}
+                  type="button"
+                  className={`btn btn-sm ${currentFontSize === size ? 'btn-primary' : ''}`}
+                  onClick={() => void onUpdateSettings({ fontSize: size })}
+                >
+                  {label}
+                </button>
+              );
+            })}
           </div>
-        )}
+        </div>
       </div>
 
       <div className="card">
         <div className="card-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
             <Globe size={15} />
             <div>
               <h3 className="card-title">{t.settingsLanguageTitle}</h3>
@@ -157,7 +161,7 @@ export function SettingsTab({
 
       <div className="card">
         <div className="card-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
             <FolderOpen size={15} />
             <div>
               <h3 className="card-title">{t.settingsHistoryTitle}</h3>
@@ -226,7 +230,7 @@ export function SettingsTab({
 
       <div className="card">
         <div className="card-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
             <RefreshCw size={15} />
             <div>
               <h3 className="card-title">{t.settingsUpdateTitle}</h3>

@@ -1,5 +1,5 @@
-import { Bookmark, Check, Copy, Download, RefreshCw, Save } from 'lucide-react';
-import { useState } from 'react';
+import { Bookmark, Check, Copy, Download, RefreshCw, Save, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import type { Messages } from '../i18n';
 import type { BundleManifest, LiftProfile, SyncReport } from '../types';
 
@@ -11,8 +11,19 @@ interface SyncRemoteTabProps {
   t: Messages;
   onExportBundle: () => Promise<void>;
   onSyncBundle: (additive: boolean) => Promise<SyncReport>;
-  onSaveProfile: () => Promise<void>;
+  onSaveProfile: (opts?: { name?: string; description?: string }) => Promise<void>;
   onApplyProfile: (name: string) => Promise<void>;
+  onDeleteProfile: (name: string) => Promise<void>;
+}
+
+function sanitizeProfileNameClient(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\.\./g, '-')
+    .replace(/[\s/\\:*?"<>|]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .trim();
 }
 
 export function SyncRemoteTab({
@@ -25,11 +36,21 @@ export function SyncRemoteTab({
   onSyncBundle,
   onSaveProfile,
   onApplyProfile,
+  onDeleteProfile,
 }: SyncRemoteTabProps) {
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [additive, setAdditive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<SyncReport | null>(null);
+  const [profileNameInput, setProfileNameInput] = useState(selectedProjectName ?? '');
+  const [profileDescInput, setProfileDescInput] = useState('');
+  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
+  const [confirmDeleteName, setConfirmDeleteName] = useState<string | null>(null);
+
+  useEffect(() => {
+    setProfileNameInput(selectedProjectName ?? '');
+    setConfirmOverwrite(false);
+  }, [selectedProjectName]);
 
   const strictCmd = 'npx antigravity-lift-capabilities-manager sync';
   const additiveCmd = 'npx antigravity-lift-capabilities-manager sync --additive';
@@ -40,78 +61,201 @@ export function SyncRemoteTab({
     setTimeout(() => setCopiedCmd(null), 1800);
   };
 
+  const executeSaveProfile = async () => {
+    setBusy(true);
+    try {
+      await onSaveProfile({
+        name: profileNameInput.trim() || selectedProjectName || undefined,
+        description: profileDescInput.trim() || undefined,
+      });
+      setProfileDescInput('');
+      setConfirmOverwrite(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveClick = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const candidate = sanitizeProfileNameClient(
+      profileNameInput.trim() || selectedProjectName || '',
+    );
+    if (!candidate) return;
+    const exists = profiles.some((p) => p.name === candidate);
+    if (exists && !confirmOverwrite) {
+      setConfirmOverwrite(true);
+      return;
+    }
+    await executeSaveProfile();
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="card">
         <div className="card-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Bookmark size={15} />
-            <h3 className="card-title">{t.profiles}</h3>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+            <Bookmark size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+            <div>
+              <h3 className="card-title">{t.profiles}</h3>
+              <div className="card-desc" style={{ marginTop: 2 }}>
+                {t.profilesDesc}
+              </div>
+            </div>
           </div>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            disabled={busy || !selectedProject || !selectedProjectName}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                await onSaveProfile();
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            <Save size={12} />
-            <span>{t.saveCurrentProjectProfile}</span>
-          </button>
         </div>
 
-        {selectedProjectName && selectedProject && (
-          <div className="card-meta" style={{ marginTop: 6 }}>
-            {selectedProjectName}
-          </div>
+        {selectedProject && selectedProjectName && (
+          <form
+            onSubmit={(e) => void handleSaveClick(e)}
+            style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}
+          >
+            <div className="inline-form">
+              <input
+                className="input"
+                placeholder={t.saveProfilePlaceholder}
+                value={profileNameInput}
+                onChange={(e) => {
+                  setProfileNameInput(e.target.value);
+                  setConfirmOverwrite(false);
+                }}
+                disabled={busy}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary btn-sm"
+                disabled={busy || (!profileNameInput.trim() && !selectedProjectName)}
+              >
+                <Save size={12} />
+                <span>{t.saveBtn}</span>
+              </button>
+            </div>
+            <input
+              className="input"
+              placeholder={t.profileDescPlaceholder}
+              value={profileDescInput}
+              onChange={(e) => setProfileDescInput(e.target.value)}
+              disabled={busy}
+            />
+            {confirmOverwrite && (
+              <div className="context-banner warn" style={{ margin: 0 }}>
+                <div style={{ marginBottom: 6 }}>{t.profileOverwriteConfirm}</div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={busy}
+                    onClick={() => void executeSaveProfile()}
+                  >
+                    {t.saveBtn}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busy}
+                    onClick={() => setConfirmOverwrite(false)}
+                  >
+                    {t.cancelBtn}
+                  </button>
+                </div>
+              </div>
+            )}
+          </form>
         )}
 
         {profiles.length === 0 ? (
-          <div className="empty-inline" style={{ marginTop: 6 }}>
+          <div className="empty-inline" style={{ marginTop: 8 }}>
             {t.noProfiles}
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
-            {profiles.map((profile) => (
-              <div
-                key={profile.name}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                  padding: '6px 8px',
-                  borderRadius: 6,
-                  background: 'var(--lift-surface-2)',
-                }}
-              >
-                <span className="nav-item-label">
-                  <Bookmark size={12} style={{ flexShrink: 0 }} />
-                  <span className="nav-item-text">{profile.name}</span>
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={busy || !selectedProject}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      await onApplyProfile(profile.name);
-                    } finally {
-                      setBusy(false);
-                    }
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}>
+            {profiles.map((profile) => {
+              const isConfirmingDelete = confirmDeleteName === profile.name;
+              return (
+                <div
+                  key={profile.name}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '6px 8px',
+                    borderRadius: 6,
+                    background: 'var(--lift-surface-2)',
                   }}
                 >
-                  {t.applyBtn}
-                </button>
-              </div>
-            ))}
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <span className="nav-item-label">
+                      <Bookmark size={12} style={{ flexShrink: 0 }} />
+                      <span className="nav-item-text">{profile.name}</span>
+                    </span>
+                    {profile.description && (
+                      <div className="card-meta" style={{ marginTop: 2, paddingLeft: 18 }}>
+                        {profile.description}
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busy || !selectedProject}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          await onApplyProfile(profile.name);
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      {t.applyBtn}
+                    </button>
+                    {isConfirmingDelete ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ borderColor: 'var(--lift-danger)', color: 'var(--lift-danger)' }}
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await onDeleteProfile(profile.name);
+                              setConfirmDeleteName(null);
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          {t.confirmDeleteBtn}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={busy}
+                          onClick={() => setConfirmDeleteName(null)}
+                          title={t.cancelBtn}
+                          aria-label={t.cancelBtn}
+                        >
+                          <X size={12} />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busy}
+                        onClick={() => setConfirmDeleteName(profile.name)}
+                        title={t.deleteBtn}
+                        aria-label={t.deleteBtn}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

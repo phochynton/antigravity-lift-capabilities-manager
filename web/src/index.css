@@ -463,6 +463,15 @@ select {
   border-radius: var(--lift-radius);
 }
 
+.tab-btn svg {
+  flex-shrink: 0;
+}
+
+.settings-tab .card-header > div > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
 .tab-btn {
   position: relative;
   display: inline-flex;

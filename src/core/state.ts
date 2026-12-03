@@ -1,6 +1,6 @@
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import type { LiftProfile, LiftRegistry, SavedProjectMeta } from './types.js';
 
 const REGISTRY_FILE = 'registry.json';
@@ -196,7 +196,37 @@ export async function saveProfile(
 ): Promise<void> {
   const safeName = validateProfileName(profile.name);
   const filePath = join(liftHome, PROFILES_DIR, `${safeName}.json`);
-  await atomicWriteJson(filePath, { ...profile, name: safeName });
+  const trimmedDesc = profile.description?.trim();
+  const payload: LiftProfile = {
+    ...profile,
+    name: safeName,
+    ...(trimmedDesc ? { description: trimmedDesc } : {}),
+  };
+  if (!trimmedDesc) {
+    delete payload.description;
+  }
+  await atomicWriteJson(filePath, payload);
+}
+
+export async function deleteProfile(
+  liftHome: string,
+  name: string,
+): Promise<{ deleted: boolean }> {
+  const safeName = validateProfileName(name);
+  const profilesDir = resolve(liftHome, PROFILES_DIR);
+  const filePath = resolve(profilesDir, `${safeName}.json`);
+  if (!filePath.startsWith(`${profilesDir}${sep}`)) {
+    throw new Error(`Invalid profile path for "${safeName}"`);
+  }
+  try {
+    await unlink(filePath);
+    return { deleted: true };
+  } catch (err) {
+    if (isEnoent(err)) {
+      return { deleted: false };
+    }
+    throw err;
+  }
 }
 
 export async function loadProfile(

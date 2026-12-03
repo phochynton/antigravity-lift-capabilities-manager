@@ -138,4 +138,36 @@ describe('Lift local state', () => {
     expect(failAttempts).toBe(4); // 1 initial + 3 retries
     expect(readdirSync(home).filter((f) => f.startsWith('.tmp-'))).toEqual([]);
   });
+
+  it('saves/omits profile description and deletes profiles safely & idempotently', async () => {
+    const { deleteProfile } = await import('../../src/core/state.js');
+    const home = makeTempHome();
+
+    await saveProfile(home, {
+      name: 'with-desc',
+      description: '  Backend preset  ',
+      skills: [],
+      plugins: [],
+      mcps: [],
+    });
+    expect((await loadProfile(home, 'with-desc')).description).toBe('Backend preset');
+
+    await saveProfile(home, {
+      name: 'empty-desc',
+      description: '   ',
+      skills: [],
+      plugins: [],
+      mcps: [],
+    });
+    expect((await loadProfile(home, 'empty-desc')).description).toBeUndefined();
+
+    expect(await deleteProfile(home, 'with-desc')).toEqual({ deleted: true });
+    await expect(loadProfile(home, 'with-desc')).rejects.toThrow(/not found/i);
+
+    // Idempotent when already deleted / missing
+    expect(await deleteProfile(home, 'with-desc')).toEqual({ deleted: false });
+
+    // Rejects path traversal
+    await expect(deleteProfile(home, '../evil')).rejects.toThrow(/Invalid profile name/i);
+  });
 });

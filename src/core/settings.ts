@@ -9,7 +9,7 @@ const execFileAsync = promisify(execFile);
 
 export type LocalePreference = 'auto' | SupportedLocale;
 export type ThemePreference = 'auto' | 'light' | 'dark';
-export type FontSizePreference = 'sm' | 'md' | 'lg';
+export type FontSizePreference = 'auto' | 'sm' | 'md' | 'lg';
 
 export interface LiftSettings {
   locale: LocalePreference;
@@ -38,7 +38,7 @@ const DEFAULT_SETTINGS: LiftSettings = {
   locale: 'auto',
   autoUpdateWeekly: false,
   theme: 'auto',
-  fontSize: 'md',
+  fontSize: 'auto',
 };
 
 const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -52,7 +52,7 @@ function isValidThemePref(value: unknown): value is ThemePreference {
 }
 
 function isValidFontSizePref(value: unknown): value is FontSizePreference {
-  return value === 'sm' || value === 'md' || value === 'lg';
+  return value === 'auto' || value === 'sm' || value === 'md' || value === 'lg';
 }
 
 function sanitizeDismissedPaths(value: unknown): string[] | undefined {
@@ -78,7 +78,7 @@ export async function readLiftSettings(liftHome: string): Promise<LiftSettings> 
       locale: isValidLocalePref(parsed.locale) ? parsed.locale : 'auto',
       autoUpdateWeekly: Boolean(parsed.autoUpdateWeekly),
       theme: isValidThemePref(parsed.theme) ? parsed.theme : 'auto',
-      fontSize: isValidFontSizePref(parsed.fontSize) ? parsed.fontSize : 'md',
+      fontSize: isValidFontSizePref(parsed.fontSize) ? parsed.fontSize : 'auto',
       ...(recordedHistoryPaths ? { recordedHistoryPaths } : {}),
       ...(dismissedHistoryPaths ? { dismissedHistoryPaths } : {}),
       lastUpdateCheckAt:

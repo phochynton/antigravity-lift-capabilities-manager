@@ -4,6 +4,7 @@ import {
   applyProfile,
   applyUpdate,
   checkForUpdates,
+  deleteProfile,
   exportBundle,
   fetchHistoryFolders,
   fetchInitState,
@@ -395,14 +396,16 @@ export function App() {
     }
   };
 
-  const handleSaveProfile = async () => {
+  const handleSaveProfile = async (opts?: { name?: string; description?: string }) => {
     if (!selectedProject || !selectedProjectObj) {
       showToast(t.noFolderPathHint, true);
       return;
     }
     try {
       const res = await saveProfile({
+        name: opts?.name,
         projectName: selectedProjectObj.name,
+        description: opts?.description,
         project: selectedProject,
       });
       const data = await rescanProjects();
@@ -421,9 +424,21 @@ export function App() {
     try {
       await applyProfile({ name, project: selectedProject });
       await loadResources(selectedProject, selectedProjectId);
+      void syncProjectsInBackground();
       showToast(`${t.applyBtn}: ${name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to apply profile', true);
+    }
+  };
+
+  const handleDeleteProfile = async (name: string) => {
+    try {
+      await deleteProfile({ name });
+      const data = await rescanProjects();
+      setProfiles(data.profiles);
+      showToast(`${t.toastProfileDeleted}: ${name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete profile', true);
     }
   };
 
@@ -928,10 +943,12 @@ export function App() {
               onSyncBundle={handleSyncBundle}
               onSaveProfile={handleSaveProfile}
               onApplyProfile={handleApplyProfile}
+              onDeleteProfile={handleDeleteProfile}
             />
           ) : (
             <SettingsTab
               settings={settings}
+              hostAppearance={hostAppearance}
               version={version}
               historyFolders={historyFolders}
               t={t}

@@ -18,15 +18,17 @@ export function applyAppearanceAttributes(
     } else {
       el.removeAttribute('data-fallback-theme');
     }
-    if (hostAppearance?.fontSize) {
-      el.setAttribute('data-font-size', hostAppearance.fontSize);
-    } else {
-      el.removeAttribute('data-font-size');
-    }
   } else {
     el.removeAttribute('data-fallback-theme');
     el.setAttribute('data-theme', theme);
-    el.setAttribute('data-font-size', fontSize);
+  }
+
+  const effectiveFontSize =
+    fontSize && fontSize !== 'auto' ? fontSize : hostAppearance?.fontSize;
+  if (effectiveFontSize && effectiveFontSize !== 'auto') {
+    el.setAttribute('data-font-size', effectiveFontSize);
+  } else {
+    el.removeAttribute('data-font-size');
   }
 }
 

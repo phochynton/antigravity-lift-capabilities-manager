@@ -588,4 +588,34 @@ describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)
     });
     expect(badMcpRes.status).toBe(400);
   });
+
+  it('POST /api/profiles/save persists description and POST /api/profiles/delete removes profile idempotently', async () => {
+    const { root, liftHome } = setupIsolatedEnv();
+    const projDir = join(root, 'desc-proj');
+    mkdirSync(projDir, { recursive: true });
+
+    const saveRes = await dispatchApi('/api/profiles/save', {
+      project: projDir,
+      name: 'team-preset',
+      description: 'Shared team skills',
+    });
+    expect(saveRes.status).toBe(200);
+    const savedBody = saveRes.body as { ok: boolean; profile: { name: string; description?: string } };
+    expect(savedBody.profile).toMatchObject({ name: 'team-preset', description: 'Shared team skills' });
+
+    const profilePath = join(liftHome, 'profiles', 'team-preset.json');
+    expect(existsSync(profilePath)).toBe(true);
+
+    const delRes = await dispatchApi('/api/profiles/delete', { name: 'team-preset' });
+    expect(delRes.status).toBe(200);
+    expect(delRes.body).toEqual({ ok: true, deleted: true });
+    expect(existsSync(profilePath)).toBe(false);
+
+    const delAgain = await dispatchApi('/api/profiles/delete', { name: 'team-preset' });
+    expect(delAgain.status).toBe(200);
+    expect(delAgain.body).toEqual({ ok: true, deleted: false });
+
+    const missingName = await dispatchApi('/api/profiles/delete', { name: '  ' });
+    expect(missingName.status).toBe(400);
+  });
 });

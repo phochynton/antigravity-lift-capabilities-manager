@@ -53,6 +53,7 @@ const ROUTES = [
   { path: '/api/bundle/sync', method: 'POST' },
   { path: '/api/profiles/save', method: 'POST' },
   { path: '/api/profiles/apply', method: 'POST' },
+  { path: '/api/profiles/delete', method: 'POST' },
 ];
 
 for (const route of ROUTES) {

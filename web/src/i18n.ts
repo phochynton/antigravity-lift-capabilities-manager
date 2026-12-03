@@ -188,6 +188,10 @@ export interface Messages {
   keepIncomingBtn: string;
   versionLabel: string;
   toastConflictResolved: string;
+  profilesDesc: string;
+  profileDescPlaceholder: string;
+  profileOverwriteConfirm: string;
+  toastProfileDeleted: string;
 }
 
 export const MESSAGES: Record<SupportedLocale, Messages> = {
@@ -333,7 +337,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     fontSizeSm: '小 (12px)',
     fontSizeMd: '標準 (14px)',
     fontSizeLg: '大 (16px)',
-    settingsHistoryTitle: '各專案曾經使用過的資料夾',
+    settingsHistoryTitle: '近期使用資料夾',
     settingsHistoryDesc: '由本機 IDE 歷史紀錄偵測到的資料夾，可檢視能力設定或從清單移除（不會改動 Antigravity 原生紀錄）。',
     settingsHistoryEmpty: '目前沒有其他歷史資料夾紀錄。',
     inspectFolderBtn: '檢視',
@@ -375,6 +379,10 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     keepIncomingBtn: '保留新資料夾',
     versionLabel: '版本',
     toastConflictResolved: '已解決衝突',
+    profilesDesc: '將目前專案的 Skills、Plugins 與 MCPs 啟用狀態儲存為設定檔，方便快速套用到其他專案。',
+    profileDescPlaceholder: '選填：輸入此設定檔的用途說明',
+    profileOverwriteConfirm: '已存在同名設定檔，確定要覆蓋嗎？',
+    toastProfileDeleted: '已刪除設定檔',
   },
   'zh-CN': {
     brandTitle: 'Antigravity Lift',
@@ -518,7 +526,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     fontSizeSm: '小 (12px)',
     fontSizeMd: '标准 (14px)',
     fontSizeLg: '大 (16px)',
-    settingsHistoryTitle: '各项目曾经使用过的文件夹',
+    settingsHistoryTitle: '近期使用文件夹',
     settingsHistoryDesc: '由本地 IDE 历史记录检测到的文件夹，可查看能力配置或从列表移除（不会改动 Antigravity 原生记录）。',
     settingsHistoryEmpty: '当前没有其他历史文件夹记录。',
     inspectFolderBtn: '查看',
@@ -560,6 +568,10 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     keepIncomingBtn: '保留新文件夹',
     versionLabel: '版本',
     toastConflictResolved: '已解决冲突',
+    profilesDesc: '将当前项目的 Skills、Plugins 与 MCPs 启用状态保存为配置文件，方便快速应用到其他项目。',
+    profileDescPlaceholder: '选填：输入此配置文件的用途说明',
+    profileOverwriteConfirm: '已存在同名配置文件，确定要覆盖吗？',
+    toastProfileDeleted: '已删除配置文件',
   },
   en: {
     brandTitle: 'Antigravity Lift',
@@ -703,7 +715,7 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     fontSizeSm: 'Small (12px)',
     fontSizeMd: 'Medium (14px)',
     fontSizeLg: 'Large (16px)',
-    settingsHistoryTitle: 'Previously Used Project Folders',
+    settingsHistoryTitle: 'Recent IDE Folders',
     settingsHistoryDesc: 'Folders discovered from local IDE history. Inspect capabilities or remove from this list (never modifies Antigravity native history).',
     settingsHistoryEmpty: 'No previously used folders found.',
     inspectFolderBtn: 'Inspect',
@@ -745,6 +757,10 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     keepIncomingBtn: 'Keep New',
     versionLabel: 'Version',
     toastConflictResolved: 'Conflict resolved',
+    profilesDesc: 'Save the current project’s Skills, Plugins, and MCPs snapshot as a reusable Profile to apply across projects.',
+    profileDescPlaceholder: 'Optional: describe what this profile is for',
+    profileOverwriteConfirm: 'A profile with this name already exists. Overwrite it?',
+    toastProfileDeleted: 'Profile deleted',
   },
 };
 
