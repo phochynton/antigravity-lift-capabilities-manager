@@ -178,8 +178,8 @@ export function ContextBudgetBar({ budget, t }: ContextBudgetBarProps) {
                 ))}
               </div>
               <div className="budget-footer-hint">
-                <span>{t.budgetResizeHint}</span>
                 <span>{t.budgetUnitTokens}</span>
+                <span>{t.budgetResizeHint}</span>
               </div>
             </>
           )}

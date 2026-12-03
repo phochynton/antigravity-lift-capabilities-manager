@@ -15,20 +15,24 @@ describe('Appearance attribute helper', () => {
     };
   }
 
-  it('removes data-theme and data-font-size when theme is auto', () => {
+  it('removes data-theme, data-fallback-theme, and data-font-size when theme is auto without hostAppearance', () => {
     const el = makeMockElement();
     el.setAttribute('data-theme', 'light');
+    el.setAttribute('data-fallback-theme', 'light');
     el.setAttribute('data-font-size', 'lg');
 
     applyAppearanceAttributes(el, 'auto', 'lg');
     expect(el.attrs.has('data-theme')).toBe(false);
+    expect(el.attrs.has('data-fallback-theme')).toBe(false);
     expect(el.attrs.has('data-font-size')).toBe(false);
   });
 
-  it('sets data-theme and data-font-size when theme is light or dark', () => {
+  it('sets data-theme and data-font-size (and removes data-fallback-theme) when theme is light or dark', () => {
     const el = makeMockElement();
+    el.setAttribute('data-fallback-theme', 'dark');
     applyAppearanceAttributes(el, 'light', 'sm');
     expect(el.attrs.get('data-theme')).toBe('light');
+    expect(el.attrs.has('data-fallback-theme')).toBe(false);
     expect(el.attrs.get('data-font-size')).toBe('sm');
 
     applyAppearanceAttributes(el, 'dark', 'lg');
@@ -36,14 +40,17 @@ describe('Appearance attribute helper', () => {
     expect(el.attrs.get('data-font-size')).toBe('lg');
   });
 
-  it('applies hostAppearance theme and fontSize when theme is auto and hostAppearance is provided', () => {
+  it('never writes data-theme in auto mode and applies data-fallback-theme and fontSize from hostAppearance', () => {
     const el = makeMockElement();
+    el.setAttribute('data-theme', 'dark');
     applyAppearanceAttributes(el, 'auto', 'lg', { theme: 'light', fontSize: 'sm' });
-    expect(el.attrs.get('data-theme')).toBe('light');
+    expect(el.attrs.has('data-theme')).toBe(false);
+    expect(el.attrs.get('data-fallback-theme')).toBe('light');
     expect(el.attrs.get('data-font-size')).toBe('sm');
 
     applyAppearanceAttributes(el, 'auto', 'md', { fontSize: 'lg' });
     expect(el.attrs.has('data-theme')).toBe(false);
+    expect(el.attrs.has('data-fallback-theme')).toBe(false);
     expect(el.attrs.get('data-font-size')).toBe('lg');
   });
 

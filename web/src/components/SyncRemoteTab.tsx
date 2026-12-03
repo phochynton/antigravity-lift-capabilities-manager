@@ -88,7 +88,7 @@ export function SyncRemoteTab({
                   gap: 8,
                   padding: '6px 8px',
                   borderRadius: 6,
-                  background: 'var(--surface-2)',
+                  background: 'var(--lift-surface-2)',
                 }}
               >
                 <span className="nav-item-label">
@@ -205,7 +205,7 @@ export function SyncRemoteTab({
                 alignItems: 'center',
                 gap: 8,
                 fontSize: 12,
-                color: 'var(--text-muted)',
+                color: 'var(--lift-text-muted)',
               }}
             >
               <input

@@ -132,15 +132,15 @@ export function CommandsTab({
               <div
                 key={entry.id}
                 style={{
-                  background: 'var(--bg)',
-                  border: `1px solid ${entry.ok ? 'var(--border)' : 'var(--danger)'}`,
+                  background: 'var(--lift-bg)',
+                  border: `1px solid ${entry.ok ? 'var(--lift-border)' : 'var(--lift-danger)'}`,
                   borderRadius: 6,
                   padding: '6px 8px',
-                  fontFamily: 'monospace',
+                  fontFamily: 'var(--lift-font-mono)',
                   fontSize: 12.5,
                 }}
               >
-                <div style={{ color: 'var(--accent)', marginBottom: 4 }}>
+                <div style={{ color: 'var(--lift-accent)', marginBottom: 4 }}>
                   $ {entry.command}
                 </div>
                 <pre
@@ -148,7 +148,7 @@ export function CommandsTab({
                     margin: 0,
                     whiteSpace: 'pre-wrap',
                     wordBreak: 'break-word',
-                    color: entry.ok ? 'var(--text)' : 'var(--danger)',
+                    color: entry.ok ? 'var(--lift-text)' : 'var(--lift-danger)',
                   }}
                 >
                   {entry.output}

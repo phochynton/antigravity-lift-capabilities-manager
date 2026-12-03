@@ -877,7 +877,7 @@ export function App() {
 
         <section className="content" role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
           {loadError ? (
-            <div className="empty" style={{ color: 'var(--danger)' }}>
+            <div className="empty" style={{ color: 'var(--lift-danger)' }}>
               {loadError}
             </div>
           ) : loading || !resources ? (

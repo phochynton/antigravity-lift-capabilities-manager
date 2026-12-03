@@ -185,7 +185,7 @@ export function SettingsTab({
                   gap: 8,
                   padding: '6px 8px',
                   borderRadius: 6,
-                  background: 'var(--surface-2)',
+                  background: 'var(--lift-surface-2)',
                 }}
               >
                 <div style={{ minWidth: 0, flex: 1 }}>
@@ -307,9 +307,9 @@ export function SettingsTab({
               marginTop: 8,
               color:
                 statusKind === 'error'
-                  ? 'var(--danger)'
+                  ? 'var(--lift-danger)'
                   : statusKind === 'updated' || statusKind === 'update-available'
-                    ? 'var(--accent)'
+                    ? 'var(--lift-accent)'
                     : undefined,
             }}
           >

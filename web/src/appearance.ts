@@ -12,10 +12,11 @@ export function applyAppearanceAttributes(
   hostAppearance?: HostAppearance,
 ): void {
   if (theme === 'auto') {
+    el.removeAttribute('data-theme');
     if (hostAppearance?.theme) {
-      el.setAttribute('data-theme', hostAppearance.theme);
+      el.setAttribute('data-fallback-theme', hostAppearance.theme);
     } else {
-      el.removeAttribute('data-theme');
+      el.removeAttribute('data-fallback-theme');
     }
     if (hostAppearance?.fontSize) {
       el.setAttribute('data-font-size', hostAppearance.fontSize);
@@ -23,6 +24,7 @@ export function applyAppearanceAttributes(
       el.removeAttribute('data-font-size');
     }
   } else {
+    el.removeAttribute('data-fallback-theme');
     el.setAttribute('data-theme', theme);
     el.setAttribute('data-font-size', fontSize);
   }

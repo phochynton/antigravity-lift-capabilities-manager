@@ -249,7 +249,7 @@ export function McpServersTab({
                     className="btn btn-sm"
                     style={
                       confirmName === mcp.name
-                        ? { borderColor: 'var(--danger)', color: 'var(--danger)' }
+                        ? { borderColor: 'var(--lift-danger)', color: 'var(--lift-danger)' }
                         : undefined
                     }
                     disabled={busyName === mcp.name}

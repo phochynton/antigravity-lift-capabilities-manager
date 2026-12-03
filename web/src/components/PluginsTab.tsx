@@ -201,7 +201,7 @@ export function PluginsTab({
                 className="btn btn-sm"
                 style={
                   isConfirmingDelete
-                    ? { borderColor: 'var(--danger)', color: 'var(--danger)' }
+                    ? { borderColor: 'var(--lift-danger)', color: 'var(--lift-danger)' }
                     : undefined
                 }
                 disabled={busyName === plugin.name}
