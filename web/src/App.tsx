@@ -1,4 +1,4 @@
-import { FolderGit2, Layers, Puzzle, RefreshCw, Server, Settings, Terminal } from 'lucide-react';
+import { AlertTriangle, FolderGit2, Layers, Puzzle, RefreshCw, Server, Settings, Terminal, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   applyProfile,
@@ -8,6 +8,7 @@ import {
   fetchHistoryFolders,
   fetchInitState,
   fetchResources,
+  mountProjectFolder,
   moveMcp,
   movePlugin,
   moveSkill,
@@ -16,6 +17,7 @@ import {
   removePlugin,
   renameProject,
   rescanProjects,
+  resolveProjectConflict,
   saveMcpSecrets,
   saveProfile,
   setSkillInvocationMode,
@@ -24,12 +26,10 @@ import {
   toggleMcp,
   togglePlugin,
   toggleSkill,
+  unmountProjectFolder,
   updateSettings,
 } from './api';
-import {
-  applyAppearanceAttributes,
-  findCurrentWorkspaceProjectId,
-} from './appearance';
+import { applyAppearanceAttributes } from './appearance';
 import { CommandsTab } from './components/CommandsTab';
 import { ContextBudgetBar } from './components/ContextBudgetBar';
 import { McpServersTab } from './components/McpServersTab';
@@ -40,6 +40,9 @@ import { SkillsTab } from './components/SkillsTab';
 import { SyncRemoteTab } from './components/SyncRemoteTab';
 import { detectBrowserLocale, MESSAGES, type SupportedLocale } from './i18n';
 import type {
+  CapabilitySummary,
+  FolderConflictItem,
+  GlobalConflictItem,
   HistoryFolderEntry,
   HostAppearance,
   LiftProfile,
@@ -57,9 +60,11 @@ type TabKey = 'skills' | 'plugins' | 'mcps' | 'commands' | 'sync' | 'settings';
 export function App() {
   const [locale, setLocale] = useState<SupportedLocale>(() => detectBrowserLocale());
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  const [globalSummary, setGlobalSummary] = useState<CapabilitySummary | undefined>(undefined);
   const [profiles, setProfiles] = useState<LiftProfile[]>([]);
-  const [activeWorkspacePaths, setActiveWorkspacePaths] = useState<string[]>([]);
   const [historyFolders, setHistoryFolders] = useState<HistoryFolderEntry[]>([]);
+  const [globalConflicts, setGlobalConflicts] = useState<GlobalConflictItem[]>([]);
+  const [folderConflicts, setFolderConflicts] = useState<FolderConflictItem[]>([]);
   const [hostAppearance, setHostAppearance] = useState<HostAppearance | undefined>(undefined);
   const [settings, setSettings] = useState<LiftSettings>({
     locale: 'auto',
@@ -76,18 +81,11 @@ export function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
 
-  const prevActiveWorkspaceRef = useRef<string | null>(null);
   const selectedProjectIdRef = useRef<string | null>(null);
   selectedProjectIdRef.current = selectedProjectId;
 
   const selectedProjectObj = projects.find((p) => p.id === selectedProjectId) ?? null;
   const selectedProject = selectedProjectObj?.path || inspectedFolderPath || null;
-  const selectedProjectPaths =
-    selectedProjectObj?.paths && selectedProjectObj.paths.length > 0
-      ? selectedProjectObj.paths
-      : selectedProject
-        ? [selectedProject]
-        : undefined;
   const isPathlessProject = Boolean(selectedProjectObj && !selectedProjectObj.path);
 
   const t = MESSAGES[locale];
@@ -110,24 +108,12 @@ export function App() {
     [],
   );
 
-  const syncActiveConversationProject = useCallback(async () => {
+  const syncProjectsInBackground = useCallback(async () => {
     try {
       const data = await rescanProjects();
       setProjects(data.projects);
+      if (data.globalSummary) setGlobalSummary(data.globalSummary);
       setProfiles(data.profiles);
-      const nextWsPaths =
-        data.activeWorkspacePaths ?? (data.activeWorkspace ? [data.activeWorkspace] : []);
-      setActiveWorkspacePaths(nextWsPaths);
-      const nextActive = data.activeWorkspace ?? null;
-      if (nextActive !== prevActiveWorkspaceRef.current) {
-        prevActiveWorkspaceRef.current = nextActive;
-        const nextId = findCurrentWorkspaceProjectId(data.projects, nextWsPaths, null);
-        const matched = nextId ? data.projects.find((p) => p.id === nextId) : undefined;
-        setSelectedProjectId(nextId);
-        setInspectedFolderPath(null);
-        await loadResources(matched?.path || null, nextId, matched?.paths);
-        return;
-      }
       const currentSelectedId = selectedProjectIdRef.current;
       if (currentSelectedId) {
         const updatedProj = data.projects.find((p) => p.id === currentSelectedId);
@@ -146,7 +132,7 @@ export function App() {
     } catch {
       // ignore silent background sync errors
     }
-  }, [loadResources]);
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -156,29 +142,23 @@ export function App() {
         if (!mounted) return;
         setLocale(init.locale);
         setProjects(init.projects);
+        if (init.globalSummary) setGlobalSummary(init.globalSummary);
         setProfiles(init.profiles);
-        const initWsPaths =
-          init.activeWorkspacePaths ?? (init.activeWorkspace ? [init.activeWorkspace] : []);
-        setActiveWorkspacePaths(initWsPaths);
         if (init.settings) setSettings(init.settings);
         if (init.hostAppearance) setHostAppearance(init.hostAppearance);
         if (init.version) setVersion(init.version);
         if (init.autoUpdateResult?.status === 'updated') {
           showToast(init.autoUpdateResult.message);
+          window.setTimeout(() => window.location.reload(), 1500);
         }
-        const activeWs = init.activeWorkspace ?? null;
-        prevActiveWorkspaceRef.current = activeWs;
-        const exactId = findCurrentWorkspaceProjectId(init.projects, initWsPaths, null);
-        const matchedActive = exactId
-          ? init.projects.find((p) => p.id === exactId)
-          : undefined;
-        const initialProj = init.hasHostWorkspace
-          ? matchedActive ?? null
-          : (matchedActive ?? init.projects[0] ?? null);
-        const initialId = initialProj?.id ?? null;
-        setSelectedProjectId(initialId);
+        setSelectedProjectId(null);
         setInspectedFolderPath(null);
-        await loadResources(initialProj?.path || null, initialId, initialProj?.paths);
+        await loadResources(null, null);
+        fetchHistoryFolders()
+          .then((histRes) => {
+            if (mounted) setHistoryFolders(histRes.folders);
+          })
+          .catch(() => {});
       } catch (err) {
         if (mounted) {
           const msg = err instanceof Error ? err.message : 'Failed to load Lift panel';
@@ -192,7 +172,7 @@ export function App() {
 
     const unsub = subscribeExtensionEvents((event, data) => {
       if (event === 'workspaceChange') {
-        void syncActiveConversationProject();
+        void syncProjectsInBackground();
       } else if (event === 'projectsUpdated' && Array.isArray(data.projects)) {
         setProjects(data.projects as ProjectInfo[]);
       } else if (
@@ -207,7 +187,7 @@ export function App() {
       mounted = false;
       unsub();
     };
-  }, [loadResources, showToast, syncActiveConversationProject]);
+  }, [loadResources, showToast, syncProjectsInBackground]);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -243,19 +223,19 @@ export function App() {
 
   useEffect(() => {
     const handleFocus = () => {
-      void syncActiveConversationProject();
+      void syncProjectsInBackground();
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void syncActiveConversationProject();
+        void syncProjectsInBackground();
       }
     };
 
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void syncActiveConversationProject();
+        void syncProjectsInBackground();
       }
-    }, 3000);
+    }, 5000);
 
     window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
@@ -264,11 +244,13 @@ export function App() {
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [syncActiveConversationProject]);
+  }, [syncProjectsInBackground]);
 
   const handleSelectProject = async (projectId: string | null) => {
     setSelectedProjectId(projectId);
     setInspectedFolderPath(null);
+    setGlobalConflicts([]);
+    setFolderConflicts([]);
     const target = projectId ? projects.find((p) => p.id === projectId) : undefined;
     try {
       await loadResources(target?.path || null, projectId, target?.paths);
@@ -301,12 +283,115 @@ export function App() {
     try {
       const data = await renameProject(id, name);
       setProjects(data.projects);
+      if (data.globalSummary) setGlobalSummary(data.globalSummary);
       if (selectedProjectId === data.renamedId) {
         await loadResources(data.renamedPath || null, data.renamedId);
       }
       showToast(t.toastProjectRenamed);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to rename project', true);
+    }
+  };
+
+  const refreshSelectedProjectResources = async (nextProjects: ProjectInfo[]) => {
+    const currentId = selectedProjectIdRef.current;
+    if (currentId) {
+      const matched = nextProjects.find((p) => p.id === currentId);
+      await loadResources(matched?.path || null, currentId, matched?.paths);
+    } else {
+      await loadResources(inspectedFolderPath, null, inspectedFolderPath ? [inspectedFolderPath] : undefined);
+    }
+  };
+
+  const handleMountFolder = async (id: string, folderPath: string) => {
+    try {
+      const data = await mountProjectFolder(id, folderPath);
+      setProjects(data.projects);
+      if (data.globalSummary) setGlobalSummary(data.globalSummary);
+      if (data.globalConflicts.length > 0) {
+        setGlobalConflicts((prev) => [...prev, ...data.globalConflicts]);
+      }
+      if (data.folderConflicts.length > 0) {
+        setFolderConflicts((prev) => [...prev, ...data.folderConflicts]);
+      }
+      fetchHistoryFolders()
+        .then((res) => setHistoryFolders(res.folders))
+        .catch(() => {});
+      await refreshSelectedProjectResources(data.projects);
+      showToast(t.toastFolderMounted);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to mount folder', true);
+    }
+  };
+
+  const handleUnmountFolder = async (id: string, folderPath: string) => {
+    try {
+      const data = await unmountProjectFolder(id, folderPath);
+      setProjects(data.projects);
+      if (data.globalSummary) setGlobalSummary(data.globalSummary);
+      await refreshSelectedProjectResources(data.projects);
+      showToast(t.toastFolderUnmounted);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to unmount folder', true);
+    }
+  };
+
+  const handlePromoteToGlobal = async (conflict: GlobalConflictItem) => {
+    try {
+      const data = await resolveProjectConflict({
+        action: 'promoteToGlobal',
+        kind: conflict.kind,
+        name: conflict.name,
+        folderPath: conflict.folderPath,
+      });
+      setProjects(data.projects);
+      if (data.globalSummary) setGlobalSummary(data.globalSummary);
+      setGlobalConflicts((prev) =>
+        prev.filter(
+          (c) =>
+            !(
+              c.kind === conflict.kind &&
+              c.name === conflict.name &&
+              c.folderPath === conflict.folderPath
+            ),
+        ),
+      );
+      await refreshSelectedProjectResources(data.projects);
+      showToast(t.toastMovedToGlobal);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to move to global', true);
+    }
+  };
+
+  const handleResolveFolderConflict = async (
+    conflict: FolderConflictItem,
+    keep: 'existing' | 'incoming',
+  ) => {
+    const loser = keep === 'existing' ? conflict.incoming : conflict.existing;
+    try {
+      const data = await resolveProjectConflict({
+        action: 'keepFolder',
+        kind: conflict.kind,
+        name: conflict.name,
+        loser,
+      });
+      setProjects(data.projects);
+      if (data.globalSummary) setGlobalSummary(data.globalSummary);
+      setFolderConflicts((prev) =>
+        prev.filter(
+          (c) =>
+            !(
+              c.kind === conflict.kind &&
+              c.name === conflict.name &&
+              c.existing.folderPath === conflict.existing.folderPath &&
+              c.incoming.folderPath === conflict.incoming.folderPath
+            ),
+        ),
+      );
+      await refreshSelectedProjectResources(data.projects);
+      showToast(t.toastConflictResolved);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to resolve conflict', true);
     }
   };
 
@@ -364,6 +449,7 @@ export function App() {
     setSettings(res.settings);
     if (res.result.status === 'updated') {
       showToast(res.result.message);
+      window.setTimeout(() => window.location.reload(), 1500);
     }
     return res.result;
   };
@@ -382,6 +468,7 @@ export function App() {
         path: skill.path,
       });
       await loadResources(selectedProject, selectedProjectId);
+      void syncProjectsInBackground();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to toggle skill', true);
     }
@@ -402,6 +489,7 @@ export function App() {
         writable: skill.writable,
       });
       await loadResources(selectedProject, selectedProjectId);
+      void syncProjectsInBackground();
       showToast(`${t.toastModeUpdated}: ${skill.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to update skill mode', true);
@@ -420,6 +508,7 @@ export function App() {
         enable: plugin.enabled === false,
       });
       await loadResources(selectedProject, selectedProjectId);
+      void syncProjectsInBackground();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to toggle plugin', true);
     }
@@ -433,6 +522,7 @@ export function App() {
     try {
       await removePlugin({ name: plugin.name, path: plugin.path });
       await loadResources(selectedProject, selectedProjectId);
+      void syncProjectsInBackground();
       showToast(`${t.toastPluginRemoved}: ${plugin.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to remove plugin', true);
@@ -451,6 +541,7 @@ export function App() {
         configPath: mcp.configPath,
       });
       await loadResources(selectedProject, selectedProjectId);
+      void syncProjectsInBackground();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to toggle MCP', true);
     }
@@ -464,6 +555,7 @@ export function App() {
     try {
       await removeMcp({ name: mcp.name, configPath: mcp.configPath });
       await loadResources(selectedProject, selectedProjectId);
+      void syncProjectsInBackground();
       showToast(`${t.toastMcpRemoved}: ${mcp.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to remove MCP', true);
@@ -483,6 +575,7 @@ export function App() {
         project: selectedProject,
       });
       await loadResources(selectedProject, selectedProjectId);
+      void syncProjectsInBackground();
       showToast(toScope === 'project' ? t.toastMovedToProject : t.toastMovedToGlobal);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to move skill', true);
@@ -502,6 +595,7 @@ export function App() {
         project: selectedProject,
       });
       await loadResources(selectedProject, selectedProjectId);
+      void syncProjectsInBackground();
       showToast(toScope === 'project' ? t.toastMovedToProject : t.toastMovedToGlobal);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to move plugin', true);
@@ -522,6 +616,7 @@ export function App() {
         project: selectedProject,
       });
       await loadResources(selectedProject, selectedProjectId);
+      void syncProjectsInBackground();
       showToast(toScope === 'project' ? t.toastMovedToProject : t.toastMovedToGlobal);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to move MCP', true);
@@ -571,14 +666,123 @@ export function App() {
     <div className="panel-layout">
       <Sidebar
         projects={projects}
+        globalSummary={globalSummary}
+        historyFolders={historyFolders}
         selectedProjectId={selectedProjectId}
-        activeWorkspacePaths={activeWorkspacePaths}
         t={t}
         onSelectProject={handleSelectProject}
         onRenameProject={handleRenameProject}
+        onMountFolder={handleMountFolder}
+        onUnmountFolder={handleUnmountFolder}
       />
 
       <main className="panel-main">
+        {globalConflicts.length > 0 && (
+          <div className="context-banner warn" style={{ margin: '8px 12px 0' }}>
+            <div className="context-banner-title" style={{ justifyContent: 'space-between' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+                <span>{t.globalConflictNotice}</span>
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ padding: '2px 5px' }}
+                onClick={() => setGlobalConflicts([])}
+                title={t.cancelBtn}
+              >
+                <X size={11} />
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+              {globalConflicts.map((c) => (
+                <div
+                  key={`${c.kind}:${c.name}:${c.folderPath}`}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span>
+                    <strong>[{c.kind.toUpperCase()}] {c.name}</strong>
+                    {c.folderVersion && (
+                      <span className="card-meta" style={{ marginLeft: 6 }}>
+                        ({c.folderVersion} vs Global {c.globalVersion ?? '—'})
+                      </span>
+                    )}
+                  </span>
+                  {c.newerInFolder && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => void handlePromoteToGlobal(c)}
+                    >
+                      {t.promoteToGlobalBtn}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {folderConflicts.length > 0 && (
+          <div className="context-banner warn" style={{ margin: '8px 12px 0' }}>
+            <div className="context-banner-title">
+              <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+              <span>{t.folderConflictTitle}</span>
+            </div>
+            <div className="context-banner-desc">{t.folderConflictDesc}</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+              {folderConflicts.map((c) => (
+                <div
+                  key={`${c.kind}:${c.name}:${c.existing.folderPath}:${c.incoming.folderPath}`}
+                  className="conflict-card"
+                >
+                  <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                    [{c.kind.toUpperCase()}] {c.name}
+                  </div>
+                  <div className="conflict-options">
+                    <div className="conflict-option">
+                      <div className="card-meta" title={c.existing.folderPath}>
+                        {c.existing.folderPath}
+                      </div>
+                      <div className="card-meta">
+                        {t.versionLabel}: {c.existing.version ?? '—'}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void handleResolveFolderConflict(c, 'existing')}
+                      >
+                        {t.keepExistingBtn}
+                      </button>
+                    </div>
+                    <div className="conflict-option">
+                      <div className="card-meta" title={c.incoming.folderPath}>
+                        {c.incoming.folderPath}
+                      </div>
+                      <div className="card-meta">
+                        {t.versionLabel}: {c.incoming.version ?? '—'}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => void handleResolveFolderConflict(c, 'incoming')}
+                      >
+                        {t.keepIncomingBtn}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {resources?.projectInfo && (
           <div className={`context-banner ${resources.projectInfo.inheritsGlobal ? 'warn' : 'ok'}`}>
             <div className="context-banner-title">

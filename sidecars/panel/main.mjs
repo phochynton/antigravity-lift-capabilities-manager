@@ -21,6 +21,9 @@ const ROUTES = [
   { path: '/api/projects/rescan', method: 'POST' },
   { path: '/api/projects/register', method: 'POST' },
   { path: '/api/projects/rename', method: 'POST' },
+  { path: '/api/projects/mount', method: 'POST' },
+  { path: '/api/projects/unmount', method: 'POST' },
+  { path: '/api/projects/resolve-conflict', method: 'POST' },
   { path: '/api/projects/remove', method: 'POST' },
   { path: '/api/locale', method: 'POST' },
   { path: '/api/settings/get', method: 'POST' },
@@ -62,6 +65,13 @@ for (const route of ROUTES) {
         undefined;
       const payload = data && typeof data === 'object' ? data : {};
       const res = await dispatchApi(route.path, payload, acceptLanguage);
+      const updatedFromApply =
+        route.path === '/api/update/apply' && res.body?.result?.status === 'updated';
+      const updatedFromInit =
+        route.path === '/api/init' && res.body?.autoUpdateResult?.status === 'updated';
+      if (updatedFromApply || updatedFromInit) {
+        setTimeout(() => process.exit(0), 400);
+      }
       return res.body;
     },
     route.method,

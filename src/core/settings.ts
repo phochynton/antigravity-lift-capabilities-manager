@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -16,6 +16,7 @@ export interface LiftSettings {
   autoUpdateWeekly: boolean;
   theme: ThemePreference;
   fontSize: FontSizePreference;
+  recordedHistoryPaths?: string[];
   dismissedHistoryPaths?: string[];
   lastUpdateCheckAt?: string;
   lastUpdateStatus?: 'up-to-date' | 'update-available' | 'updated' | 'error';
@@ -71,12 +72,14 @@ export async function readLiftSettings(liftHome: string): Promise<LiftSettings> 
   try {
     const raw = await readFile(settingsPath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<LiftSettings>;
+    const recordedHistoryPaths = sanitizeDismissedPaths(parsed.recordedHistoryPaths);
     const dismissedHistoryPaths = sanitizeDismissedPaths(parsed.dismissedHistoryPaths);
     return {
       locale: isValidLocalePref(parsed.locale) ? parsed.locale : 'auto',
       autoUpdateWeekly: Boolean(parsed.autoUpdateWeekly),
       theme: isValidThemePref(parsed.theme) ? parsed.theme : 'auto',
       fontSize: isValidFontSizePref(parsed.fontSize) ? parsed.fontSize : 'md',
+      ...(recordedHistoryPaths ? { recordedHistoryPaths } : {}),
       ...(dismissedHistoryPaths ? { dismissedHistoryPaths } : {}),
       lastUpdateCheckAt:
         typeof parsed.lastUpdateCheckAt === 'string' ? parsed.lastUpdateCheckAt : undefined,
@@ -110,6 +113,10 @@ export async function writeLiftSettings(
   patch: Partial<LiftSettings>,
 ): Promise<LiftSettings> {
   const current = await readLiftSettings(liftHome);
+  const nextRecorded =
+    patch.recordedHistoryPaths !== undefined
+      ? sanitizeDismissedPaths(patch.recordedHistoryPaths)
+      : current.recordedHistoryPaths;
   const nextDismissed =
     patch.dismissedHistoryPaths !== undefined
       ? sanitizeDismissedPaths(patch.dismissedHistoryPaths)
@@ -126,6 +133,11 @@ export async function writeLiftSettings(
         ? patch.fontSize
         : current.fontSize,
   };
+  if (nextRecorded) {
+    next.recordedHistoryPaths = nextRecorded;
+  } else {
+    delete next.recordedHistoryPaths;
+  }
   if (nextDismissed) {
     next.dismissedHistoryPaths = nextDismissed;
   } else {
@@ -135,6 +147,54 @@ export async function writeLiftSettings(
   await mkdir(dirname(settingsPath), { recursive: true });
   await writeFile(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
   return next;
+}
+
+export async function recordHistoryFolders(
+  liftHome: string,
+  paths: string[],
+  opts?: { undismiss?: boolean },
+): Promise<LiftSettings> {
+  const current = await readLiftSettings(liftHome);
+  const norm = (p: string) => {
+    let resolved = resolve(p);
+    try {
+      if (existsSync(resolved)) {
+        resolved = realpathSync(resolved);
+      }
+    } catch {
+      // fallback to resolve()
+    }
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  const dismissedSet = new Set((current.dismissedHistoryPaths ?? []).map(norm));
+  const recorded = [...(current.recordedHistoryPaths ?? [])];
+  const recordedSet = new Set(recorded.map(norm));
+  let changed = false;
+  let nextDismissed = current.dismissedHistoryPaths ? [...current.dismissedHistoryPaths] : [];
+
+  for (const raw of paths) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const resolved = resolve(trimmed);
+    const key = norm(resolved);
+    if (opts?.undismiss && dismissedSet.has(key)) {
+      dismissedSet.delete(key);
+      nextDismissed = nextDismissed.filter((p) => norm(p) !== key);
+      changed = true;
+    }
+    if (dismissedSet.has(key)) continue;
+    if (!recordedSet.has(key)) {
+      recordedSet.add(key);
+      recorded.push(resolved);
+      changed = true;
+    }
+  }
+
+  if (!changed) return current;
+  return writeLiftSettings(liftHome, {
+    recordedHistoryPaths: recorded,
+    dismissedHistoryPaths: nextDismissed,
+  });
 }
 
 export interface HostAppearance {

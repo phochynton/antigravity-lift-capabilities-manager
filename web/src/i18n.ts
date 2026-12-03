@@ -168,6 +168,26 @@ export interface Messages {
   quickRunnerDesc: string;
   runnerInputPlaceholder: string;
   runBtn: string;
+  // Project settings & folder mount
+  projectSettingsTitle: string;
+  mountedFoldersLabel: string;
+  noMountedFolders: string;
+  unmountBtn: string;
+  mountUsedFolderLabel: string;
+  mountUsedFolderPlaceholder: string;
+  mountNewFolderLabel: string;
+  mountNewFolderPlaceholder: string;
+  mountBtn: string;
+  toastFolderMounted: string;
+  toastFolderUnmounted: string;
+  globalConflictNotice: string;
+  promoteToGlobalBtn: string;
+  folderConflictTitle: string;
+  folderConflictDesc: string;
+  keepExistingBtn: string;
+  keepIncomingBtn: string;
+  versionLabel: string;
+  toastConflictResolved: string;
 }
 
 export const MESSAGES: Record<SupportedLocale, Messages> = {
@@ -336,6 +356,25 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     quickRunnerDesc: '直接執行 Lift CLI 指令（例如 skill enable ...、plugin install owner/repo、bundle sync）。',
     runnerInputPlaceholder: 'help | status | skill enable <name> | mcp remove <name>',
     runBtn: '執行',
+    projectSettingsTitle: '專案設定',
+    mountedFoldersLabel: '目前掛載資料夾',
+    noMountedFolders: '尚未掛載資料夾',
+    unmountBtn: '卸載',
+    mountUsedFolderLabel: '掛載用過資料夾',
+    mountUsedFolderPlaceholder: '選擇曾使用過的資料夾…',
+    mountNewFolderLabel: '掛載新資料夾',
+    mountNewFolderPlaceholder: '/path/to/folder',
+    mountBtn: '掛載',
+    toastFolderMounted: '已掛載資料夾',
+    toastFolderUnmounted: '已卸載資料夾',
+    globalConflictNotice: '掛載資料夾中有與全域設定衝突的擴充能力，已自動以全域為主並停用資料夾內同名項目：',
+    promoteToGlobalBtn: '移至全域（更新全域版本）',
+    folderConflictTitle: '掛載資料夾擴充能力衝突',
+    folderConflictDesc: '新掛載資料夾與原掛載資料夾有同名擴充能力，請比較版本並選擇要保留哪一個（另一方將停用）：',
+    keepExistingBtn: '保留原資料夾',
+    keepIncomingBtn: '保留新資料夾',
+    versionLabel: '版本',
+    toastConflictResolved: '已解決衝突',
   },
   'zh-CN': {
     brandTitle: 'Antigravity Lift',
@@ -502,6 +541,25 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     quickRunnerDesc: '直接运行 Lift CLI 指令（如 skill enable ...、plugin install owner/repo、bundle sync）。',
     runnerInputPlaceholder: 'help | status | skill enable <name> | mcp remove <name>',
     runBtn: '运行',
+    projectSettingsTitle: '项目设置',
+    mountedFoldersLabel: '当前挂载文件夹',
+    noMountedFolders: '尚未挂载文件夹',
+    unmountBtn: '卸载',
+    mountUsedFolderLabel: '挂载用过的文件夹',
+    mountUsedFolderPlaceholder: '选择曾使用过的文件夹…',
+    mountNewFolderLabel: '挂载新文件夹',
+    mountNewFolderPlaceholder: '/path/to/folder',
+    mountBtn: '挂载',
+    toastFolderMounted: '已挂载文件夹',
+    toastFolderUnmounted: '已卸载文件夹',
+    globalConflictNotice: '挂载文件夹中有与全局设置冲突的扩展能力，已自动以全局为主并停用文件夹内同名项目：',
+    promoteToGlobalBtn: '移至全局（更新全局版本）',
+    folderConflictTitle: '挂载文件夹扩展能力冲突',
+    folderConflictDesc: '新挂载文件夹与原挂载文件夹有同名扩展能力，请比较版本并选择保留哪一个（另一方将停用）：',
+    keepExistingBtn: '保留原文件夹',
+    keepIncomingBtn: '保留新文件夹',
+    versionLabel: '版本',
+    toastConflictResolved: '已解决冲突',
   },
   en: {
     brandTitle: 'Antigravity Lift',
@@ -668,6 +726,25 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     quickRunnerDesc: 'Run Lift CLI-style commands directly (e.g. skill enable ..., plugin install owner/repo, bundle sync).',
     runnerInputPlaceholder: 'help | status | skill enable <name> | mcp remove <name>',
     runBtn: 'Run',
+    projectSettingsTitle: 'Project Settings',
+    mountedFoldersLabel: 'Mounted Folders',
+    noMountedFolders: 'No mounted folders',
+    unmountBtn: 'Unmount',
+    mountUsedFolderLabel: 'Mount Used Folder',
+    mountUsedFolderPlaceholder: 'Select a previously used folder…',
+    mountNewFolderLabel: 'Mount New Folder',
+    mountNewFolderPlaceholder: '/path/to/folder',
+    mountBtn: 'Mount',
+    toastFolderMounted: 'Folder mounted',
+    toastFolderUnmounted: 'Folder unmounted',
+    globalConflictNotice: 'Some capabilities in the mounted folder conflict with Global Scope. Global takes precedence and folder items were disabled:',
+    promoteToGlobalBtn: 'Move to Global (Update Global)',
+    folderConflictTitle: 'Mounted Folder Capability Conflicts',
+    folderConflictDesc: 'The newly mounted folder shares capability names with an existing mounted folder. Compare versions and choose which one to keep (the other will be disabled):',
+    keepExistingBtn: 'Keep Existing',
+    keepIncomingBtn: 'Keep New',
+    versionLabel: 'Version',
+    toastConflictResolved: 'Conflict resolved',
   },
 };
 

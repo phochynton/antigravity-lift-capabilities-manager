@@ -8,6 +8,7 @@ import type {
   ThemePreference,
   UpdateCheckResult,
 } from '../types';
+import { CapabilityBadges } from './CapabilityBadges';
 
 interface SettingsTabProps {
   settings: LiftSettings;
@@ -188,8 +189,11 @@ export function SettingsTab({
                 }}
               >
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <div className="nav-item-text" style={{ fontSize: '0.9em', fontWeight: 500 }}>
-                    {folder.name}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span className="nav-item-text" style={{ fontSize: '0.9em', fontWeight: 500 }}>
+                      {folder.name}
+                    </span>
+                    <CapabilityBadges summary={folder.summary} />
                   </div>
                   <div className="card-meta nav-item-text" title={folder.path}>
                     {folder.path}

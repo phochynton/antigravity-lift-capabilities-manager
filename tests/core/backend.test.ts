@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dispatchApi } from '../../sidecars/panel/src/backend.js';
@@ -323,5 +323,269 @@ describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)
     for (const r of mainRoutes) {
       expect(backendRoutes.has(r), `backend.ts missing handler for ${r}`).toBe(true);
     }
+  });
+
+  it('records used folders, computes global/project/folder summaries, mounts/unmounts folders, and resolves global & folder conflicts', async () => {
+    const { root, geminiHome, configProjects } = setupIsolatedEnv();
+    const folderA = join(root, 'folder-a');
+    const folderB = join(root, 'folder-b');
+    mkdirSync(join(folderA, '.agents', 'skills', 'shared-skill'), { recursive: true });
+    mkdirSync(join(folderA, '.agents', 'skills', 'folder-only-skill'), { recursive: true });
+    mkdirSync(join(folderB, '.agents', 'skills', 'shared-skill'), { recursive: true });
+    mkdirSync(join(folderB, '.agents', 'skills', 'folder-only-skill'), { recursive: true });
+    mkdirSync(join(geminiHome, 'config', 'skills', 'shared-skill'), { recursive: true });
+
+    // Global shared-skill v1.0.0
+    writeFileSync(
+      join(geminiHome, 'config', 'skills', 'shared-skill', 'SKILL.md'),
+      '---\nname: shared-skill\nversion: 1.0.0\n---\nGlobal skill',
+      'utf8',
+    );
+    // Folder A: shared-skill v1.0.0, folder-only-skill v1.0.0
+    writeFileSync(
+      join(folderA, '.agents', 'skills', 'shared-skill', 'SKILL.md'),
+      '---\nname: shared-skill\nversion: 1.0.0\n---\nFolder A',
+      'utf8',
+    );
+    writeFileSync(
+      join(folderA, '.agents', 'skills', 'folder-only-skill', 'SKILL.md'),
+      '---\nname: folder-only-skill\nversion: 1.0.0\n---\nFolder A only',
+      'utf8',
+    );
+    // Folder B: shared-skill v2.0.0 (newer than Global!), folder-only-skill v2.0.0 (conflicts with Folder A)
+    writeFileSync(
+      join(folderB, '.agents', 'skills', 'shared-skill', 'SKILL.md'),
+      '---\nname: shared-skill\nversion: 2.0.0\n---\nFolder B newer',
+      'utf8',
+    );
+    writeFileSync(
+      join(folderB, '.agents', 'skills', 'folder-only-skill', 'SKILL.md'),
+      '---\nname: folder-only-skill\nversion: 2.0.0\n---\nFolder B newer only',
+      'utf8',
+    );
+
+    const projJsonPath = join(configProjects, 'proj-mount.json');
+    writeFileSync(
+      projJsonPath,
+      JSON.stringify(
+        {
+          id: 'proj-mount',
+          name: 'Mount Test',
+          projectResources: { resources: [{ folderUri: `file://${folderA}` }] },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    // /api/init records activeWorkspace (folderB) & project folders (folderA) and returns summaries
+    const initRes = await dispatchApi('/api/init', {
+      hasHostWorkspace: true,
+      workspaceUris: [folderB],
+    });
+    expect(initRes.status).toBe(200);
+    const initBody = initRes.body as {
+      globalSummary: { skillCount: number; pluginCount: number; mcpCount: number; windowPercent: number };
+      projects: Array<{
+        id: string;
+        summary: { skillCount: number };
+        folderSummaries: Record<string, { skillCount: number }>;
+      }>;
+    };
+    expect(initBody.globalSummary.skillCount).toBe(1);
+    const proj = initBody.projects.find((p) => p.id === 'proj-mount');
+    expect(proj?.summary.skillCount).toBeGreaterThanOrEqual(2);
+    expect(proj?.folderSummaries[folderA]?.skillCount).toBe(2);
+
+    // /api/history/list includes both folderA and folderB with summaries
+    const histRes = await dispatchApi('/api/history/list', {});
+    expect(histRes.status).toBe(200);
+    const histBody = histRes.body as {
+      folders: Array<{ path: string; summary: { skillCount: number } }>;
+    };
+    expect(histBody.folders.some((f) => f.path === folderB && f.summary.skillCount === 2)).toBe(true);
+
+    // Mount folderB onto proj-mount -> detects globalConflict (shared-skill v2.0.0 > v1.0.0) & folderConflict (folder-only-skill)
+    const mountRes = await dispatchApi('/api/projects/mount', {
+      id: 'proj-mount',
+      folderPath: folderB,
+    });
+    expect(mountRes.status).toBe(200);
+    const mountBody = mountRes.body as {
+      globalConflicts: Array<{ name: string; newerInFolder: boolean; folderVersion?: string; globalVersion?: string }>;
+      folderConflicts: Array<{
+        kind: 'skill' | 'plugin' | 'mcp';
+        name: string;
+        existing: { folderPath: string; itemPath: string; version?: string };
+        incoming: { folderPath: string; itemPath: string; version?: string };
+      }>;
+    };
+    expect(mountBody.globalConflicts).toHaveLength(1);
+    expect(mountBody.globalConflicts[0]).toMatchObject({
+      name: 'shared-skill',
+      newerInFolder: true,
+      folderVersion: '2.0.0',
+      globalVersion: '1.0.0',
+    });
+    // shared-skill in folderB was disabled in favor of Global
+    expect(existsSync(join(folderB, '.agents', 'skills', 'shared-skill'))).toBe(false);
+    expect(existsSync(join(folderB, '.agents', 'disabled-skills', 'shared-skill'))).toBe(true);
+
+    expect(mountBody.folderConflicts).toHaveLength(1);
+    expect(mountBody.folderConflicts[0]).toMatchObject({
+      kind: 'skill',
+      name: 'folder-only-skill',
+      existing: { folderPath: folderA, version: '1.0.0' },
+      incoming: { folderPath: folderB, version: '2.0.0' },
+    });
+
+    // Promote newer shared-skill from folderB to Global
+    const promoteRes = await dispatchApi('/api/projects/resolve-conflict', {
+      action: 'promoteToGlobal',
+      kind: 'skill',
+      name: 'shared-skill',
+      folderPath: folderB,
+    });
+    expect(promoteRes.status).toBe(200);
+    const globalSkillMd = readFileSync(
+      join(geminiHome, 'config', 'skills', 'shared-skill', 'SKILL.md'),
+      'utf8',
+    );
+    expect(globalSkillMd).toContain('version: 2.0.0');
+
+    // Keep incoming (folderB) for folder-only-skill -> disables folderA's copy
+    const keepRes = await dispatchApi('/api/projects/resolve-conflict', {
+      action: 'keepFolder',
+      kind: 'skill',
+      name: 'folder-only-skill',
+      loser: mountBody.folderConflicts[0].existing,
+    });
+    expect(keepRes.status).toBe(200);
+    expect(existsSync(join(folderA, '.agents', 'skills', 'folder-only-skill'))).toBe(false);
+    expect(existsSync(join(folderA, '.agents', 'disabled-skills', 'folder-only-skill'))).toBe(true);
+    expect(existsSync(join(folderB, '.agents', 'skills', 'folder-only-skill'))).toBe(true);
+
+    // Unmount folderB
+    const unmountRes = await dispatchApi('/api/projects/unmount', {
+      id: 'proj-mount',
+      folderPath: folderB,
+    });
+    expect(unmountRes.status).toBe(200);
+    const savedProj = JSON.parse(readFileSync(projJsonPath, 'utf8')) as {
+      projectResources: { resources: Array<{ folderUri?: string }> };
+    };
+    expect(savedProj.projectResources.resources).toHaveLength(1);
+  });
+
+  it('handles conflicting plugin+MCP on mount without crashing, rejects traversal & /opt/antigravity, and inspects recordedHistoryPaths folders', async () => {
+    const { root, geminiHome, configProjects } = setupIsolatedEnv();
+    const folderA = join(root, 'proj-a');
+    const folderB = join(root, 'proj-b');
+    const recordedOnly = join(root, 'recorded-only-folder');
+    mkdirSync(join(folderA, '.agents', 'plugins', 'dup-plugin'), { recursive: true });
+    mkdirSync(join(folderB, '.agents', 'plugins', 'dup-plugin'), { recursive: true });
+    mkdirSync(join(recordedOnly, '.agents', 'skills', 'rec-skill'), { recursive: true });
+    mkdirSync(join(geminiHome, 'config', 'plugins', 'dup-plugin'), { recursive: true });
+
+    // Global plugin + bundled MCP
+    writeFileSync(
+      join(geminiHome, 'config', 'plugins', 'dup-plugin', 'plugin.json'),
+      JSON.stringify({ name: 'dup-plugin', version: '1.0.0' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(geminiHome, 'config', 'plugins', 'dup-plugin', 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { dupMcp: { command: 'node', args: ['a.js'] } } }),
+      'utf8',
+    );
+
+    // Incoming folderB has same plugin + same bundled MCP (v2.0.0)
+    writeFileSync(
+      join(folderB, '.agents', 'plugins', 'dup-plugin', 'plugin.json'),
+      JSON.stringify({ name: 'dup-plugin', version: '2.0.0' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(folderB, '.agents', 'plugins', 'dup-plugin', 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { dupMcp: { command: 'node', args: ['b.js'] } } }),
+      'utf8',
+    );
+
+    // Recorded-only folder has a skill
+    writeFileSync(
+      join(recordedOnly, '.agents', 'skills', 'rec-skill', 'SKILL.md'),
+      '---\nname: rec-skill\n---\nRecorded only',
+      'utf8',
+    );
+
+    const projJsonPath = join(configProjects, 'proj-plugin.json');
+    writeFileSync(
+      projJsonPath,
+      JSON.stringify(
+        {
+          id: 'proj-plugin',
+          name: 'Plugin Conflict Test',
+          projectResources: { resources: [{ folderUri: `file://${folderA}` }] },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    // Record recordedOnly via /api/init activeWorkspace, then inspect it via /api/resources
+    const initRes = await dispatchApi('/api/init', {
+      hasHostWorkspace: true,
+      workspaceUris: [recordedOnly],
+    });
+    expect(initRes.status).toBe(200);
+
+    const inspectRes = await dispatchApi('/api/resources', {
+      project: recordedOnly,
+      projectId: null,
+      projectPaths: [recordedOnly],
+    });
+    expect(inspectRes.status).toBe(200);
+    const inspectBody = inspectRes.body as { skills: Array<{ name: string }> };
+    expect(inspectBody.skills.some((s) => s.name === 'rec-skill')).toBe(true);
+
+    // Mount folderB -> dup-plugin conflicts with Global, disabled cleanly without crashing on dupMcp
+    const mountRes = await dispatchApi('/api/projects/mount', {
+      id: 'proj-plugin',
+      folderPath: folderB,
+    });
+    expect(mountRes.status).toBe(200);
+    const mountBody = mountRes.body as {
+      globalConflicts: Array<{ kind: string; name: string; newerInFolder: boolean }>;
+      folderConflicts: Array<{ kind: string; name: string }>;
+    };
+    expect(mountBody.globalConflicts.some((c) => c.kind === 'plugin' && c.name === 'dup-plugin' && c.newerInFolder)).toBe(true);
+    expect(mountBody.folderConflicts.some((c) => c.kind === 'mcp' && c.name === 'dupMcp')).toBe(false);
+
+    // Reject /opt/antigravity mount
+    const optMount = await dispatchApi('/api/projects/mount', {
+      id: 'proj-plugin',
+      folderPath: '/opt/antigravity/plugins',
+    });
+    expect(optMount.status).toBe(400);
+
+    // Reject path traversal in resolve-conflict plugin promoteToGlobal
+    const traversalRes = await dispatchApi('/api/projects/resolve-conflict', {
+      action: 'promoteToGlobal',
+      kind: 'plugin',
+      name: '../skills',
+      folderPath: folderB,
+    });
+    expect(traversalRes.status).toBe(500);
+
+    // Reject invalid MCP configPath in resolve-conflict keepFolder
+    const badMcpRes = await dispatchApi('/api/projects/resolve-conflict', {
+      action: 'keepFolder',
+      kind: 'mcp',
+      name: 'dupMcp',
+      loser: { folderPath: folderB, configPath: '/etc/passwd' },
+    });
+    expect(badMcpRes.status).toBe(400);
   });
 });

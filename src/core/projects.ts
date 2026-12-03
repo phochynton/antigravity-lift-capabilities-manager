@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 export function normalizePath(targetPath: string): string {
   const trimmed = targetPath.trim();
@@ -521,6 +522,165 @@ export async function renameAntigravityProjectJson(
   };
 }
 
+export async function mountFolderToAntigravityProjectJson(
+  geminiHome: string,
+  projectId: string,
+  folderPath: string,
+): Promise<{ id: string; folderPath: string; paths: string[]; alreadyMounted: boolean }> {
+  const trimmedId = projectId.trim();
+  const trimmedFolder = folderPath.trim();
+  if (!trimmedId) {
+    throw new Error('Missing project id');
+  }
+  if (!trimmedFolder) {
+    throw new Error('Folder path cannot be empty');
+  }
+  const resolvedFolder = resolve(trimmedFolder);
+  if (resolvedFolder === '/opt/antigravity' || resolvedFolder.startsWith('/opt/antigravity/')) {
+    throw new Error('Cannot mount read-only system directory (/opt/antigravity)');
+  }
+  if (!(await isDir(resolvedFolder))) {
+    throw new Error(`Folder does not exist: ${resolvedFolder}`);
+  }
+
+  const configDir = getAntigravityProjectConfigDir(geminiHome);
+  const configs = await readAntigravityProjectConfigs(configDir);
+  const target = configs.find((c) => c.id === trimmedId);
+  if (!target) {
+    throw new Error(`Project config JSON not found for id: ${trimmedId}`);
+  }
+
+  const raw = await readFile(target.configJsonPath, 'utf8');
+  const parsed = JSON.parse(raw) as {
+    projectResources?: {
+      resources?: Array<{
+        folderUri?: string;
+        gitFolder?: { folderUri?: string };
+      }>;
+    };
+    [key: string]: unknown;
+  };
+
+  if (!parsed.projectResources || typeof parsed.projectResources !== 'object') {
+    parsed.projectResources = { resources: [] };
+  }
+  if (!Array.isArray(parsed.projectResources.resources)) {
+    parsed.projectResources.resources = [];
+  }
+
+  const existingPaths = extractFolderPathsFromConfig(parsed);
+  const targetKey = normalizePath(resolvedFolder);
+  const alreadyMounted = existingPaths.some((p) => normalizePath(p) === targetKey);
+
+  if (!alreadyMounted) {
+    parsed.projectResources.resources.push({
+      folderUri: pathToFileURL(resolvedFolder).href,
+    });
+    const indent = detectJsonIndent(raw);
+    const trailingNewline = raw.endsWith('\n') ? '\n' : '';
+    const nextRaw = JSON.stringify(parsed, null, indent) + trailingNewline;
+    const tmpPath = `${target.configJsonPath}.tmp.${process.pid}.${Date.now()}`;
+    await writeFile(tmpPath, nextRaw, 'utf8');
+    await rename(tmpPath, target.configJsonPath);
+  }
+
+  return {
+    id: target.id,
+    folderPath: resolvedFolder,
+    paths: extractFolderPathsFromConfig(parsed),
+    alreadyMounted,
+  };
+}
+
+export async function unmountFolderFromAntigravityProjectJson(
+  geminiHome: string,
+  projectId: string,
+  folderPath: string,
+): Promise<{ id: string; folderPath: string; paths: string[] }> {
+  const trimmedId = projectId.trim();
+  const trimmedFolder = folderPath.trim();
+  if (!trimmedId) {
+    throw new Error('Missing project id');
+  }
+  if (!trimmedFolder) {
+    throw new Error('Folder path cannot be empty');
+  }
+  const resolvedFolder = resolve(trimmedFolder);
+  const targetKey = normalizePath(resolvedFolder);
+
+  const configDir = getAntigravityProjectConfigDir(geminiHome);
+  const configs = await readAntigravityProjectConfigs(configDir);
+  const target = configs.find((c) => c.id === trimmedId);
+  if (!target) {
+    throw new Error(`Project config JSON not found for id: ${trimmedId}`);
+  }
+
+  const raw = await readFile(target.configJsonPath, 'utf8');
+  const parsed = JSON.parse(raw) as {
+    projectResources?: {
+      resources?: Array<{
+        folderUri?: string;
+        gitFolder?: { folderUri?: string };
+      }>;
+    };
+    [key: string]: unknown;
+  };
+
+  const resources = parsed.projectResources?.resources;
+  if (Array.isArray(resources)) {
+    parsed.projectResources!.resources = resources.filter((item) => {
+      const rawUri =
+        typeof item?.gitFolder?.folderUri === 'string'
+          ? item.gitFolder.folderUri
+          : typeof item?.folderUri === 'string'
+            ? item.folderUri
+            : '';
+      if (!rawUri) return true;
+      const localPath = uriToLocalPath(rawUri);
+      if (!localPath) return true;
+      return normalizePath(resolve(localPath)) !== targetKey;
+    });
+
+    const indent = detectJsonIndent(raw);
+    const trailingNewline = raw.endsWith('\n') ? '\n' : '';
+    const nextRaw = JSON.stringify(parsed, null, indent) + trailingNewline;
+    const tmpPath = `${target.configJsonPath}.tmp.${process.pid}.${Date.now()}`;
+    await writeFile(tmpPath, nextRaw, 'utf8');
+    await rename(tmpPath, target.configJsonPath);
+  }
+
+  return {
+    id: target.id,
+    folderPath: resolvedFolder,
+    paths: extractFolderPathsFromConfig(parsed),
+  };
+}
+
+export function compareVersions(a?: string, b?: string): number {
+  if (!a && !b) return 0;
+  if (a && !b) return 1;
+  if (!a && b) return -1;
+  const parse = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, '')
+      .split(/[.-]/)
+      .map((part) => {
+        const n = Number.parseInt(part, 10);
+        return Number.isNaN(n) ? 0 : n;
+      });
+  const pa = parse(a!);
+  const pb = parse(b!);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
 export type WorkspaceRelation = 'current' | 'same' | 'superset' | 'subset' | 'none';
 
 export function computeWorkspaceRelation(
@@ -589,6 +749,7 @@ export interface HistoryFolderEntry {
 export async function listAntigravityHistoryFolders(opts?: {
   storageDirs?: string[];
   dismissedPaths?: string[];
+  recordedPaths?: string[];
 }): Promise<HistoryFolderEntry[]> {
   const entries = await readAntigravityRecentProjectEntries(
     opts?.storageDirs ?? getAntigravityStorageDirs(),
@@ -596,10 +757,25 @@ export async function listAntigravityHistoryFolders(opts?: {
   const dismissedSet = new Set(
     (opts?.dismissedPaths ?? []).map((p) => normalizePath(p)).filter(Boolean),
   );
+  const seenKeys = new Set<string>();
   const results: HistoryFolderEntry[] = [];
+
+  for (const recorded of opts?.recordedPaths ?? []) {
+    const resolved = resolve(recorded);
+    const key = normalizePath(resolved);
+    if (!key || dismissedSet.has(key) || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    results.push({
+      path: resolved,
+      name: basename(resolved) || resolved,
+      exists: existsSync(resolved),
+    });
+  }
+
   for (const entry of entries) {
     const key = normalizePath(entry.path);
-    if (dismissedSet.has(key)) continue;
+    if (!key || dismissedSet.has(key) || seenKeys.has(key)) continue;
+    seenKeys.add(key);
     results.push({
       path: entry.path,
       name: entry.label?.trim() || basename(entry.path) || entry.path,

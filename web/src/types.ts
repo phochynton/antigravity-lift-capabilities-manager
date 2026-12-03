@@ -3,6 +3,32 @@ export type McpTransport = 'stdio' | 'sse' | 'http' | 'streamable-http';
 export type SkillInvocationMode = 'auto' | 'manual' | 'builtin';
 export type SkillOrigin = 'project' | 'global' | 'builtin' | 'plugin' | 'workflow';
 
+export interface CapabilitySummary {
+  skillCount: number;
+  pluginCount: number;
+  mcpCount: number;
+  totalTokens: number;
+  windowPercent: number;
+}
+
+export interface GlobalConflictItem {
+  kind: 'skill' | 'plugin' | 'mcp';
+  name: string;
+  folderPath: string;
+  itemPath: string;
+  configPath?: string;
+  folderVersion?: string;
+  globalVersion?: string;
+  newerInFolder: boolean;
+}
+
+export interface FolderConflictItem {
+  kind: 'skill' | 'plugin' | 'mcp';
+  name: string;
+  existing: { folderPath: string; itemPath: string; configPath?: string; version?: string };
+  incoming: { folderPath: string; itemPath: string; configPath?: string; version?: string };
+}
+
 export interface ProjectInfo {
   id: string;
   path: string;
@@ -14,6 +40,8 @@ export interface ProjectInfo {
   source: 'workspace' | 'antigravity' | 'registered';
   configJsonPath?: string;
   isScheduled?: boolean;
+  summary?: CapabilitySummary;
+  folderSummaries?: Record<string, CapabilitySummary>;
 }
 
 export interface SkillResource {
@@ -171,6 +199,7 @@ export interface HistoryFolderEntry {
   path: string;
   name: string;
   exists: boolean;
+  summary?: CapabilitySummary;
 }
 
 export interface UpdateCheckResult {

@@ -28,6 +28,7 @@ npm run build     # Compile TypeScript, build web UI into sidecars/panel/, and b
    - **MCP Servers**: Global `~/.gemini/config/mcp_config.json` (+ `LIFT_MCP_CONFIG`) & active Global plugin `mcp_config.json`s; Project `<project>/.agents/plugins/*/mcp_config.json` only (auto-create/reuse `local-mcps/` on Global → Project move; remove empty `local-mcps/` on Project → Global move).
 7. **Sidecar Route Parity**: Keep `sidecars/panel/main.mjs` `ROUTES` in strict 1:1 sync with `sidecars/panel/src/backend.ts` handlers (verified by `tests/core/backend.test.ts`).
 8. **SkillsTab Switch Semantics**: Header switch toggles `auto` (yellow, left) ↔ `manual` (green, right) when `canSwitchMode`; enable/disable lives in expanded `card-actions`.
+9. **Keep Rules & Docs in Sync**: Whenever modifying code, always review whether `AGENTS.md` (and `ARCHITECTURE.md`, `GLOSSARY.md`, `README.md` if affected) needs rule updates—update outdated rules or add new invariants/conventions as needed so project rules stay accurate.
 
 ## Branching & Release Workflow
 

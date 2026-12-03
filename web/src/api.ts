@@ -1,6 +1,9 @@
 import type { SupportedLocale } from './i18n';
 import type {
   BundleManifest,
+  CapabilitySummary,
+  FolderConflictItem,
+  GlobalConflictItem,
   HistoryFolderEntry,
   HostAppearance,
   LiftProfile,
@@ -118,6 +121,7 @@ async function getHostWorkspaceContext(): Promise<{
 export async function fetchInitState(): Promise<{
   locale: SupportedLocale;
   projects: ProjectInfo[];
+  globalSummary?: CapabilitySummary;
   profiles: LiftProfile[];
   activeWorkspace: string | null;
   activeWorkspacePaths?: string[];
@@ -133,6 +137,7 @@ export async function fetchInitState(): Promise<{
 
 export async function rescanProjects(): Promise<{
   projects: ProjectInfo[];
+  globalSummary?: CapabilitySummary;
   profiles: LiftProfile[];
   activeWorkspace?: string | null;
   activeWorkspacePaths?: string[];
@@ -144,7 +149,7 @@ export async function rescanProjects(): Promise<{
 
 export async function registerProject(
   path: string,
-): Promise<{ projects: ProjectInfo[]; registeredPath: string }> {
+): Promise<{ projects: ProjectInfo[]; globalSummary?: CapabilitySummary; registeredPath: string }> {
   const ctx = await getHostWorkspaceContext();
   return postApi('/api/projects/register', { path, ...ctx });
 }
@@ -152,14 +157,66 @@ export async function registerProject(
 export async function renameProject(
   id: string,
   name: string,
-): Promise<{ projects: ProjectInfo[]; renamedId: string; renamedPath: string }> {
+): Promise<{
+  projects: ProjectInfo[];
+  globalSummary?: CapabilitySummary;
+  renamedId: string;
+  renamedPath: string;
+}> {
   const ctx = await getHostWorkspaceContext();
   return postApi('/api/projects/rename', { id, name, ...ctx });
 }
 
+export async function mountProjectFolder(
+  id: string,
+  folderPath: string,
+): Promise<{
+  projects: ProjectInfo[];
+  globalSummary?: CapabilitySummary;
+  mountedPath: string;
+  alreadyMounted: boolean;
+  globalConflicts: GlobalConflictItem[];
+  folderConflicts: FolderConflictItem[];
+}> {
+  const ctx = await getHostWorkspaceContext();
+  return postApi('/api/projects/mount', { id, folderPath, ...ctx });
+}
+
+export async function unmountProjectFolder(
+  id: string,
+  folderPath: string,
+): Promise<{
+  projects: ProjectInfo[];
+  globalSummary?: CapabilitySummary;
+  unmountedPath: string;
+}> {
+  const ctx = await getHostWorkspaceContext();
+  return postApi('/api/projects/unmount', { id, folderPath, ...ctx });
+}
+
+export async function resolveProjectConflict(params: {
+  action: 'promoteToGlobal' | 'keepFolder';
+  kind: 'skill' | 'plugin' | 'mcp';
+  name: string;
+  folderPath?: string;
+  loser?: { folderPath: string; itemPath: string; configPath?: string };
+}): Promise<{
+  ok: boolean;
+  projects: ProjectInfo[];
+  globalSummary?: CapabilitySummary;
+}> {
+  const ctx = await getHostWorkspaceContext();
+  return postApi('/api/projects/resolve-conflict', { ...params, ...ctx });
+}
+
 export async function removeProject(
   path: string,
-): Promise<{ projects: ProjectInfo[]; removedPath: string; activeWorkspace?: string | null }> {
+): Promise<{
+  projects: ProjectInfo[];
+  globalSummary?: CapabilitySummary;
+  removedPath: string;
+  activeWorkspace?: string | null;
+}> {
   const ctx = await getHostWorkspaceContext();
   return postApi('/api/projects/remove', { path, ...ctx });
 }

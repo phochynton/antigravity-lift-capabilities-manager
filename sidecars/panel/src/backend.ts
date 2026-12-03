@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,15 +38,19 @@ import {
   togglePlugin,
 } from '../../../src/core/plugins.js';
 import {
+  compareVersions,
   getAntigravityProjectConfigDir,
   inspectProjectConfig,
   listAntigravityHistoryFolders,
+  mountFolderToAntigravityProjectJson,
   normalizePath,
   readAntigravityProjectConfigs,
   readAntigravityRecentProjectEntries,
   renameAntigravityProjectJson,
   scanLocalProjects,
+  unmountFolderFromAntigravityProjectJson,
   uriToLocalPath,
+  type ProjectInfo,
 } from '../../../src/core/projects.js';
 import {
   applyPluginUpdate,
@@ -55,6 +59,7 @@ import {
   readHostAppearance,
   readLiftSettings,
   readPluginVersion,
+  recordHistoryFolders,
   writeLiftSettings,
 } from '../../../src/core/settings.js';
 import {
@@ -345,6 +350,234 @@ function parseWorkspaceHints(payload?: Record<string, unknown>): string[] {
   return isSafeProjectCwd(cwd) ? [resolve(cwd)] : [];
 }
 
+export interface CapabilitySummary {
+  skillCount: number;
+  pluginCount: number;
+  mcpCount: number;
+  totalTokens: number;
+  windowPercent: number;
+}
+
+async function extractSkillVersion(skillPath: string): Promise<string | undefined> {
+  try {
+    const mdPath = skillPath.endsWith('.md') ? skillPath : join(skillPath, 'SKILL.md');
+    const content = await readFile(mdPath, 'utf8');
+    const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    if (!fmMatch) return undefined;
+    const verMatch = fmMatch[1].match(/^\s*version\s*:\s*["']?([^"'\r\n]+)["']?/m);
+    return verMatch?.[1]?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function computeScopeSummary(
+  paths: ReturnType<typeof getEnvPaths>,
+  projectDirs: string[],
+  includeGlobal: boolean,
+): Promise<CapabilitySummary> {
+  const dirsForScan = projectDirs.length > 0 ? projectDirs : [undefined];
+  const pluginRootSet = new Set<string>();
+  const pluginRoots: string[] = [];
+
+  for (const dir of dirsForScan) {
+    if (includeGlobal) {
+      const roots = await resolvePluginRoots({
+        geminiHome: paths.geminiHome,
+        projectDir: dir,
+        envPluginsRoot: process.env.LIFT_PLUGINS_ROOT,
+      });
+      for (const r of roots) {
+        const resolved = resolve(r);
+        if (resolved.startsWith('/opt/antigravity/')) continue;
+        const norm = normalizePath(resolved);
+        if (!pluginRootSet.has(norm)) {
+          pluginRootSet.add(norm);
+          pluginRoots.push(resolved);
+        }
+      }
+    } else if (dir) {
+      const pRoot = resolve(dir, '.agents', 'plugins');
+      const norm = normalizePath(pRoot);
+      if (!pluginRootSet.has(norm)) {
+        pluginRootSet.add(norm);
+        pluginRoots.push(pRoot);
+      }
+    }
+  }
+
+  const scannedPlugins = await scanPluginsFromRoots(pluginRoots);
+  const activePlugins: typeof scannedPlugins = [];
+  const seenPluginKeys = new Set<string>();
+  for (const p of scannedPlugins) {
+    const key = normalizePath(p.path);
+    if (!seenPluginKeys.has(key)) {
+      seenPluginKeys.add(key);
+      activePlugins.push(p);
+    }
+  }
+
+  const mcpPathSet = new Set<string>();
+  const mcpPaths: string[] = [];
+  const addMcpPath = (p: string) => {
+    const norm = normalizePath(p);
+    if (!mcpPathSet.has(norm)) {
+      mcpPathSet.add(norm);
+      mcpPaths.push(p);
+    }
+  };
+  if (includeGlobal) {
+    for (const dir of dirsForScan) {
+      for (const p of resolveMcpConfigPaths(paths.geminiHome, dir, process.env.LIFT_MCP_CONFIG)) {
+        addMcpPath(p);
+      }
+    }
+    addMcpPath(paths.mcpConfigPath);
+  }
+  for (const plugin of activePlugins) {
+    addMcpPath(join(plugin.path, 'mcp_config.json'));
+  }
+
+  const [activeSkillsBatches, activeMcps] = await Promise.all([
+    Promise.all(
+      dirsForScan.map(async (dir) => {
+        if (includeGlobal) {
+          return listAllCallableSkills({
+            projectDir: dir,
+            geminiHome: paths.geminiHome,
+            agentsHome: paths.agentsHome,
+            builtinSkillsRoot: paths.builtinSkillsRoot,
+            pluginsRoots: pluginRoots,
+            includeSystem: false,
+          });
+        }
+        if (!dir) return [];
+        const all = await listAllCallableSkills({
+          projectDir: dir,
+          geminiHome: join(dir, '.nonexistent-gemini-home'),
+          agentsHome: join(dir, '.nonexistent-agents-home'),
+          builtinSkillsRoot: join(dir, '.nonexistent-builtin'),
+          pluginsRoots: pluginRoots,
+          includeSystem: false,
+        });
+        const resolvedDir = resolve(dir);
+        return all.filter(
+          (s) =>
+            resolve(s.path) === resolvedDir ||
+            resolve(s.path).startsWith(`${resolvedDir}/`) ||
+            resolve(s.path).startsWith(`${resolvedDir}\\`),
+        );
+      }),
+    ),
+    readMergedMcpConfigWithSource(mcpPaths),
+  ]);
+
+  const activeSkills: Array<(typeof activeSkillsBatches)[number][number] & { enabled: boolean; expandedTokens?: number }> = [];
+  const seenSkillKeys = new Set<string>();
+  for (const batch of activeSkillsBatches) {
+    for (const s of batch) {
+      const key = `${s.scope}:${normalizePath(s.path)}`;
+      if (!seenSkillKeys.has(key)) {
+        seenSkillKeys.add(key);
+        activeSkills.push({ ...s, enabled: true });
+      }
+    }
+  }
+
+  const rawMcps = Object.entries(activeMcps).map(([name, entry]) => ({
+    name,
+    scope: 'project' as ResourceScope,
+    transport: inferTransport(entry.server),
+    command: entry.server.command,
+    args: entry.server.args,
+    url: entry.server.url ?? entry.server.serverUrl,
+    configPath: entry.configPath,
+    envKeys: [],
+    maskedEnv: {},
+    enabled: true,
+  }));
+
+  const budget = buildContextBudget({
+    skills: activeSkills,
+    mcps: rawMcps,
+  });
+
+  return {
+    skillCount: activeSkills.length,
+    pluginCount: activePlugins.length,
+    mcpCount: rawMcps.length,
+    totalTokens: budget.totalTokens,
+    windowPercent: budget.windowPercent,
+  };
+}
+
+async function enrichProjectsWithSummaries(
+  paths: ReturnType<typeof getEnvPaths>,
+  projects: ProjectInfo[],
+): Promise<{
+  projects: Array<ProjectInfo & { summary: CapabilitySummary; folderSummaries: Record<string, CapabilitySummary> }>;
+  globalSummary: CapabilitySummary;
+}> {
+  const folderSet = new Set<string>();
+  for (const p of projects) {
+    for (const dir of p.paths) {
+      if (dir && existsSync(dir)) folderSet.add(dir);
+    }
+  }
+  const folderEntries = await Promise.all(
+    Array.from(folderSet).map(async (dir) => [dir, await computeScopeSummary(paths, [dir], false)] as const),
+  );
+  const folderMap = new Map<string, CapabilitySummary>(folderEntries);
+
+  const [globalSummary, enrichedProjects] = await Promise.all([
+    computeScopeSummary(paths, [], true),
+    Promise.all(
+      projects.map(async (p) => {
+        const existingDirs = p.paths.filter((d) => d && existsSync(d));
+        const summary =
+          existingDirs.length > 0
+            ? await computeScopeSummary(paths, existingDirs, true)
+            : await computeScopeSummary(paths, [], true);
+        const folderSummaries: Record<string, CapabilitySummary> = {};
+        for (const dir of p.paths) {
+          const fs = folderMap.get(dir);
+          if (fs) folderSummaries[dir] = fs;
+        }
+        return {
+          ...p,
+          summary,
+          folderSummaries,
+        };
+      }),
+    ),
+  ]);
+
+  return { projects: enrichedProjects, globalSummary };
+}
+
+async function syncRecordedFolders(
+  liftHome: string,
+  workspaceHints: string[],
+  projects: ProjectInfo[],
+): Promise<void> {
+  const recentEntries = await readAntigravityRecentProjectEntries().catch(() => []);
+  const allPaths = new Set<string>();
+  for (const ws of workspaceHints) {
+    if (ws && existsSync(ws)) allPaths.add(ws);
+  }
+  for (const p of projects) {
+    for (const dir of p.paths) {
+      if (dir && existsSync(dir)) allPaths.add(dir);
+    }
+  }
+  for (const r of recentEntries) {
+    if (r.path && existsSync(r.path)) allPaths.add(r.path);
+  }
+  if (allPaths.size > 0) {
+    await recordHistoryFolders(liftHome, Array.from(allPaths)).catch(() => {});
+  }
+}
+
 export async function dispatchApi(
   pathname: string,
   payload: Record<string, unknown> = {},
@@ -364,7 +597,7 @@ export async function dispatchApi(
           autoUpdateResult = await applyPluginUpdate({ repoDir, liftHome: paths.liftHome });
           settings = await readLiftSettings(paths.liftHome);
         }
-        const [projects, profiles, version, hostAppearance] = await Promise.all([
+        const [rawProjects, profiles, version, hostAppearance] = await Promise.all([
           scanLocalProjects({
             workspaceFolders: workspaceHints,
             liftHome: paths.liftHome,
@@ -373,6 +606,8 @@ export async function dispatchApi(
           readPluginVersion(repoDir),
           readHostAppearance(paths.geminiHome),
         ]);
+        await syncRecordedFolders(paths.liftHome, workspaceHints, rawProjects);
+        const { projects, globalSummary } = await enrichProjectsWithSummaries(paths, rawProjects);
         const locale: SupportedLocale =
           settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
         return {
@@ -380,6 +615,7 @@ export async function dispatchApi(
           body: {
             locale,
             projects,
+            globalSummary,
             profiles,
             activeWorkspace: workspaceHints[0] ?? null,
             activeWorkspacePaths: workspaceHints,
@@ -394,17 +630,20 @@ export async function dispatchApi(
 
       case '/api/projects/rescan': {
         const workspaceHints = parseWorkspaceHints(payload);
-        const [projects, profiles] = await Promise.all([
+        const [rawProjects, profiles] = await Promise.all([
           scanLocalProjects({
             workspaceFolders: workspaceHints,
             liftHome: paths.liftHome,
           }),
           listProfiles(paths.liftHome),
         ]);
+        await syncRecordedFolders(paths.liftHome, workspaceHints, rawProjects);
+        const { projects, globalSummary } = await enrichProjectsWithSummaries(paths, rawProjects);
         return {
           status: 200,
           body: {
             projects,
+            globalSummary,
             profiles,
             activeWorkspace: workspaceHints[0] ?? null,
             activeWorkspacePaths: workspaceHints,
@@ -420,11 +659,12 @@ export async function dispatchApi(
         }
         const resolved = resolvePathWithTilde(homedir(), rawPath);
         await registerProject(paths.liftHome, resolved);
-        const projects = await scanLocalProjects({
+        const rawProjects = await scanLocalProjects({
           workspaceFolders: parseWorkspaceHints(payload),
           liftHome: paths.liftHome,
         });
-        return { status: 200, body: { projects, registeredPath: resolved } };
+        const { projects, globalSummary } = await enrichProjectsWithSummaries(paths, rawProjects);
+        return { status: 200, body: { projects, globalSummary, registeredPath: resolved } };
       }
 
       case '/api/projects/rename': {
@@ -444,15 +684,507 @@ export async function dispatchApi(
           const status = /not found/i.test(msg) ? 404 : 400;
           return { status, body: { error: msg } };
         }
-        const projects = await scanLocalProjects({
+        const rawProjects = await scanLocalProjects({
           workspaceFolders: parseWorkspaceHints(payload),
           liftHome: paths.liftHome,
         });
+        const { projects, globalSummary } = await enrichProjectsWithSummaries(paths, rawProjects);
         const matched = projects.find((p) => p.id === renamed.id);
         return {
           status: 200,
-          body: { projects, renamedId: renamed.id, renamedPath: matched?.path ?? '' },
+          body: {
+            projects,
+            globalSummary,
+            renamedId: renamed.id,
+            renamedPath: matched?.path ?? '',
+          },
         };
+      }
+
+      case '/api/projects/mount': {
+        const projectId = String(payload.id ?? '').trim();
+        const rawFolder = String(payload.folderPath ?? '').trim();
+        if (!projectId) {
+          return { status: 400, body: { error: 'Missing project id' } };
+        }
+        if (!rawFolder) {
+          return { status: 400, body: { error: 'Missing folder path' } };
+        }
+        const resolvedFolder = resolvePathWithTilde(homedir(), rawFolder);
+        let mounted: { id: string; folderPath: string; paths: string[]; alreadyMounted: boolean };
+        try {
+          mounted = await mountFolderToAntigravityProjectJson(
+            paths.geminiHome,
+            projectId,
+            resolvedFolder,
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = /not found/i.test(msg) ? 404 : 400;
+          return { status, body: { error: msg } };
+        }
+        await recordHistoryFolders(paths.liftHome, [mounted.folderPath], { undismiss: true });
+
+        // Scan Global capabilities for conflict detection
+        const globalPluginRoots = (
+          await resolvePluginRoots({
+            geminiHome: paths.geminiHome,
+            envPluginsRoot: process.env.LIFT_PLUGINS_ROOT,
+          })
+        )
+          .map((r) => resolve(r))
+          .filter((r) => !r.startsWith('/opt/antigravity/'));
+        const [globalPlugins, globalSkills, globalMcps] = await Promise.all([
+          scanPluginsFromRoots(globalPluginRoots),
+          listAllCallableSkills({
+            geminiHome: paths.geminiHome,
+            agentsHome: paths.agentsHome,
+            builtinSkillsRoot: paths.builtinSkillsRoot,
+            pluginsRoots: globalPluginRoots,
+            includeSystem: false,
+          }),
+          readMergedMcpConfigWithSource([
+            ...resolveMcpConfigPaths(paths.geminiHome, undefined, process.env.LIFT_MCP_CONFIG),
+            paths.mcpConfigPath,
+          ]),
+        ]);
+        const globalPluginMap = new Map(globalPlugins.map((p) => [p.name, p]));
+        const globalSkillMap = new Map(
+          globalSkills.filter((s) => s.scope === 'global').map((s) => [s.name, s]),
+        );
+        const globalMcpSet = new Set(Object.keys(globalMcps));
+        for (const gp of globalPlugins) {
+          const gpMcps = await readMcpConfig(join(gp.path, 'mcp_config.json')).catch(() => ({}));
+          for (const k of Object.keys(gpMcps)) globalMcpSet.add(k);
+        }
+
+        // Scan incoming folder's own capabilities
+        const incomingPluginRoot = join(mounted.folderPath, '.agents', 'plugins');
+        const incomingPlugins = await scanPluginsFromRoots([incomingPluginRoot]);
+        const incomingAllSkills = await listAllCallableSkills({
+          projectDir: mounted.folderPath,
+          geminiHome: join(mounted.folderPath, '.nonexistent-gemini-home'),
+          agentsHome: join(mounted.folderPath, '.nonexistent-agents-home'),
+          builtinSkillsRoot: join(mounted.folderPath, '.nonexistent-builtin'),
+          pluginsRoots: [incomingPluginRoot],
+          includeSystem: false,
+        });
+        const incomingSkills = incomingAllSkills.filter(
+          (s) =>
+            s.scope === 'project' &&
+            !s.pluginName &&
+            (resolve(s.path) === mounted.folderPath ||
+              resolve(s.path).startsWith(`${mounted.folderPath}/`) ||
+              resolve(s.path).startsWith(`${mounted.folderPath}\\`)),
+        );
+        const incomingMcpEntries: Array<{ name: string; configPath: string; pluginName: string }> = [];
+        for (const ip of incomingPlugins) {
+          const cfgPath = join(ip.path, 'mcp_config.json');
+          const mcpsInPlugin = await readMcpConfig(cfgPath).catch(() => ({}));
+          for (const mcpName of Object.keys(mcpsInPlugin)) {
+            incomingMcpEntries.push({ name: mcpName, configPath: cfgPath, pluginName: ip.name });
+          }
+        }
+
+        const globalConflicts: Array<{
+          kind: 'skill' | 'plugin' | 'mcp';
+          name: string;
+          folderPath: string;
+          itemPath: string;
+          configPath?: string;
+          folderVersion?: string;
+          globalVersion?: string;
+          newerInFolder: boolean;
+        }> = [];
+        const disabledIncomingKeys = new Set<string>();
+
+        for (const skill of incomingSkills) {
+          const globalMatch = globalSkillMap.get(skill.name);
+          if (globalMatch) {
+            const [folderVersion, globalVersion] = await Promise.all([
+              extractSkillVersion(skill.path),
+              extractSkillVersion(globalMatch.path),
+            ]);
+            await toggleSkill({
+              name: skill.name,
+              activeRoot: dirname(skill.path),
+              liftHome: paths.liftHome,
+              enable: false,
+              scope: 'project',
+              projectDir: mounted.folderPath,
+              geminiHome: paths.geminiHome,
+            });
+            disabledIncomingKeys.add(`skill:${skill.name}`);
+            const newerInFolder =
+              Boolean(folderVersion) && compareVersions(folderVersion, globalVersion) > 0;
+            globalConflicts.push({
+              kind: 'skill',
+              name: skill.name,
+              folderPath: mounted.folderPath,
+              itemPath: skill.path,
+              folderVersion,
+              globalVersion,
+              newerInFolder,
+            });
+          }
+        }
+
+        for (const plugin of incomingPlugins) {
+          const globalMatch = globalPluginMap.get(plugin.name);
+          if (globalMatch) {
+            await togglePlugin({
+              name: plugin.name,
+              pluginPath: plugin.path,
+              liftHome: paths.liftHome,
+              enable: false,
+              defaultTargetRoot: join(paths.geminiHome, 'config', 'plugins'),
+            });
+            disabledIncomingKeys.add(`plugin:${plugin.name}`);
+            const newerInFolder =
+              Boolean(plugin.version) && compareVersions(plugin.version, globalMatch.version) > 0;
+            globalConflicts.push({
+              kind: 'plugin',
+              name: plugin.name,
+              folderPath: mounted.folderPath,
+              itemPath: plugin.path,
+              folderVersion: plugin.version,
+              globalVersion: globalMatch.version,
+              newerInFolder,
+            });
+          }
+        }
+
+        for (const mcp of incomingMcpEntries) {
+          if (disabledIncomingKeys.has(`plugin:${mcp.pluginName}`)) continue;
+          if (globalMcpSet.has(mcp.name)) {
+            await toggleMcpServer(mcp.configPath, paths.liftHome, mcp.name, false);
+            disabledIncomingKeys.add(`mcp:${mcp.name}`);
+            globalConflicts.push({
+              kind: 'mcp',
+              name: mcp.name,
+              folderPath: mounted.folderPath,
+              itemPath: mcp.configPath,
+              configPath: mcp.configPath,
+              newerInFolder: false,
+            });
+          }
+        }
+
+        // Check conflicts with existing mounted folders in the same project
+        const otherFolders = mounted.paths.filter(
+          (p) => normalizePath(p) !== normalizePath(mounted.folderPath) && existsSync(p),
+        );
+        const folderConflicts: Array<{
+          kind: 'skill' | 'plugin' | 'mcp';
+          name: string;
+          existing: { folderPath: string; itemPath: string; configPath?: string; version?: string };
+          incoming: { folderPath: string; itemPath: string; configPath?: string; version?: string };
+        }> = [];
+
+        for (const otherDir of otherFolders) {
+          const otherPluginRoot = join(otherDir, '.agents', 'plugins');
+          const otherPlugins = await scanPluginsFromRoots([otherPluginRoot]);
+          const otherAllSkills = await listAllCallableSkills({
+            projectDir: otherDir,
+            geminiHome: join(otherDir, '.nonexistent-gemini-home'),
+            agentsHome: join(otherDir, '.nonexistent-agents-home'),
+            builtinSkillsRoot: join(otherDir, '.nonexistent-builtin'),
+            pluginsRoots: [otherPluginRoot],
+            includeSystem: false,
+          });
+          const otherSkills = otherAllSkills.filter(
+            (s) =>
+              s.scope === 'project' &&
+              !s.pluginName &&
+              (resolve(s.path) === otherDir ||
+                resolve(s.path).startsWith(`${otherDir}/`) ||
+                resolve(s.path).startsWith(`${otherDir}\\`)),
+          );
+          const otherSkillMap = new Map(otherSkills.map((s) => [s.name, s]));
+          const otherPluginMap = new Map(otherPlugins.map((p) => [p.name, p]));
+          const otherMcpMap = new Map<string, string>();
+          for (const op of otherPlugins) {
+            const cfgPath = join(op.path, 'mcp_config.json');
+            const mcpsInPlugin = await readMcpConfig(cfgPath).catch(() => ({}));
+            for (const mcpName of Object.keys(mcpsInPlugin)) {
+              otherMcpMap.set(mcpName, cfgPath);
+            }
+          }
+
+          for (const skill of incomingSkills) {
+            if (disabledIncomingKeys.has(`skill:${skill.name}`)) continue;
+            const existingSkill = otherSkillMap.get(skill.name);
+            if (existingSkill) {
+              const [existingVer, incomingVer] = await Promise.all([
+                extractSkillVersion(existingSkill.path),
+                extractSkillVersion(skill.path),
+              ]);
+              folderConflicts.push({
+                kind: 'skill',
+                name: skill.name,
+                existing: { folderPath: otherDir, itemPath: existingSkill.path, version: existingVer },
+                incoming: { folderPath: mounted.folderPath, itemPath: skill.path, version: incomingVer },
+              });
+            }
+          }
+
+          for (const plugin of incomingPlugins) {
+            if (disabledIncomingKeys.has(`plugin:${plugin.name}`)) continue;
+            const existingPlugin = otherPluginMap.get(plugin.name);
+            if (existingPlugin) {
+              folderConflicts.push({
+                kind: 'plugin',
+                name: plugin.name,
+                existing: {
+                  folderPath: otherDir,
+                  itemPath: existingPlugin.path,
+                  version: existingPlugin.version,
+                },
+                incoming: {
+                  folderPath: mounted.folderPath,
+                  itemPath: plugin.path,
+                  version: plugin.version,
+                },
+              });
+            }
+          }
+
+          for (const mcp of incomingMcpEntries) {
+            if (
+              disabledIncomingKeys.has(`plugin:${mcp.pluginName}`) ||
+              disabledIncomingKeys.has(`mcp:${mcp.name}`)
+            ) {
+              continue;
+            }
+            const existingCfg = otherMcpMap.get(mcp.name);
+            if (existingCfg) {
+              folderConflicts.push({
+                kind: 'mcp',
+                name: mcp.name,
+                existing: { folderPath: otherDir, itemPath: existingCfg, configPath: existingCfg },
+                incoming: {
+                  folderPath: mounted.folderPath,
+                  itemPath: mcp.configPath,
+                  configPath: mcp.configPath,
+                },
+              });
+            }
+          }
+        }
+
+        const rawProjects = await scanLocalProjects({
+          workspaceFolders: parseWorkspaceHints(payload),
+          liftHome: paths.liftHome,
+        });
+        const { projects, globalSummary } = await enrichProjectsWithSummaries(paths, rawProjects);
+        return {
+          status: 200,
+          body: {
+            projects,
+            globalSummary,
+            mountedPath: mounted.folderPath,
+            alreadyMounted: mounted.alreadyMounted,
+            globalConflicts,
+            folderConflicts,
+          },
+        };
+      }
+
+      case '/api/projects/unmount': {
+        const projectId = String(payload.id ?? '').trim();
+        const rawFolder = String(payload.folderPath ?? '').trim();
+        if (!projectId) {
+          return { status: 400, body: { error: 'Missing project id' } };
+        }
+        if (!rawFolder) {
+          return { status: 400, body: { error: 'Missing folder path' } };
+        }
+        const resolvedFolder = resolvePathWithTilde(homedir(), rawFolder);
+        try {
+          await unmountFolderFromAntigravityProjectJson(
+            paths.geminiHome,
+            projectId,
+            resolvedFolder,
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = /not found/i.test(msg) ? 404 : 400;
+          return { status, body: { error: msg } };
+        }
+        const rawProjects = await scanLocalProjects({
+          workspaceFolders: parseWorkspaceHints(payload),
+          liftHome: paths.liftHome,
+        });
+        const { projects, globalSummary } = await enrichProjectsWithSummaries(paths, rawProjects);
+        return {
+          status: 200,
+          body: {
+            projects,
+            globalSummary,
+            unmountedPath: resolvedFolder,
+          },
+        };
+      }
+
+      case '/api/projects/resolve-conflict': {
+        const action = String(payload.action ?? '');
+        const kind = String(payload.kind ?? '');
+        const name = String(payload.name ?? '').trim();
+
+        const validateSafeDirName = (raw: string, label: string): string => {
+          const trimmed = raw.trim();
+          if (
+            !trimmed ||
+            trimmed === '.' ||
+            trimmed === '..' ||
+            trimmed.includes('/') ||
+            trimmed.includes('\\') ||
+            trimmed.includes('..')
+          ) {
+            throw new Error(`Invalid ${label} name "${raw}"`);
+          }
+          return trimmed;
+        };
+
+        const replaceGlobalDirSafely = async (
+          globalDir: string,
+          moveFn: () => Promise<unknown>,
+        ) => {
+          const backupDir = `${globalDir}.bak-${process.pid}-${Date.now()}`;
+          const hadGlobal = existsSync(globalDir);
+          if (hadGlobal) {
+            await rename(globalDir, backupDir);
+          }
+          try {
+            await moveFn();
+            if (hadGlobal) {
+              await rm(backupDir, { recursive: true, force: true });
+            }
+          } catch (err) {
+            if (hadGlobal && existsSync(backupDir) && !existsSync(globalDir)) {
+              await rename(backupDir, globalDir).catch(() => {});
+            }
+            throw err;
+          }
+        };
+
+        if (action === 'promoteToGlobal') {
+          const folderPath = String(payload.folderPath ?? '').trim();
+          if (!name || !folderPath) {
+            return { status: 400, body: { error: 'Missing name or folderPath' } };
+          }
+          const resolvedFolder = resolve(folderPath);
+          if (resolvedFolder === '/opt/antigravity' || resolvedFolder.startsWith('/opt/antigravity/')) {
+            return { status: 400, body: { error: 'Cannot mutate /opt/antigravity system directory' } };
+          }
+          if (kind === 'skill') {
+            const safeName = validateSkillName(name);
+            const activeRoot = join(resolvedFolder, '.agents', 'skills');
+            await toggleSkill({
+              name: safeName,
+              activeRoot,
+              liftHome: paths.liftHome,
+              enable: true,
+              scope: 'project',
+              projectDir: resolvedFolder,
+              geminiHome: paths.geminiHome,
+            });
+            const sourcePath = join(activeRoot, safeName);
+            if (!existsSync(sourcePath)) {
+              return { status: 404, body: { error: `Skill not found at ${sourcePath}` } };
+            }
+            const globalSkillDir = join(paths.geminiHome, 'config', 'skills', safeName);
+            await replaceGlobalDirSafely(globalSkillDir, () =>
+              moveSkill({
+                name: safeName,
+                sourcePath,
+                targetRoot: join(paths.geminiHome, 'config', 'skills'),
+              }),
+            );
+          } else if (kind === 'plugin') {
+            const safeName = validateSafeDirName(name, 'plugin');
+            const activeRoot = join(resolvedFolder, '.agents', 'plugins');
+            const pluginPath = join(activeRoot, safeName);
+            await togglePlugin({
+              name: safeName,
+              pluginPath,
+              liftHome: paths.liftHome,
+              enable: true,
+              defaultTargetRoot: join(paths.geminiHome, 'config', 'plugins'),
+            });
+            if (!existsSync(pluginPath)) {
+              return { status: 404, body: { error: `Plugin not found at ${pluginPath}` } };
+            }
+            const globalPluginDir = join(paths.geminiHome, 'config', 'plugins', safeName);
+            await replaceGlobalDirSafely(globalPluginDir, () =>
+              movePlugin({
+                name: safeName,
+                sourcePath: pluginPath,
+                targetRoot: join(paths.geminiHome, 'config', 'plugins'),
+              }),
+            );
+          } else {
+            return { status: 400, body: { error: `Unsupported kind for promoteToGlobal: ${kind}` } };
+          }
+        } else if (action === 'keepFolder') {
+          const loser = payload.loser as
+            | { folderPath?: string; itemPath?: string; configPath?: string }
+            | undefined;
+          if (!name || !loser?.folderPath) {
+            return { status: 400, body: { error: 'Missing loser details' } };
+          }
+          const resolvedLoserFolder = resolve(loser.folderPath);
+          if (
+            resolvedLoserFolder === '/opt/antigravity' ||
+            resolvedLoserFolder.startsWith('/opt/antigravity/')
+          ) {
+            return { status: 400, body: { error: 'Cannot mutate /opt/antigravity system directory' } };
+          }
+          if (kind === 'skill') {
+            const safeName = validateSkillName(name);
+            const skillsRoot = join(resolvedLoserFolder, '.agents', 'skills');
+            await toggleSkill({
+              name: safeName,
+              activeRoot: skillsRoot,
+              liftHome: paths.liftHome,
+              enable: false,
+              scope: 'project',
+              projectDir: resolvedLoserFolder,
+              geminiHome: paths.geminiHome,
+            });
+          } else if (kind === 'plugin') {
+            const safeName = validateSafeDirName(name, 'plugin');
+            const pluginPath = join(resolvedLoserFolder, '.agents', 'plugins', safeName);
+            await togglePlugin({
+              name: safeName,
+              pluginPath,
+              liftHome: paths.liftHome,
+              enable: false,
+              defaultTargetRoot: join(paths.geminiHome, 'config', 'plugins'),
+            });
+          } else if (kind === 'mcp' && loser.configPath) {
+            const pluginsRoot = resolve(resolvedLoserFolder, '.agents', 'plugins');
+            const resolvedCfg = resolve(loser.configPath);
+            const isUnderPlugins =
+              resolvedCfg.startsWith(`${pluginsRoot}/`) ||
+              resolvedCfg.startsWith(`${pluginsRoot}\\`);
+            if (!isUnderPlugins || !resolvedCfg.endsWith('mcp_config.json')) {
+              return { status: 400, body: { error: 'Invalid MCP configPath for loser folder' } };
+            }
+            await toggleMcpServer(resolvedCfg, paths.liftHome, name, false);
+          } else {
+            return { status: 400, body: { error: `Unsupported kind or missing configPath: ${kind}` } };
+          }
+        } else {
+          return { status: 400, body: { error: `Unknown resolve-conflict action: ${action}` } };
+        }
+
+        const rawProjects = await scanLocalProjects({
+          workspaceFolders: parseWorkspaceHints(payload),
+          liftHome: paths.liftHome,
+        });
+        const { projects, globalSummary } = await enrichProjectsWithSummaries(paths, rawProjects);
+        return { status: 200, body: { ok: true, projects, globalSummary } };
       }
 
       case '/api/projects/remove': {
@@ -463,14 +1195,16 @@ export async function dispatchApi(
         const resolved = resolvePathWithTilde(homedir(), rawPath);
         await unregisterProject(paths.liftHome, resolved);
         const workspaceHints = parseWorkspaceHints(payload);
-        const projects = await scanLocalProjects({
+        const rawProjects = await scanLocalProjects({
           workspaceFolders: workspaceHints,
           liftHome: paths.liftHome,
         });
+        const { projects, globalSummary } = await enrichProjectsWithSummaries(paths, rawProjects);
         return {
           status: 200,
           body: {
             projects,
+            globalSummary,
             removedPath: resolved,
             activeWorkspace: workspaceHints[0] ?? null,
           },
@@ -540,9 +1274,18 @@ export async function dispatchApi(
 
       case '/api/history/list': {
         const settings = await readLiftSettings(paths.liftHome);
-        const folders = await listAntigravityHistoryFolders({
+        const rawFolders = await listAntigravityHistoryFolders({
           dismissedPaths: settings.dismissedHistoryPaths,
+          recordedPaths: settings.recordedHistoryPaths,
         });
+        const folders = await Promise.all(
+          rawFolders.map(async (f) => ({
+            ...f,
+            summary: f.exists
+              ? await computeScopeSummary(paths, [f.path], false)
+              : { skillCount: 0, pluginCount: 0, mcpCount: 0, totalTokens: 0, windowPercent: 0 },
+          })),
+        );
         return { status: 200, body: { folders } };
       }
 
@@ -554,6 +1297,7 @@ export async function dispatchApi(
         const settings = await readLiftSettings(paths.liftHome);
         const currentFolders = await listAntigravityHistoryFolders({
           dismissedPaths: settings.dismissedHistoryPaths,
+          recordedPaths: settings.recordedHistoryPaths,
         });
         const targetKey = normalizePath(rawPath);
         const matched = currentFolders.find((f) => normalizePath(f.path) === targetKey);
@@ -563,10 +1307,25 @@ export async function dispatchApi(
         const nextDismissed = Array.from(
           new Set([...(settings.dismissedHistoryPaths ?? []), matched.path]),
         );
-        await writeLiftSettings(paths.liftHome, { dismissedHistoryPaths: nextDismissed });
-        const folders = await listAntigravityHistoryFolders({
-          dismissedPaths: nextDismissed,
+        const nextRecorded = (settings.recordedHistoryPaths ?? []).filter(
+          (p) => normalizePath(p) !== targetKey,
+        );
+        await writeLiftSettings(paths.liftHome, {
+          dismissedHistoryPaths: nextDismissed,
+          recordedHistoryPaths: nextRecorded,
         });
+        const rawFolders = await listAntigravityHistoryFolders({
+          dismissedPaths: nextDismissed,
+          recordedPaths: nextRecorded,
+        });
+        const folders = await Promise.all(
+          rawFolders.map(async (f) => ({
+            ...f,
+            summary: f.exists
+              ? await computeScopeSummary(paths, [f.path], false)
+              : { skillCount: 0, pluginCount: 0, mcpCount: 0, totalTokens: 0, windowPercent: 0 },
+          })),
+        );
         return { status: 200, body: { folders } };
       }
 
@@ -604,7 +1363,11 @@ export async function dispatchApi(
         for (const ws of parseWorkspaceHints(payload)) {
           allowedKeys.add(normalizePath(ws));
         }
-        const histFolders = await listAntigravityHistoryFolders();
+        const settingsForHistory = await readLiftSettings(paths.liftHome);
+        const histFolders = await listAntigravityHistoryFolders({
+          dismissedPaths: settingsForHistory.dismissedHistoryPaths,
+          recordedPaths: settingsForHistory.recordedHistoryPaths,
+        });
         for (const h of histFolders) {
           allowedKeys.add(normalizePath(h.path));
         }
