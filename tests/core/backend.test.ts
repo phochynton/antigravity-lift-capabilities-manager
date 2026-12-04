@@ -618,4 +618,189 @@ describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)
     const missingName = await dispatchApi('/api/profiles/delete', { name: '  ' });
     expect(missingName.status).toBe(400);
   });
+
+  it('deduplicates multi-folder plugin skills/plugins/MCPs without mislabeling project items as global, and keeps folderSummaries local-only', async () => {
+    const { root, geminiHome, configProjects } = setupIsolatedEnv();
+    process.env.HOME = root;
+    process.env.USERPROFILE = root;
+
+    const dirA = join(root, 'folder-a');
+    const dirB = join(root, 'folder-b');
+    mkdirSync(join(dirA, '.agents', 'plugins', 'plugin-a', 'skills', 'skill-from-a'), { recursive: true });
+    writeFileSync(
+      join(dirA, '.agents', 'plugins', 'plugin-a', 'plugin.json'),
+      JSON.stringify({ name: 'plugin-a', version: '1.0.0' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(dirA, '.agents', 'plugins', 'plugin-a', 'skills', 'skill-from-a', 'SKILL.md'),
+      '---\nname: skill-from-a\ndescription: Skill from A\n---\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(dirA, '.agents', 'plugins', 'plugin-a', 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { 'mcp-a': { command: 'npx', args: ['-y', 'a'] } } }),
+      'utf8',
+    );
+    mkdirSync(dirB, { recursive: true });
+
+    // Global skill + global plugin skill + global MCP
+    mkdirSync(join(geminiHome, 'config', 'skills', 'global-skill'), { recursive: true });
+    writeFileSync(
+      join(geminiHome, 'config', 'skills', 'global-skill', 'SKILL.md'),
+      '---\nname: global-skill\ndescription: Global\n---\n',
+      'utf8',
+    );
+    mkdirSync(join(geminiHome, 'config', 'plugins', 'global-plugin', 'skills', 'global-plugin-skill'), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(geminiHome, 'config', 'plugins', 'global-plugin', 'plugin.json'),
+      JSON.stringify({ name: 'global-plugin', version: '1.0.0' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(geminiHome, 'config', 'plugins', 'global-plugin', 'skills', 'global-plugin-skill', 'SKILL.md'),
+      '---\nname: global-plugin-skill\ndescription: Global plugin skill\n---\n',
+      'utf8',
+    );
+    const globalMcpPath = join(geminiHome, 'config', 'mcp_config.json');
+    process.env.LIFT_MCP_CONFIG = globalMcpPath;
+    writeFileSync(
+      globalMcpPath,
+      JSON.stringify({ mcpServers: { 'global-mcp': { command: 'npx', args: ['-y', 'g'] } } }),
+      'utf8',
+    );
+
+    writeFileSync(
+      join(configProjects, 'multi-plugin-uuid.json'),
+      JSON.stringify({
+        id: 'multi-plugin-uuid',
+        name: 'Multi Plugin Proj',
+        projectResources: {
+          resources: [{ folderUri: `file://${dirA}` }, { folderUri: `file://${dirB}` }],
+        },
+      }),
+      'utf8',
+    );
+
+    const initRes = await dispatchApi('/api/init', { workspaceUris: [dirA] });
+    expect(initRes.status).toBe(200);
+    const initBody = initRes.body as {
+      globalSummary: { skillCount: number; pluginCount: number; mcpCount: number };
+      projects: Array<{
+        id: string;
+        summary: { skillCount: number; pluginCount: number; mcpCount: number };
+        folderSummaries: Record<string, { skillCount: number; pluginCount: number; mcpCount: number }>;
+      }>;
+    };
+
+    expect(initBody.globalSummary).toMatchObject({ skillCount: 2, pluginCount: 1, mcpCount: 1 });
+    const proj = initBody.projects.find((p) => p.id === 'multi-plugin-uuid');
+    expect(proj).toBeDefined();
+    expect(proj?.summary).toMatchObject({ skillCount: 3, pluginCount: 2, mcpCount: 2 });
+    expect(proj?.folderSummaries[dirA]).toMatchObject({ skillCount: 1, pluginCount: 1, mcpCount: 1 });
+    expect(proj?.folderSummaries[dirB]).toMatchObject({ skillCount: 0, pluginCount: 0, mcpCount: 0 });
+
+    const resApi = await dispatchApi('/api/resources', {
+      project: dirA,
+      projectId: 'multi-plugin-uuid',
+      projectPaths: [dirA, dirB],
+    });
+    expect(resApi.status).toBe(200);
+    const resBody = resApi.body as {
+      skills: Array<{ name: string; scope: string }>;
+      plugins: Array<{ name: string; scope: string }>;
+      mcps: Array<{ name: string }>;
+    };
+    const aSkills = resBody.skills.filter((s) => s.name === 'skill-from-a');
+    expect(aSkills).toHaveLength(1);
+    expect(aSkills[0]?.scope).toBe('project');
+    expect(resBody.skills.find((s) => s.name === 'global-skill')?.scope).toBe('global');
+    expect(resBody.skills.find((s) => s.name === 'global-plugin-skill')?.scope).toBe('global');
+    expect(resBody.plugins.filter((p) => p.name === 'plugin-a')).toHaveLength(1);
+    expect(resBody.mcps.filter((m) => m.name === 'mcp-a')).toHaveLength(1);
+  });
+
+  it('attributes external plugins.json entries to project scope and deduplicates shared/nested plugin roots', async () => {
+    const { root, configProjects } = setupIsolatedEnv();
+    process.env.HOME = root;
+    process.env.USERPROFILE = root;
+
+    const dirA = join(root, 'proj-a');
+    const dirB = join(dirA, 'sub', 'proj-b'); // nested inside dirA
+    const sharedPlugins = join(root, 'shared-external-plugins');
+
+    mkdirSync(join(dirA, '.agents'), { recursive: true });
+    mkdirSync(join(dirB, '.agents'), { recursive: true });
+    mkdirSync(join(sharedPlugins, 'ext-plugin', 'skills', 'ext-skill'), { recursive: true });
+    writeFileSync(
+      join(sharedPlugins, 'ext-plugin', 'plugin.json'),
+      JSON.stringify({ name: 'ext-plugin', version: '1.0.0' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(sharedPlugins, 'ext-plugin', 'skills', 'ext-skill', 'SKILL.md'),
+      '---\nname: ext-skill\ndescription: Shared external skill\n---\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(sharedPlugins, 'ext-plugin', 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { 'ext-mcp': { command: 'npx', args: ['-y', 'ext'] } } }),
+      'utf8',
+    );
+
+    // Both A and B point their plugins.json to the SAME external directory outside dirA/dirB
+    writeFileSync(
+      join(dirA, '.agents', 'plugins.json'),
+      JSON.stringify({ entries: [{ path: sharedPlugins }] }),
+      'utf8',
+    );
+    writeFileSync(
+      join(dirB, '.agents', 'plugins.json'),
+      JSON.stringify({ entries: [{ path: sharedPlugins }] }),
+      'utf8',
+    );
+
+    writeFileSync(
+      join(configProjects, 'shared-ext-uuid.json'),
+      JSON.stringify({
+        id: 'shared-ext-uuid',
+        name: 'Shared Ext Proj',
+        projectResources: {
+          resources: [{ folderUri: `file://${dirA}` }, { folderUri: `file://${dirB}` }],
+        },
+      }),
+      'utf8',
+    );
+
+    const initRes = await dispatchApi('/api/init', { workspaceUris: [dirA] });
+    expect(initRes.status).toBe(200);
+    const proj = (
+      initRes.body as {
+        projects: Array<{
+          id: string;
+          summary: { skillCount: number; pluginCount: number; mcpCount: number };
+        }>;
+      }
+    ).projects.find((p) => p.id === 'shared-ext-uuid');
+    expect(proj?.summary).toMatchObject({ skillCount: 1, pluginCount: 1, mcpCount: 1 });
+
+    const resApi = await dispatchApi('/api/resources', {
+      project: dirA,
+      projectId: 'shared-ext-uuid',
+      projectPaths: [dirA, dirB],
+    });
+    expect(resApi.status).toBe(200);
+    const resBody = resApi.body as {
+      skills: Array<{ name: string; scope: string }>;
+      plugins: Array<{ name: string; scope: string }>;
+      mcps: Array<{ name: string; scope: string }>;
+    };
+    const extSkills = resBody.skills.filter((s) => s.name === 'ext-skill');
+    expect(extSkills).toHaveLength(1);
+    expect(extSkills[0]?.scope).toBe('project');
+    expect(resBody.plugins.find((p) => p.name === 'ext-plugin')?.scope).toBe('project');
+    expect(resBody.mcps.find((m) => m.name === 'ext-mcp')?.scope).toBe('project');
+  });
 });

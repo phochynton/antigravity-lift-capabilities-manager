@@ -470,6 +470,7 @@ export async function listSkills(opts: {
   projectDir?: string;
   geminiHome: string;
   agentsHome?: string;
+  includeGlobal?: boolean;
 }): Promise<InstalledSkill[]> {
   const roots: Array<{ dir: string; scope: ResourceScope; origin: SkillOrigin; writable: boolean }> = [];
   if (opts.projectDir) {
@@ -484,15 +485,17 @@ export async function listSkills(opts: {
       roots.push({ dir, scope: 'project', origin: 'project', writable: false });
     }
   }
-  roots.push({
-    dir: join(opts.geminiHome, 'config', 'skills'),
-    scope: 'global',
-    origin: 'global',
-    writable: true,
-  });
-  const globalDeclared = await readSkillsJsonEntries(join(opts.geminiHome, 'config', 'skills.json'));
-  for (const dir of globalDeclared) {
-    roots.push({ dir, scope: 'global', origin: 'global', writable: false });
+  if (opts.includeGlobal !== false) {
+    roots.push({
+      dir: join(opts.geminiHome, 'config', 'skills'),
+      scope: 'global',
+      origin: 'global',
+      writable: true,
+    });
+    const globalDeclared = await readSkillsJsonEntries(join(opts.geminiHome, 'config', 'skills.json'));
+    for (const dir of globalDeclared) {
+      roots.push({ dir, scope: 'global', origin: 'global', writable: false });
+    }
   }
 
   const seenPaths = new Set<string>();
@@ -513,9 +516,11 @@ export async function listSkills(opts: {
 }
 
 function isUnderAnyPrefix(targetPath: string, prefixes: string[]): boolean {
-  const resolvedTarget = resolve(targetPath);
+  const resolvedTarget =
+    process.platform === 'win32' ? resolve(targetPath).toLowerCase() : resolve(targetPath);
   return prefixes.some((prefix) => {
-    const resolvedPrefix = resolve(prefix);
+    const resolvedPrefix =
+      process.platform === 'win32' ? resolve(prefix).toLowerCase() : resolve(prefix);
     return (
       resolvedTarget === resolvedPrefix ||
       resolvedTarget.startsWith(`${resolvedPrefix}/`) ||
@@ -531,16 +536,20 @@ export async function listAllCallableSkills(opts: {
   builtinSkillsRoot?: string;
   pluginsRoot?: string;
   pluginsRoots?: string[];
+  scopedPluginRoots?: Array<{ path: string; scope: ResourceScope }>;
+  includeGlobal?: boolean;
   includeSystem?: boolean;
   systemPrefixes?: string[];
 }): Promise<InstalledSkill[]> {
   const includeSystem = opts.includeSystem !== false;
+  const includeGlobal = opts.includeGlobal !== false;
   const systemPrefixes = opts.systemPrefixes ?? ['/opt/antigravity'];
 
   const baseSkills = await listSkills({
     projectDir: opts.projectDir,
     geminiHome: opts.geminiHome,
     agentsHome: opts.agentsHome,
+    includeGlobal,
   });
 
   const all: InstalledSkill[] = [...baseSkills];
@@ -578,14 +587,19 @@ export async function listAllCallableSkills(opts: {
     }
   }
 
-  const pluginRoots = opts.pluginsRoots ?? (opts.pluginsRoot ? [opts.pluginsRoot] : []);
   const resolvedProject = opts.projectDir ? resolve(opts.projectDir) : undefined;
-  for (const pRoot of pluginRoots) {
+  const scopedRoots: Array<{ path: string; scope: ResourceScope }> = opts.scopedPluginRoots
+    ? opts.scopedPluginRoots
+    : (opts.pluginsRoots ?? (opts.pluginsRoot ? [opts.pluginsRoot] : [])).map((pRoot) => ({
+        path: pRoot,
+        scope:
+          resolvedProject && isUnderAnyPrefix(pRoot, [resolvedProject]) ? 'project' : 'global',
+      }));
+
+  for (const { path: pRoot, scope: pluginScope } of scopedRoots) {
     if (!includeSystem && isUnderAnyPrefix(pRoot, systemPrefixes)) {
       continue;
     }
-    const pluginScope: ResourceScope =
-      resolvedProject && isUnderAnyPrefix(pRoot, [resolvedProject]) ? 'project' : 'global';
 
     let pluginEntries: string[] = [];
     try {

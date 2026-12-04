@@ -133,23 +133,56 @@ async function readPluginsJsonEntries(manifestPath: string): Promise<string[]> {
   }
 }
 
+export interface ScopedPluginRoot {
+  path: string;
+  scope: 'project' | 'global';
+}
+
+export async function resolveScopedPluginRoots(opts: {
+  geminiHome: string;
+  projectDir?: string;
+  envPluginsRoot?: string;
+  includeGlobal?: boolean;
+}): Promise<ScopedPluginRoot[]> {
+  const roots: ScopedPluginRoot[] = [];
+  if (opts.projectDir) {
+    roots.push({ path: join(opts.projectDir, '.agents', 'plugins'), scope: 'project' });
+    const projectEntries = await readPluginsJsonEntries(
+      join(opts.projectDir, '.agents', 'plugins.json'),
+    );
+    for (const p of projectEntries) {
+      roots.push({ path: p, scope: 'project' });
+    }
+  }
+  if (opts.includeGlobal !== false) {
+    if (opts.envPluginsRoot?.trim()) {
+      roots.push({ path: opts.envPluginsRoot.trim(), scope: 'global' });
+    }
+    roots.push({ path: join(opts.geminiHome, 'config', 'plugins'), scope: 'global' });
+    const globalEntries = await readPluginsJsonEntries(
+      join(opts.geminiHome, 'config', 'plugins.json'),
+    );
+    for (const p of globalEntries) {
+      roots.push({ path: p, scope: 'global' });
+    }
+  }
+  return roots;
+}
+
 export async function resolvePluginRoots(opts: {
   geminiHome: string;
   projectDir?: string;
   envPluginsRoot?: string;
 }): Promise<string[]> {
-  const roots: string[] = [];
+  const scoped = await resolveScopedPluginRoots(opts);
+  const ordered: string[] = [];
   if (opts.envPluginsRoot?.trim()) {
-    roots.push(opts.envPluginsRoot.trim());
+    ordered.push(opts.envPluginsRoot.trim());
   }
-  if (opts.projectDir) {
-    roots.push(join(opts.projectDir, '.agents', 'plugins'));
-    roots.push(...(await readPluginsJsonEntries(join(opts.projectDir, '.agents', 'plugins.json'))));
+  for (const r of scoped) {
+    ordered.push(r.path);
   }
-  roots.push(join(opts.geminiHome, 'config', 'plugins'));
-  roots.push(...(await readPluginsJsonEntries(join(opts.geminiHome, 'config', 'plugins.json'))));
-
-  return Array.from(new Set(roots));
+  return Array.from(new Set(ordered));
 }
 
 export async function scanPluginsFromRoots(roots: string[]): Promise<InstalledPlugin[]> {

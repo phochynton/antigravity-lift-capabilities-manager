@@ -527,18 +527,41 @@ async function readPluginsJsonEntries(manifestPath) {
     return [];
   }
 }
-async function resolvePluginRoots(opts) {
+async function resolveScopedPluginRoots(opts) {
   const roots = [];
-  if (opts.envPluginsRoot?.trim()) {
-    roots.push(opts.envPluginsRoot.trim());
-  }
   if (opts.projectDir) {
-    roots.push(join2(opts.projectDir, ".agents", "plugins"));
-    roots.push(...await readPluginsJsonEntries(join2(opts.projectDir, ".agents", "plugins.json")));
+    roots.push({ path: join2(opts.projectDir, ".agents", "plugins"), scope: "project" });
+    const projectEntries = await readPluginsJsonEntries(
+      join2(opts.projectDir, ".agents", "plugins.json")
+    );
+    for (const p of projectEntries) {
+      roots.push({ path: p, scope: "project" });
+    }
   }
-  roots.push(join2(opts.geminiHome, "config", "plugins"));
-  roots.push(...await readPluginsJsonEntries(join2(opts.geminiHome, "config", "plugins.json")));
-  return Array.from(new Set(roots));
+  if (opts.includeGlobal !== false) {
+    if (opts.envPluginsRoot?.trim()) {
+      roots.push({ path: opts.envPluginsRoot.trim(), scope: "global" });
+    }
+    roots.push({ path: join2(opts.geminiHome, "config", "plugins"), scope: "global" });
+    const globalEntries = await readPluginsJsonEntries(
+      join2(opts.geminiHome, "config", "plugins.json")
+    );
+    for (const p of globalEntries) {
+      roots.push({ path: p, scope: "global" });
+    }
+  }
+  return roots;
+}
+async function resolvePluginRoots(opts) {
+  const scoped = await resolveScopedPluginRoots(opts);
+  const ordered = [];
+  if (opts.envPluginsRoot?.trim()) {
+    ordered.push(opts.envPluginsRoot.trim());
+  }
+  for (const r of scoped) {
+    ordered.push(r.path);
+  }
+  return Array.from(new Set(ordered));
 }
 async function scanPluginsFromRoots(roots) {
   const seen = /* @__PURE__ */ new Set();
@@ -1126,15 +1149,17 @@ async function listSkills(opts) {
       roots.push({ dir, scope: "project", origin: "project", writable: false });
     }
   }
-  roots.push({
-    dir: join3(opts.geminiHome, "config", "skills"),
-    scope: "global",
-    origin: "global",
-    writable: true
-  });
-  const globalDeclared = await readSkillsJsonEntries(join3(opts.geminiHome, "config", "skills.json"));
-  for (const dir of globalDeclared) {
-    roots.push({ dir, scope: "global", origin: "global", writable: false });
+  if (opts.includeGlobal !== false) {
+    roots.push({
+      dir: join3(opts.geminiHome, "config", "skills"),
+      scope: "global",
+      origin: "global",
+      writable: true
+    });
+    const globalDeclared = await readSkillsJsonEntries(join3(opts.geminiHome, "config", "skills.json"));
+    for (const dir of globalDeclared) {
+      roots.push({ dir, scope: "global", origin: "global", writable: false });
+    }
   }
   const seenPaths = /* @__PURE__ */ new Set();
   const allSkills = [];
@@ -1153,19 +1178,21 @@ async function listSkills(opts) {
   return allSkills;
 }
 function isUnderAnyPrefix(targetPath, prefixes) {
-  const resolvedTarget = resolve2(targetPath);
+  const resolvedTarget = process.platform === "win32" ? resolve2(targetPath).toLowerCase() : resolve2(targetPath);
   return prefixes.some((prefix) => {
-    const resolvedPrefix = resolve2(prefix);
+    const resolvedPrefix = process.platform === "win32" ? resolve2(prefix).toLowerCase() : resolve2(prefix);
     return resolvedTarget === resolvedPrefix || resolvedTarget.startsWith(`${resolvedPrefix}/`) || resolvedTarget.startsWith(`${resolvedPrefix}\\`);
   });
 }
 async function listAllCallableSkills(opts) {
   const includeSystem = opts.includeSystem !== false;
+  const includeGlobal = opts.includeGlobal !== false;
   const systemPrefixes = opts.systemPrefixes ?? ["/opt/antigravity"];
   const baseSkills = await listSkills({
     projectDir: opts.projectDir,
     geminiHome: opts.geminiHome,
-    agentsHome: opts.agentsHome
+    agentsHome: opts.agentsHome,
+    includeGlobal
   });
   const all = [...baseSkills];
   const seenPaths = new Set(baseSkills.map((s) => resolve2(s.path)));
@@ -1199,13 +1226,15 @@ async function listAllCallableSkills(opts) {
       }
     }
   }
-  const pluginRoots = opts.pluginsRoots ?? (opts.pluginsRoot ? [opts.pluginsRoot] : []);
   const resolvedProject = opts.projectDir ? resolve2(opts.projectDir) : void 0;
-  for (const pRoot of pluginRoots) {
+  const scopedRoots = opts.scopedPluginRoots ? opts.scopedPluginRoots : (opts.pluginsRoots ?? (opts.pluginsRoot ? [opts.pluginsRoot] : [])).map((pRoot) => ({
+    path: pRoot,
+    scope: resolvedProject && isUnderAnyPrefix(pRoot, [resolvedProject]) ? "project" : "global"
+  }));
+  for (const { path: pRoot, scope: pluginScope } of scopedRoots) {
     if (!includeSystem && isUnderAnyPrefix(pRoot, systemPrefixes)) {
       continue;
     }
-    const pluginScope = resolvedProject && isUnderAnyPrefix(pRoot, [resolvedProject]) ? "project" : "global";
     let pluginEntries = [];
     try {
       pluginEntries = await readdir2(pRoot);
@@ -3639,36 +3668,63 @@ async function extractSkillVersion(skillPath) {
     return void 0;
   }
 }
-async function computeScopeSummary(paths, projectDirs, includeGlobal) {
-  const dirsForScan = projectDirs.length > 0 ? projectDirs : [void 0];
-  const pluginRootSet = /* @__PURE__ */ new Set();
-  const pluginRoots = [];
-  for (const dir of dirsForScan) {
-    if (includeGlobal) {
-      const roots = await resolvePluginRoots({
-        geminiHome: paths.geminiHome,
-        projectDir: dir,
-        envPluginsRoot: process.env.LIFT_PLUGINS_ROOT
-      });
-      for (const r of roots) {
-        const resolved = resolve7(r);
-        if (resolved.startsWith("/opt/antigravity/")) continue;
-        const norm = normalizePath(resolved);
-        if (!pluginRootSet.has(norm)) {
-          pluginRootSet.add(norm);
-          pluginRoots.push(resolved);
-        }
-      }
-    } else if (dir) {
-      const pRoot = resolve7(dir, ".agents", "plugins");
-      const norm = normalizePath(pRoot);
-      if (!pluginRootSet.has(norm)) {
-        pluginRootSet.add(norm);
-        pluginRoots.push(pRoot);
+function mergeSkillsWithProjectPriority(batches) {
+  const byPath = /* @__PURE__ */ new Map();
+  for (const batch of batches) {
+    for (const s of batch) {
+      const key = normalizePath(s.path);
+      const existing = byPath.get(key);
+      if (!existing || existing.scope !== "project" && s.scope === "project") {
+        byPath.set(key, s);
       }
     }
   }
-  const scannedPlugins = await scanPluginsFromRoots(pluginRoots);
+  return Array.from(byPath.values());
+}
+async function computeScopeSummary(paths, projectDirs, includeGlobal) {
+  const seenRootNorms = /* @__PURE__ */ new Set();
+  const combinedScopedRoots = [];
+  const folderScopedRootsMap = /* @__PURE__ */ new Map();
+  const addScopedRoot = (r, targetList) => {
+    const resolved = resolve7(r.path);
+    if (resolved.startsWith("/opt/antigravity/")) return;
+    const entry = { path: resolved, scope: r.scope };
+    if (targetList) {
+      const targetNorm = normalizePath(resolved);
+      if (!targetList.some((x) => normalizePath(x.path) === targetNorm)) {
+        targetList.push(entry);
+      }
+    }
+    const norm = normalizePath(resolved);
+    if (!seenRootNorms.has(norm)) {
+      seenRootNorms.add(norm);
+      combinedScopedRoots.push(entry);
+    }
+  };
+  for (const dir of projectDirs) {
+    const dirRoots = [];
+    const roots = await resolveScopedPluginRoots({
+      geminiHome: paths.geminiHome,
+      projectDir: dir,
+      includeGlobal: false
+    });
+    for (const r of roots) {
+      addScopedRoot(r, dirRoots);
+    }
+    folderScopedRootsMap.set(dir, dirRoots);
+  }
+  const globalScopedRoots = [];
+  if (includeGlobal) {
+    const roots = await resolveScopedPluginRoots({
+      geminiHome: paths.geminiHome,
+      envPluginsRoot: process.env.LIFT_PLUGINS_ROOT,
+      includeGlobal: true
+    });
+    for (const r of roots) {
+      addScopedRoot(r, globalScopedRoots);
+    }
+  }
+  const scannedPlugins = await scanPluginsFromRoots(combinedScopedRoots.map((r) => r.path));
   const activePlugins = [];
   const seenPluginKeys = /* @__PURE__ */ new Set();
   for (const p of scannedPlugins) {
@@ -3687,58 +3743,47 @@ async function computeScopeSummary(paths, projectDirs, includeGlobal) {
       mcpPaths.push(p);
     }
   };
-  if (includeGlobal) {
-    for (const dir of dirsForScan) {
-      for (const p of resolveMcpConfigPaths(paths.geminiHome, dir, process.env.LIFT_MCP_CONFIG)) {
-        addMcpPath(p);
-      }
-    }
-    addMcpPath(paths.mcpConfigPath);
-  }
   for (const plugin of activePlugins) {
     addMcpPath(join8(plugin.path, "mcp_config.json"));
   }
-  const [activeSkillsBatches, activeMcps] = await Promise.all([
-    Promise.all(
-      dirsForScan.map(async (dir) => {
-        if (includeGlobal) {
-          return listAllCallableSkills({
-            projectDir: dir,
-            geminiHome: paths.geminiHome,
-            agentsHome: paths.agentsHome,
-            builtinSkillsRoot: paths.builtinSkillsRoot,
-            pluginsRoots: pluginRoots,
-            includeSystem: false
-          });
-        }
-        if (!dir) return [];
-        const all = await listAllCallableSkills({
-          projectDir: dir,
-          geminiHome: join8(dir, ".nonexistent-gemini-home"),
-          agentsHome: join8(dir, ".nonexistent-agents-home"),
-          builtinSkillsRoot: join8(dir, ".nonexistent-builtin"),
-          pluginsRoots: pluginRoots,
-          includeSystem: false
-        });
-        const resolvedDir = resolve7(dir);
-        return all.filter(
-          (s) => resolve7(s.path) === resolvedDir || resolve7(s.path).startsWith(`${resolvedDir}/`) || resolve7(s.path).startsWith(`${resolvedDir}\\`)
-        );
+  if (includeGlobal) {
+    for (const p of resolveMcpConfigPaths(paths.geminiHome, void 0, process.env.LIFT_MCP_CONFIG)) {
+      addMcpPath(p);
+    }
+    addMcpPath(paths.mcpConfigPath);
+  }
+  const skillPromises = projectDirs.map(
+    (dir) => listAllCallableSkills({
+      projectDir: dir,
+      geminiHome: paths.geminiHome,
+      agentsHome: paths.agentsHome,
+      builtinSkillsRoot: paths.builtinSkillsRoot,
+      scopedPluginRoots: folderScopedRootsMap.get(dir) ?? [],
+      includeGlobal: false,
+      includeSystem: false
+    })
+  );
+  if (includeGlobal) {
+    skillPromises.push(
+      listAllCallableSkills({
+        projectDir: void 0,
+        geminiHome: paths.geminiHome,
+        agentsHome: paths.agentsHome,
+        builtinSkillsRoot: paths.builtinSkillsRoot,
+        scopedPluginRoots: globalScopedRoots,
+        includeGlobal: true,
+        includeSystem: false
       })
-    ),
+    );
+  }
+  const [activeSkillsBatches, activeMcps] = await Promise.all([
+    Promise.all(skillPromises),
     readMergedMcpConfigWithSource(mcpPaths)
   ]);
-  const activeSkills = [];
-  const seenSkillKeys = /* @__PURE__ */ new Set();
-  for (const batch of activeSkillsBatches) {
-    for (const s of batch) {
-      const key = `${s.scope}:${normalizePath(s.path)}`;
-      if (!seenSkillKeys.has(key)) {
-        seenSkillKeys.add(key);
-        activeSkills.push({ ...s, enabled: true });
-      }
-    }
-  }
+  const activeSkills = mergeSkillsWithProjectPriority(activeSkillsBatches).map((s) => ({
+    ...s,
+    enabled: true
+  }));
   const rawMcps = Object.entries(activeMcps).map(([name, entry]) => ({
     name,
     scope: "project",
@@ -3981,10 +4026,11 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const incomingPlugins = await scanPluginsFromRoots([incomingPluginRoot]);
         const incomingAllSkills = await listAllCallableSkills({
           projectDir: mounted.folderPath,
-          geminiHome: join8(mounted.folderPath, ".nonexistent-gemini-home"),
-          agentsHome: join8(mounted.folderPath, ".nonexistent-agents-home"),
-          builtinSkillsRoot: join8(mounted.folderPath, ".nonexistent-builtin"),
-          pluginsRoots: [incomingPluginRoot],
+          geminiHome: paths.geminiHome,
+          agentsHome: paths.agentsHome,
+          builtinSkillsRoot: paths.builtinSkillsRoot,
+          scopedPluginRoots: [{ path: incomingPluginRoot, scope: "project" }],
+          includeGlobal: false,
           includeSystem: false
         });
         const incomingSkills = incomingAllSkills.filter(
@@ -4076,10 +4122,11 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           const otherPlugins = await scanPluginsFromRoots([otherPluginRoot]);
           const otherAllSkills = await listAllCallableSkills({
             projectDir: otherDir,
-            geminiHome: join8(otherDir, ".nonexistent-gemini-home"),
-            agentsHome: join8(otherDir, ".nonexistent-agents-home"),
-            builtinSkillsRoot: join8(otherDir, ".nonexistent-builtin"),
-            pluginsRoots: [otherPluginRoot],
+            geminiHome: paths.geminiHome,
+            agentsHome: paths.agentsHome,
+            builtinSkillsRoot: paths.builtinSkillsRoot,
+            scopedPluginRoots: [{ path: otherPluginRoot, scope: "project" }],
+            includeGlobal: false,
             includeSystem: false
           });
           const otherSkills = otherAllSkills.filter(
@@ -4518,8 +4565,8 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         }
         const projectDir = projectDirs[0];
         const isUnderDir = (targetPath, baseDir) => {
-          const resolvedTarget = resolve7(targetPath);
-          const resolvedBase = resolve7(baseDir);
+          const resolvedTarget = process.platform === "win32" ? resolve7(targetPath).toLowerCase() : resolve7(targetPath);
+          const resolvedBase = process.platform === "win32" ? resolve7(baseDir).toLowerCase() : resolve7(baseDir);
           return resolvedTarget === resolvedBase || resolvedTarget.startsWith(`${resolvedBase}/`) || resolvedTarget.startsWith(`${resolvedBase}\\`);
         };
         const isUnderAnyProjectDir = (targetPath) => projectDirs.some((dir) => isUnderDir(targetPath, dir));
@@ -4527,26 +4574,50 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           const resolvedTarget = resolve7(targetPath);
           return isUnderDir(resolvedTarget, paths.geminiHome) || isUnderDir(resolvedTarget, paths.agentsHome);
         };
-        const pluginRootSet = /* @__PURE__ */ new Set();
-        const userPluginRoots = [];
-        const dirsForScan = projectDirs.length > 0 ? projectDirs : [void 0];
-        for (const dir of dirsForScan) {
-          const roots = await resolvePluginRoots({
+        const seenRootNorms = /* @__PURE__ */ new Set();
+        const combinedScopedRoots = [];
+        const folderScopedRootsMap = /* @__PURE__ */ new Map();
+        const projectPluginRootSet = /* @__PURE__ */ new Set();
+        const addScopedRoot = (r, targetList) => {
+          const resolved = resolve7(r.path);
+          if (resolved.startsWith("/opt/antigravity/")) return;
+          const entry = { path: resolved, scope: r.scope };
+          const norm = normalizePath(resolved);
+          if (r.scope === "project") {
+            projectPluginRootSet.add(norm);
+          }
+          if (targetList && !targetList.some((x) => normalizePath(x.path) === norm)) {
+            targetList.push(entry);
+          }
+          if (!seenRootNorms.has(norm)) {
+            seenRootNorms.add(norm);
+            combinedScopedRoots.push(entry);
+          }
+        };
+        for (const dir of projectDirs) {
+          const dirRoots = [];
+          const roots = await resolveScopedPluginRoots({
             geminiHome: paths.geminiHome,
             projectDir: dir,
-            envPluginsRoot: process.env.LIFT_PLUGINS_ROOT
+            includeGlobal: false
           });
           for (const r of roots) {
-            const resolved = resolve7(r);
-            if (resolved.startsWith("/opt/antigravity/")) continue;
-            const norm = normalizePath(resolved);
-            if (!pluginRootSet.has(norm)) {
-              pluginRootSet.add(norm);
-              userPluginRoots.push(resolved);
-            }
+            addScopedRoot(r, dirRoots);
+          }
+          folderScopedRootsMap.set(dir, dirRoots);
+        }
+        const globalScopedRoots = [];
+        {
+          const roots = await resolveScopedPluginRoots({
+            geminiHome: paths.geminiHome,
+            envPluginsRoot: process.env.LIFT_PLUGINS_ROOT,
+            includeGlobal: true
+          });
+          for (const r of roots) {
+            addScopedRoot(r, globalScopedRoots);
           }
         }
-        const scannedPlugins = await scanPluginsFromRoots(userPluginRoots);
+        const scannedPlugins = await scanPluginsFromRoots(combinedScopedRoots.map((r) => r.path));
         const activePlugins = [];
         const seenPluginKeys = /* @__PURE__ */ new Set();
         for (const p of scannedPlugins) {
@@ -4567,7 +4638,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           ...scopedDisabledPlugins.filter((p) => !activePluginNames.has(p.name))
         ].map((p) => ({
           ...p,
-          scope: isUnderAnyProjectDir(p.path) ? "project" : "global"
+          scope: isUnderAnyProjectDir(p.path) || projectPluginRootSet.has(normalizePath(dirname7(p.path))) ? "project" : "global"
         }));
         const mcpPathSet = /* @__PURE__ */ new Set();
         const mcpPaths = [];
@@ -4578,18 +4649,39 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             mcpPaths.push(p);
           }
         };
-        for (const dir of dirsForScan) {
-          for (const p of resolveMcpConfigPaths(paths.geminiHome, dir, process.env.LIFT_MCP_CONFIG)) {
-            addMcpPath(p);
-          }
-        }
-        addMcpPath(paths.mcpConfigPath);
         const pluginMcpConfigMap = /* @__PURE__ */ new Map();
         for (const plugin of activePlugins) {
           const pluginMcpPath = join8(plugin.path, "mcp_config.json");
           pluginMcpConfigMap.set(normalizePath(pluginMcpPath), plugin.name);
           addMcpPath(pluginMcpPath);
         }
+        for (const p of resolveMcpConfigPaths(paths.geminiHome, void 0, process.env.LIFT_MCP_CONFIG)) {
+          addMcpPath(p);
+        }
+        addMcpPath(paths.mcpConfigPath);
+        const activeSkillPromises = projectDirs.map(
+          (dir) => listAllCallableSkills({
+            projectDir: dir,
+            geminiHome: paths.geminiHome,
+            agentsHome: paths.agentsHome,
+            builtinSkillsRoot: paths.builtinSkillsRoot,
+            scopedPluginRoots: folderScopedRootsMap.get(dir) ?? [],
+            includeGlobal: false,
+            includeSystem: false
+          })
+        );
+        activeSkillPromises.push(
+          listAllCallableSkills({
+            projectDir: void 0,
+            geminiHome: paths.geminiHome,
+            agentsHome: paths.agentsHome,
+            builtinSkillsRoot: paths.builtinSkillsRoot,
+            scopedPluginRoots: globalScopedRoots,
+            includeGlobal: true,
+            includeSystem: false
+          })
+        );
+        const dirsForDisabledScan = projectDirs.length > 0 ? projectDirs : [void 0];
         const [
           activeSkillsBatches,
           disabledSkillsBatches,
@@ -4598,20 +4690,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           allSecrets,
           projectInfo
         ] = await Promise.all([
+          Promise.all(activeSkillPromises),
           Promise.all(
-            dirsForScan.map(
-              (dir) => listAllCallableSkills({
-                projectDir: dir,
-                geminiHome: paths.geminiHome,
-                agentsHome: paths.agentsHome,
-                builtinSkillsRoot: paths.builtinSkillsRoot,
-                pluginsRoots: userPluginRoots,
-                includeSystem: false
-              })
-            )
-          ),
-          Promise.all(
-            dirsForScan.map((dir) => listDisabledSkills(paths.liftHome, dir, paths.geminiHome))
+            dirsForDisabledScan.map((dir) => listDisabledSkills(paths.liftHome, dir, paths.geminiHome))
           ),
           readMergedMcpConfigWithSource(mcpPaths),
           listDisabledMcps(paths.liftHome),
@@ -4673,17 +4754,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             return { ...info, paths: projectDirs };
           })()
         ]);
-        const activeSkills = [];
-        const seenActiveSkillPaths = /* @__PURE__ */ new Set();
-        for (const batch of activeSkillsBatches) {
-          for (const s of batch) {
-            const key = `${s.scope}:${normalizePath(s.path)}`;
-            if (!seenActiveSkillPaths.has(key)) {
-              seenActiveSkillPaths.add(key);
-              activeSkills.push(s);
-            }
-          }
-        }
+        const activeSkills = mergeSkillsWithProjectPriority(activeSkillsBatches);
         const disabledSkills = [];
         const seenDisabledSkillKeys = /* @__PURE__ */ new Set();
         for (const batch of disabledSkillsBatches) {
@@ -4726,8 +4797,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         for (const m of bundle?.mcps ?? []) {
           bundleMcpMap.set(m.name, m);
         }
+        const isProjectPluginMcp = (configPath) => projectPluginRootSet.has(normalizePath(dirname7(dirname7(configPath))));
         const inferMcpScope = (configPath, fallback) => {
-          if (configPath && isUnderAnyProjectDir(configPath)) {
+          if (configPath && (isUnderAnyProjectDir(configPath) || isProjectPluginMcp(configPath))) {
             return "project";
           }
           if (configPath && isGlobalResourcePath(configPath)) {
@@ -4764,7 +4836,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         };
         const scopedDisabledMcps = allDisabledMcps.filter(({ configPath }) => {
           if (!configPath) return true;
-          if (isUnderAnyProjectDir(configPath)) return true;
+          if (isUnderAnyProjectDir(configPath) || isProjectPluginMcp(configPath)) return true;
           return isGlobalResourcePath(configPath);
         });
         const rawMcps = [
