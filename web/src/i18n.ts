@@ -62,6 +62,13 @@ export interface Messages {
   moveToGlobal: string;
   globalDisableTitle: string;
   globalDisableWarning: string;
+  pluginSkillModeWarning: string;
+  confirmSwitchBtn: string;
+  associatedSkillsLabel: string;
+  dropZoneTitle: string;
+  dropZoneHint: string;
+  dropLargeFileWarning: string;
+  dropConfirmInstallBtn: string;
   confirmDisableBtn: string;
   cancelBtn: string;
   contextBudgetTitle: string;
@@ -257,6 +264,13 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     moveToGlobal: '移至全域',
     globalDisableTitle: '全域停用提醒',
     globalDisableWarning: '停用全域項目將影響所有專案。若只想在此專案停用，建議改用「移至專案」。',
+    pluginSkillModeWarning: '將外掛 Skill 切換為手動指令（/）可能會改變此外掛的自動觸發效果，確定繼續？',
+    confirmSwitchBtn: '確認切換',
+    associatedSkillsLabel: '關聯 Skills',
+    dropZoneTitle: '拖曳檔案自動安裝 Skill / Plugin / MCP',
+    dropZoneHint: '支援拖曳或點選 SKILL.md、plugin.json、mcp_config.json（.mcp.json）',
+    dropLargeFileWarning: '偵測到大檔案（超過 512 KB 或 5,000 tokens），安裝後可能佔用較多 Context 預算或磁碟空間，確定繼續？',
+    dropConfirmInstallBtn: '確認安裝',
     confirmDisableBtn: '確認全域停用',
     cancelBtn: '取消',
     contextBudgetTitle: 'Context 預算',
@@ -446,6 +460,13 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     moveToGlobal: '移至全局',
     globalDisableTitle: '全局停用提醒',
     globalDisableWarning: '停用全局项目将影响所有项目。若只想在此项目停用，建议改用“移至项目”。',
+    pluginSkillModeWarning: '将插件 Skill 切换为手动指令（/）可能会改变此插件的自动触发效果，确定继续？',
+    confirmSwitchBtn: '确认切换',
+    associatedSkillsLabel: '关联 Skills',
+    dropZoneTitle: '拖拽文件自动安装 Skill / Plugin / MCP',
+    dropZoneHint: '支持拖拽或点选 SKILL.md、plugin.json、mcp_config.json（.mcp.json）',
+    dropLargeFileWarning: '检测到大文件（超过 512 KB 或 5,000 tokens），安装后可能占用较多 Context 预算或磁盘空间，确定继续？',
+    dropConfirmInstallBtn: '确认安装',
     confirmDisableBtn: '确认全局停用',
     cancelBtn: '取消',
     contextBudgetTitle: 'Context 预算',
@@ -635,6 +656,13 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     moveToGlobal: 'Move to Global',
     globalDisableTitle: 'Global Disable Warning',
     globalDisableWarning: 'Disabling a global capability turns it off across all projects. To disable it only here, use "Move to Project" instead.',
+    pluginSkillModeWarning: 'Changing a plugin skill to manual (/cmd) may alter how this plugin behaves automatically. Continue?',
+    confirmSwitchBtn: 'Continue',
+    associatedSkillsLabel: 'Associated Skills',
+    dropZoneTitle: 'Drop files to auto-install Skill / Plugin / MCP',
+    dropZoneHint: 'Drop or select SKILL.md, plugin.json, or mcp_config.json (.mcp.json)',
+    dropLargeFileWarning: 'Large file detected (> 512 KB or > 5,000 tokens). Installing may consume significant Context Budget or disk space. Continue?',
+    dropConfirmInstallBtn: 'Install anyway',
     confirmDisableBtn: 'Disable Globally',
     cancelBtn: 'Cancel',
     contextBudgetTitle: 'Context Budget',

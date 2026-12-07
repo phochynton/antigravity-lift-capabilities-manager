@@ -49,6 +49,7 @@ const ROUTES = [
   { path: '/api/skills/install', method: 'POST' },
   { path: '/api/marketplace/search', method: 'POST' },
   { path: '/api/command/run', method: 'POST' },
+  { path: '/api/commands/drop-install', method: 'POST' },
   { path: '/api/bundle/export', method: 'POST' },
   { path: '/api/bundle/sync', method: 'POST' },
   { path: '/api/profiles/save', method: 'POST' },

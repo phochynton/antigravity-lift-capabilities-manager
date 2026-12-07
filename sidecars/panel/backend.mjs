@@ -1156,12 +1156,19 @@ async function listSkills(opts) {
       origin: "global",
       writable: true
     });
+    roots.push({
+      dir: join3(opts.geminiHome, "skills"),
+      scope: "global",
+      origin: "global",
+      writable: true
+    });
     const globalDeclared = await readSkillsJsonEntries(join3(opts.geminiHome, "config", "skills.json"));
     for (const dir of globalDeclared) {
       roots.push({ dir, scope: "global", origin: "global", writable: false });
     }
   }
   const seenPaths = /* @__PURE__ */ new Set();
+  const seenScopeNames = /* @__PURE__ */ new Set();
   const allSkills = [];
   for (const root of roots) {
     const resolvedRoot = resolve2(root.dir);
@@ -1173,9 +1180,21 @@ async function listSkills(opts) {
       origin: root.origin,
       writable: root.writable
     });
-    allSkills.push(...skills);
+    for (const s of skills) {
+      const key = `${s.scope}:${s.name}`;
+      if (!seenScopeNames.has(key)) {
+        seenScopeNames.add(key);
+        allSkills.push(s);
+      }
+    }
   }
   return allSkills;
+}
+async function listSystemBuiltinSkills(builtinSkillsRoot = DEFAULT_BUILTIN_SKILLS_ROOT) {
+  return scanSkillsRoot(builtinSkillsRoot, "global", {
+    origin: "builtin",
+    writable: false
+  });
 }
 function isUnderAnyPrefix(targetPath, prefixes) {
   const resolvedTarget = process.platform === "win32" ? resolve2(targetPath).toLowerCase() : resolve2(targetPath);
@@ -2246,6 +2265,15 @@ async function inspectProjectConfig(projectDir, source = "antigravity", nameOpts
     source
   };
 }
+async function mergeDetectedProjectDirs(dirs, source = "antigravity") {
+  const detectedSet = /* @__PURE__ */ new Set();
+  for (const dir of dirs) {
+    if (!existsSync(dir)) continue;
+    const inspected = await inspectProjectConfig(dir, source);
+    for (const d of inspected.detectedDirs) detectedSet.add(d);
+  }
+  return Array.from(detectedSet);
+}
 function getAntigravityStorageDirs(home = homedir4(), platform = process.platform, env = process.env) {
   const envDirs = (env.LIFT_ANTIGRAVITY_STORAGE_DIRS || "").split(platform === "win32" ? ";" : ":").map((s) => s.trim()).filter(Boolean);
   if (envDirs.length > 0) {
@@ -2677,12 +2705,7 @@ async function scanLocalProjects(opts) {
     const source = matchesWorkspace ? "workspace" : "antigravity";
     const existingDirs = entry.paths.filter((p) => existsSync(p));
     if (existingDirs.length > 0) {
-      const detectedSet = /* @__PURE__ */ new Set();
-      for (const dir of existingDirs) {
-        const inspected = await inspectProjectConfig(dir, source);
-        for (const d of inspected.detectedDirs) detectedSet.add(d);
-      }
-      const detectedDirs = Array.from(detectedSet);
+      const detectedDirs = await mergeDetectedProjectDirs(existingDirs, source);
       results.push({
         id: entry.id,
         path: entry.path,
@@ -3802,7 +3825,7 @@ async function computeScopeSummary(paths, projectDirs, includeGlobal) {
   });
   return {
     skillCount: activeSkills.length,
-    pluginCount: activePlugins.length,
+    pluginCount: activePlugins.filter((p) => p.name !== "local-mcps").length,
     mcpCount: rawMcps.length,
     totalTokens: budget.totalTokens,
     windowPercent: budget.windowPercent
@@ -4723,7 +4746,8 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             const agLabel = agEntries.find((e) => e.path === projectDir)?.label;
             const customName = matchedCfg?.name || saved?.customName?.trim() || void 0;
             const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || void 0;
-            const info = existsSync3(projectDir) ? await inspectProjectConfig(projectDir, "workspace", {
+            const existingDirs = projectDirs.filter((d) => existsSync3(d));
+            const baseInfo = existingDirs.length > 0 ? await inspectProjectConfig(existingDirs[0], "workspace", {
               customName,
               antigravityLabel: agLabel,
               envProjectName
@@ -4741,6 +4765,14 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
               antigravityLabel: agLabel,
               envProjectName
             });
+            const detectedDirs = existingDirs.length > 0 ? await mergeDetectedProjectDirs(existingDirs, "workspace") : baseInfo.detectedDirs;
+            const hasProjectConfig = detectedDirs.length > 0;
+            const info = {
+              ...baseInfo,
+              hasProjectConfig,
+              inheritsGlobal: !hasProjectConfig,
+              detectedDirs
+            };
             if (matchedCfg) {
               return {
                 ...info,
@@ -4845,30 +4877,65 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           ),
           ...scopedDisabledMcps.filter(({ name }) => !(name in activeMcps)).map(({ name, configPath, server }) => formatMcp(name, server, false, configPath))
         ];
+        const systemBuiltinSkills = await listSystemBuiltinSkills(paths.builtinSkillsRoot);
         const budget = buildContextBudget({
           skills: rawSkills,
           mcps: rawMcps
         });
         const toPct = (tokens) => budget.totalTokens > 0 ? Math.round(tokens / budget.totalTokens * 1e3) / 10 : 0;
+        const pluginToMcpNames = /* @__PURE__ */ new Map();
+        for (const m of rawMcps) {
+          if (m.pluginName) {
+            const list = pluginToMcpNames.get(m.pluginName) ?? [];
+            list.push(m.name);
+            pluginToMcpNames.set(m.pluginName, list);
+          }
+        }
         const skills = rawSkills.map((s) => {
           const estimatedTokens = estimateSkillTokens(s);
+          const isSystemPath = resolve7(s.path).startsWith("/opt/antigravity/");
+          const canSwitchMode = Boolean(s.hasSkillMd) && s.origin !== "builtin" && s.origin !== "workflow" && !isSystemPath && (s.writable !== false || s.origin === "plugin");
+          const associatedPlugin = s.pluginName;
+          const mcpMatches = s.pluginName ? pluginToMcpNames.get(s.pluginName) : void 0;
+          const associatedMcp = mcpMatches?.[0];
           return {
             ...s,
             estimatedTokens,
-            budgetPercent: toPct(estimatedTokens)
+            budgetPercent: toPct(estimatedTokens),
+            canSwitchMode,
+            ...associatedPlugin ? { associatedPlugin } : {},
+            ...associatedMcp ? { associatedMcp } : {}
           };
         }).sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
+        const toAssociatedSummary = (s) => ({
+          name: s.name,
+          path: s.path,
+          scope: s.scope,
+          invocationMode: s.invocationMode ?? "auto",
+          estimatedTokens: s.estimatedTokens,
+          canSwitchMode: s.canSwitchMode,
+          enabled: s.enabled !== false
+        });
         const mcps = rawMcps.map((m) => {
           const estimatedTokens = estimateMcpTokens(m);
+          const associatedSkills = m.pluginName ? skills.filter((s) => s.pluginName === m.pluginName).map(toAssociatedSummary) : [];
           return {
             ...m,
             estimatedTokens,
-            budgetPercent: toPct(estimatedTokens)
+            budgetPercent: toPct(estimatedTokens),
+            ...associatedSkills.length > 0 ? { associatedSkills } : {}
           };
         }).sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
-        const plugins = rawPlugins.map((p) => {
+        const plugins = rawPlugins.filter((p) => p.name !== "local-mcps").map((p) => {
+          const associatedSkills = skills.filter((s) => s.pluginName === p.name).map(toAssociatedSummary);
           if (p.enabled === false) {
-            return { ...p, estimatedTokens: 0, budgetPercent: 0, bundledMcpCount: 0 };
+            return {
+              ...p,
+              estimatedTokens: 0,
+              budgetPercent: 0,
+              bundledMcpCount: 0,
+              associatedSkills
+            };
           }
           const skillTokens = skills.filter((s) => s.pluginName === p.name).reduce((sum, s) => sum + s.estimatedTokens, 0);
           const bundledMcps = mcps.filter((m) => m.pluginName === p.name);
@@ -4878,9 +4945,41 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             ...p,
             estimatedTokens,
             budgetPercent: toPct(estimatedTokens),
-            bundledMcpCount: bundledMcps.length
+            bundledMcpCount: bundledMcps.length,
+            associatedSkills
           };
         }).sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
+        const activeAutoSkills = skills.filter(
+          (s) => s.enabled !== false && (s.invocationMode ?? "auto") === "auto"
+        );
+        const nonBuiltinAuto = activeAutoSkills.filter((s) => s.origin !== "plugin");
+        const assocAuto = activeAutoSkills.filter((s) => s.origin === "plugin");
+        const activeMcpItems = mcps.filter((m) => m.enabled);
+        const nonBuiltinTokens = nonBuiltinAuto.reduce((sum, s) => sum + s.estimatedTokens, 0);
+        const assocTokens = assocAuto.reduce((sum, s) => sum + s.estimatedTokens, 0);
+        const systemBuiltinTokens = systemBuiltinSkills.reduce(
+          (sum, s) => sum + estimateSkillTokens({ ...s, invocationMode: "auto", enabled: true }),
+          0
+        );
+        const activeMcpTokens = activeMcpItems.reduce((sum, m) => sum + m.estimatedTokens, 0);
+        const totalStandbyTokens = nonBuiltinTokens + assocTokens + systemBuiltinTokens + activeMcpTokens;
+        const totalItems = nonBuiltinAuto.length + assocAuto.length + systemBuiltinSkills.length + activeMcpItems.length;
+        const budgetWithOverview = {
+          ...budget,
+          overview: {
+            maxTokens: budget.windowTokens,
+            nonBuiltinSkills: { count: nonBuiltinAuto.length, standbyTokens: nonBuiltinTokens },
+            associatedSkills: { count: assocAuto.length, standbyTokens: assocTokens },
+            systemBuiltinSkills: {
+              count: systemBuiltinSkills.length,
+              standbyTokens: systemBuiltinTokens
+            },
+            activeMcps: { count: activeMcpItems.length, standbyTokens: activeMcpTokens },
+            totalItems,
+            totalStandbyTokens,
+            usagePercent: Math.round(totalStandbyTokens / budget.windowTokens * 1e4) / 100
+          }
+        };
         return {
           status: 200,
           body: {
@@ -4890,7 +4989,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             plugins,
             mcps,
             bundle,
-            budget
+            budget: budgetWithOverview
           }
         };
       }
@@ -5112,6 +5211,100 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           dispatch: (nextPath, nextPayload) => dispatchApi(nextPath, nextPayload ?? {}, acceptLanguage)
         });
         return { status: 200, body: result };
+      }
+      case "/api/commands/drop-install": {
+        const rawFiles = Array.isArray(payload.files) ? payload.files : [];
+        if (rawFiles.length === 0) {
+          return { status: 400, body: { error: "No files provided" } };
+        }
+        const project = typeof payload.project === "string" && payload.project.trim() ? payload.project.trim() : null;
+        const scope = payload.scope === "project" && project ? "project" : "global";
+        const confirmLargeFile = Boolean(payload.confirmLargeFile);
+        const LARGE_FILE_BYTES = 512 * 1024;
+        const LARGE_FILE_TOKENS = 5e3;
+        const parsedFiles = rawFiles.map((f) => {
+          const item = f ?? {};
+          const name = String(item.name ?? "file");
+          const content = String(item.content ?? "");
+          const sizeBytes = typeof item.sizeBytes === "number" ? item.sizeBytes : Buffer.byteLength(content, "utf8");
+          const estimatedTokens = estimateTokens(content);
+          return { name, content, sizeBytes, estimatedTokens };
+        });
+        const largeFiles = parsedFiles.filter(
+          (f) => f.sizeBytes > LARGE_FILE_BYTES || f.estimatedTokens > LARGE_FILE_TOKENS
+        );
+        if (largeFiles.length > 0 && !confirmLargeFile) {
+          return {
+            status: 200,
+            body: {
+              ok: false,
+              needsConfirm: true,
+              largeFiles: largeFiles.map((f) => ({
+                name: f.name,
+                sizeBytes: f.sizeBytes,
+                estimatedTokens: f.estimatedTokens
+              }))
+            }
+          };
+        }
+        const installed = [];
+        for (const file of parsedFiles) {
+          const lower = file.name.toLowerCase();
+          if (lower === "skill.md" || lower.endsWith(".md")) {
+            const fm = parseSkillFrontmatter(file.content);
+            const fallbackName = file.name.replace(/\.md$/i, "") || "dropped-skill";
+            const skillName = validateSkillName(fm.name?.trim() || fallbackName);
+            const targetDir = scope === "project" && project ? join8(resolve7(project), ".agents", "skills", skillName) : join8(paths.geminiHome, "config", "skills", skillName);
+            await mkdir7(targetDir, { recursive: true });
+            await writeFile8(join8(targetDir, "SKILL.md"), file.content, "utf8");
+            installed.push({ kind: "skill", name: skillName, scope });
+            continue;
+          }
+          if (lower.endsWith(".json")) {
+            let json;
+            try {
+              json = JSON.parse(file.content);
+            } catch {
+              return {
+                status: 400,
+                body: { error: `Invalid JSON in ${file.name}` }
+              };
+            }
+            if (json.mcpServers && typeof json.mcpServers === "object" && !Array.isArray(json.mcpServers)) {
+              const targetConfigPath = scope === "project" && project ? await ensureLocalMcpsPluginConfig(project) : paths.mcpConfigPath;
+              for (const [srvName, srvDef] of Object.entries(json.mcpServers)) {
+                await upsertMcpServer(
+                  targetConfigPath,
+                  {
+                    name: srvName,
+                    scope,
+                    transport: inferTransport2(srvDef),
+                    command: srvDef.command,
+                    args: srvDef.args,
+                    url: srvDef.url ?? srvDef.serverUrl,
+                    envKeys: srvDef.env ? Object.keys(srvDef.env) : void 0
+                  },
+                  srvDef.env
+                );
+                installed.push({ kind: "mcp", name: srvName, scope });
+              }
+              continue;
+            }
+            if (typeof json.name === "string" && json.name.trim()) {
+              const pluginName = validateSkillName(json.name.trim());
+              const pluginDir = scope === "project" && project ? join8(resolve7(project), ".agents", "plugins", pluginName) : join8(paths.geminiHome, "config", "plugins", pluginName);
+              await mkdir7(pluginDir, { recursive: true });
+              await writeFile8(join8(pluginDir, "plugin.json"), file.content, "utf8");
+              installed.push({ kind: "plugin", name: pluginName, scope });
+              continue;
+            }
+          }
+          return {
+            status: 400,
+            body: { error: `Unsupported file type for auto-install: ${file.name}` }
+          };
+        }
+        return { status: 200, body: { ok: true, installed } };
       }
       case "/api/mcps/secrets": {
         const env = payload.env ?? {};

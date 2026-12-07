@@ -442,6 +442,20 @@ export async function runLiftCommand(params: {
   return postApi('/api/command/run', params);
 }
 
+export async function dropInstallFiles(params: {
+  files: Array<{ name: string; content: string; sizeBytes: number }>;
+  scope: 'project' | 'global';
+  project: string | null;
+  confirmLargeFile?: boolean;
+}): Promise<{
+  ok: boolean;
+  needsConfirm?: boolean;
+  largeFiles?: Array<{ name: string; sizeBytes: number; estimatedTokens: number }>;
+  installed?: Array<{ kind: 'skill' | 'plugin' | 'mcp'; name: string; scope: string }>;
+}> {
+  return postApi('/api/commands/drop-install', params);
+}
+
 export function isAgentBridgeAvailable(): boolean {
   return typeof (window as unknown as SidecarGlobal).sidecar?.agent?.sendMessage === 'function';
 }

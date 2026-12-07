@@ -43,6 +43,11 @@ export function SkillsTab({
   const [preview, setPreview] = useState<{ name: string; content: string } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmGlobalDisableKey, setConfirmGlobalDisableKey] = useState<string | null>(null);
+  const [confirmPluginMode, setConfirmPluginMode] = useState<{
+    key: string;
+    skill: SkillResource;
+    nextMode: 'auto' | 'manual';
+  } | null>(null);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
 
   const toggleExpanded = (key: string) => {
@@ -166,7 +171,8 @@ export function SkillsTab({
     const isPluginManaged = skill.origin === 'plugin' || Boolean(skill.pluginName);
     const isWorkflow = skill.origin === 'workflow';
     const canToggleEnable = skill.writable !== false && !isPluginManaged && !isWorkflow;
-    const canSwitchMode = skill.writable !== false && !isPluginManaged && !isWorkflow && skill.hasSkillMd;
+    const canSwitchMode =
+      skill.canSwitchMode ?? (skill.writable !== false && !isPluginManaged && !isWorkflow && skill.hasSkillMd);
     const canMove =
       Boolean(selectedProject) &&
       skill.enabled &&
@@ -176,6 +182,7 @@ export function SkillsTab({
     const tokens = skill.estimatedTokens ?? 0;
     const pct = skill.budgetPercent ?? 0;
     const isConfirmingDisable = confirmGlobalDisableKey === key;
+    const isConfirmingPluginMode = confirmPluginMode?.key === key;
     const isExpanded = expandedKeys.has(key);
 
     return (
@@ -216,7 +223,16 @@ export function SkillsTab({
               type="button"
               className={`switch ${mode === 'manual' ? 'mode-manual' : 'mode-auto'}`}
               disabled={busyKey === key}
-              onClick={() => handleModeChange(skill, mode === 'auto' ? 'manual' : 'auto')}
+              onClick={() => {
+                const nextMode = mode === 'auto' ? 'manual' : 'auto';
+                if (isPluginManaged) {
+                  setConfirmPluginMode((cur) =>
+                    cur?.key === key ? null : { key, skill, nextMode },
+                  );
+                  return;
+                }
+                void handleModeChange(skill, nextMode);
+              }}
               aria-label={`${skill.name}: ${mode === 'auto' ? t.switchToManual : t.switchToAuto}`}
               title={mode === 'auto' ? t.switchToManual : t.switchToAuto}
             >
@@ -224,6 +240,36 @@ export function SkillsTab({
             </button>
           )}
         </div>
+
+        {isConfirmingPluginMode && confirmPluginMode && (
+          <div className="global-warn-box">
+            <div className="global-warn-text">
+              <AlertTriangle size={13} aria-hidden="true" />
+              <span>{t.pluginSkillModeWarning}</span>
+            </div>
+            <div className="global-warn-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setConfirmPluginMode(null)}
+              >
+                {t.cancelBtn}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={busyKey === key}
+                onClick={async () => {
+                  const pending = confirmPluginMode;
+                  setConfirmPluginMode(null);
+                  await handleModeChange(pending.skill, pending.nextMode);
+                }}
+              >
+                {t.confirmSwitchBtn}
+              </button>
+            </div>
+          </div>
+        )}
 
         {isConfirmingDisable && (
           <div className="global-warn-box">

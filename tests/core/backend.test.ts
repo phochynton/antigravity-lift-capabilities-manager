@@ -179,6 +179,7 @@ describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)
     expect(res.status).toBe(200);
     const body = res.body as {
       skills: Array<{ name: string }>;
+      plugins: Array<{ name: string }>;
       mcps: Array<{ name: string }>;
       budget?: { breakdown: Array<{ name: string }> };
     };
@@ -187,6 +188,7 @@ describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)
     expect(skillNames).toContain('skill-b');
     // Symlinked dirA must not double-count skill-a
     expect(skillNames.filter((n) => n === 'skill-a')).toHaveLength(1);
+    expect(body.plugins.map((p) => p.name)).not.toContain('local-mcps');
     expect(body.mcps.map((m) => m.name)).toContain('mcp-b');
     expect(body.budget?.breakdown.filter((b) => b.name === 'skill-a')).toHaveLength(1);
 
@@ -803,4 +805,184 @@ describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)
     expect(resBody.plugins.find((p) => p.name === 'ext-plugin')?.scope).toBe('project');
     expect(resBody.mcps.find((m) => m.name === 'ext-mcp')?.scope).toBe('project');
   });
+
+  it('detects projectInfo.hasProjectConfig=true when paths[0] has no .agents but paths[1] does', async () => {
+    const { root, configProjects } = setupIsolatedEnv();
+    const dirA = join(root, 'empty-first');
+    const dirB = join(root, 'configured-second');
+    mkdirSync(dirA, { recursive: true });
+    mkdirSync(join(dirB, '.agents', 'skills', 'second-skill'), { recursive: true });
+    writeFileSync(
+      join(dirB, '.agents', 'skills', 'second-skill', 'SKILL.md'),
+      '---\nname: second-skill\ndescription: In second folder\n---\nBody',
+      'utf8',
+    );
+    writeFileSync(
+      join(configProjects, 'multi-inherit-uuid.json'),
+      JSON.stringify({
+        name: 'Multi Folder Project',
+        projectResources: {
+          resources: [{ folderUri: `file://${dirA}` }, { folderUri: `file://${dirB}` }],
+        },
+      }),
+      'utf8',
+    );
+
+    const resApi = await dispatchApi('/api/resources', {
+      project: dirA,
+      projectId: 'multi-inherit-uuid',
+      projectPaths: [dirA, dirB],
+    });
+    expect(resApi.status).toBe(200);
+    const body = resApi.body as {
+      projectInfo: {
+        hasProjectConfig: boolean;
+        inheritsGlobal: boolean;
+        detectedDirs: string[];
+      } | null;
+    };
+    expect(body.projectInfo).not.toBeNull();
+    expect(body.projectInfo?.hasProjectConfig).toBe(true);
+    expect(body.projectInfo?.inheritsGlobal).toBe(false);
+    expect(body.projectInfo?.detectedDirs).toContain('.agents');
+  });
+
+  it('scans <geminiHome>/skills, groups associatedSkills under plugins/MCPs, allows plugin skill mode switch, and returns budget.overview', async () => {
+    const { root, geminiHome } = setupIsolatedEnv();
+    const vmSkillDir = join(geminiHome, 'skills', 'vm-skill');
+    mkdirSync(vmSkillDir, { recursive: true });
+    writeFileSync(
+      join(vmSkillDir, 'SKILL.md'),
+      '---\nname: vm-skill\ndescription: VM global skill\n---\nVM body',
+      'utf8',
+    );
+
+    const pluginDir = join(geminiHome, 'config', 'plugins', 'demo-plugin');
+    mkdirSync(join(pluginDir, 'skills', 'demo-assoc'), { recursive: true });
+    writeFileSync(
+      join(pluginDir, 'plugin.json'),
+      JSON.stringify({ name: 'demo-plugin', version: '1.0.0' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(pluginDir, 'skills', 'demo-assoc', 'SKILL.md'),
+      '---\nname: demo-assoc\ndescription: Associated skill\n---\nAssoc body',
+      'utf8',
+    );
+    writeFileSync(
+      join(pluginDir, 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { 'demo-mcp': { command: 'npx', args: ['-y', 'demo'] } } }),
+      'utf8',
+    );
+
+    const res = await dispatchApi('/api/resources', { project: 'global' });
+    expect(res.status).toBe(200);
+    const body = res.body as {
+      skills: Array<{ name: string; canSwitchMode?: boolean; associatedPlugin?: string }>;
+      plugins: Array<{ name: string; associatedSkills?: Array<{ name: string }> }>;
+      mcps: Array<{ name: string; associatedSkills?: Array<{ name: string }> }>;
+      budget: {
+        overview?: {
+          maxTokens: number;
+          nonBuiltinSkills: { count: number; standbyTokens: number };
+          associatedSkills: { count: number; standbyTokens: number };
+          systemBuiltinSkills: { count: number; standbyTokens: number };
+          activeMcps: { count: number; standbyTokens: number };
+          totalItems: number;
+          totalStandbyTokens: number;
+          usagePercent: number;
+        };
+      };
+    };
+
+    expect(body.skills.some((s) => s.name === 'vm-skill')).toBe(true);
+    const assoc = body.skills.find((s) => s.name === 'demo-assoc');
+    expect(assoc?.associatedPlugin).toBe('demo-plugin');
+    expect(assoc?.canSwitchMode).toBe(true);
+
+    const plugin = body.plugins.find((p) => p.name === 'demo-plugin');
+    expect(plugin?.associatedSkills?.map((s) => s.name)).toContain('demo-assoc');
+    const mcp = body.mcps.find((m) => m.name === 'demo-mcp');
+    expect(mcp?.associatedSkills?.map((s) => s.name)).toContain('demo-assoc');
+
+    expect(body.budget.overview?.maxTokens).toBe(20000);
+    expect(body.budget.overview?.nonBuiltinSkills.count).toBe(1);
+    expect(body.budget.overview?.associatedSkills.count).toBe(1);
+    expect(body.budget.overview?.activeMcps.count).toBe(1);
+    expect(body.budget.overview?.totalItems).toBeGreaterThanOrEqual(3);
+
+    // Switching user plugin skill to manual succeeds
+    const modeRes = await dispatchApi('/api/skills/invocation-mode', {
+      path: join(pluginDir, 'skills', 'demo-assoc'),
+      mode: 'manual',
+      writable: true,
+    });
+    expect(modeRes.status).toBe(200);
+  });
+
+  it('POST /api/commands/drop-install auto-detects Skill/Plugin/MCP and warns on large files', async () => {
+    const { geminiHome } = setupIsolatedEnv();
+
+    // 1. Small SKILL.md -> installs directly
+    const skillRes = await dispatchApi('/api/commands/drop-install', {
+      scope: 'global',
+      files: [
+        {
+          name: 'SKILL.md',
+          content: '---\nname: dropped-skill\ndescription: Dropped\n---\nHello dropped',
+          sizeBytes: 64,
+        },
+      ],
+    });
+    expect(skillRes.status).toBe(200);
+    expect((skillRes.body as { ok: boolean; installed: Array<{ kind: string; name: string }> }).ok).toBe(true);
+    expect(
+      existsSync(join(geminiHome, 'config', 'skills', 'dropped-skill', 'SKILL.md')),
+    ).toBe(true);
+
+    // 2. Large file (> 512 KB) -> needsConfirm: true unless confirmLargeFile: true
+    const largeContent = `---\nname: huge-skill\ndescription: Huge\n---\n${'x'.repeat(520 * 1024)}`;
+    const warnRes = await dispatchApi('/api/commands/drop-install', {
+      scope: 'global',
+      files: [{ name: 'SKILL.md', content: largeContent, sizeBytes: largeContent.length }],
+    });
+    expect(warnRes.status).toBe(200);
+    expect((warnRes.body as { needsConfirm?: boolean }).needsConfirm).toBe(true);
+    expect(existsSync(join(geminiHome, 'config', 'skills', 'huge-skill'))).toBe(false);
+
+    const confirmRes = await dispatchApi('/api/commands/drop-install', {
+      scope: 'global',
+      confirmLargeFile: true,
+      files: [{ name: 'SKILL.md', content: largeContent, sizeBytes: largeContent.length }],
+    });
+    expect(confirmRes.status).toBe(200);
+    expect((confirmRes.body as { ok: boolean }).ok).toBe(true);
+    expect(existsSync(join(geminiHome, 'config', 'skills', 'huge-skill', 'SKILL.md'))).toBe(true);
+
+    // 3. mcp_config.json -> installs MCP server
+    const mcpRes = await dispatchApi('/api/commands/drop-install', {
+      scope: 'global',
+      files: [
+        {
+          name: 'mcp_config.json',
+          content: JSON.stringify({ mcpServers: { droppedMcp: { command: 'npx', args: ['-y', 'm'] } } }),
+          sizeBytes: 80,
+        },
+      ],
+    });
+    expect(mcpRes.status).toBe(200);
+    expect(
+      (mcpRes.body as { installed: Array<{ kind: string; name: string }> }).installed[0],
+    ).toMatchObject({ kind: 'mcp', name: 'droppedMcp' });
+
+    // 4. Malformed JSON -> 400
+    const badJsonRes = await dispatchApi('/api/commands/drop-install', {
+      scope: 'global',
+      files: [{ name: 'bad.json', content: '{not valid json', sizeBytes: 15 }],
+    });
+    expect(badJsonRes.status).toBe(400);
+  });
 });
+
+
+

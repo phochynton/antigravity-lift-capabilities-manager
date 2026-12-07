@@ -451,3 +451,86 @@ export async function readMergedMcpConfigWithSource(
   return merged;
 }
 
+export interface LegacyProjectMcpFile {
+  configPath: string;
+  serverNames: string[];
+  servers: Record<string, RawMcpServer>;
+}
+
+export async function findLegacyProjectMcpConfigs(
+  projectDir: string,
+): Promise<LegacyProjectMcpFile[]> {
+  const candidates = [
+    join(projectDir, '.mcp.json'),
+    join(projectDir, '.gemini', 'mcp_config.json'),
+    join(projectDir, '.agents', 'mcp_config.json'),
+  ];
+  const results: LegacyProjectMcpFile[] = [];
+  for (const configPath of candidates) {
+    try {
+      const servers = await readMcpConfig(configPath);
+      const serverNames = Object.keys(servers);
+      if (serverNames.length > 0) {
+        results.push({ configPath, serverNames, servers });
+      }
+    } catch {
+      // Ignore missing or unreadable legacy MCP config
+    }
+  }
+  return results;
+}
+
+export async function migrateLegacyProjectMcpsToLocalMcps(
+  projectDir: string,
+): Promise<{
+  migratedServers: string[];
+  targetConfigPath: string;
+  removedFiles: string[];
+}> {
+  const legacyFiles = await findLegacyProjectMcpConfigs(projectDir);
+  const pluginDir = join(projectDir, '.agents', 'plugins', 'local-mcps');
+  const targetConfigPath = join(pluginDir, 'mcp_config.json');
+  if (legacyFiles.length === 0) {
+    return { migratedServers: [], targetConfigPath, removedFiles: [] };
+  }
+
+  await mkdir(pluginDir, { recursive: true });
+  const pluginJsonPath = join(pluginDir, 'plugin.json');
+  try {
+    await readFile(pluginJsonPath, 'utf8');
+  } catch (err) {
+    if (isEnoent(err)) {
+      await atomicWriteJson(pluginJsonPath, {
+        name: 'local-mcps',
+        displayName: 'Local MCPs',
+        version: '1.0.0',
+      });
+    } else {
+      throw err;
+    }
+  }
+
+  const targetParsed = await readParsedMcpFile(targetConfigPath);
+  const migratedServers: string[] = [];
+  const removedFiles: string[] = [];
+
+  for (const file of legacyFiles) {
+    for (const [name, server] of Object.entries(file.servers)) {
+      if (!(name in targetParsed.servers)) {
+        targetParsed.servers[name] = server;
+        migratedServers.push(name);
+      }
+    }
+  }
+
+  await writeMcpFile(targetConfigPath, targetParsed, targetParsed.servers);
+
+  for (const file of legacyFiles) {
+    await unlink(file.configPath).catch(() => {});
+    removedFiles.push(file.configPath);
+  }
+
+  return { migratedServers, targetConfigPath, removedFiles };
+}
+
+
