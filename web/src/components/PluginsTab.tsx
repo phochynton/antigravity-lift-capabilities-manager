@@ -160,14 +160,26 @@ export function PluginsTab({
 
             {plugin.description && <div className="card-desc">{plugin.description}</div>}
 
-            {plugin.skills.length > 0 && (
+            {(plugin.associatedSkills?.length ?? 0) > 0 ? (
               <div className="badge-row">
-                {plugin.skills.map((skill) => (
-                  <span key={skill} className="badge">
-                    {skill}
+                <span className="badge accent">{t.associatedSkillsLabel}</span>
+                {plugin.associatedSkills!.map((s) => (
+                  <span key={s.name} className="badge">
+                    {s.name} ({s.invocationMode === 'manual' ? t.skillModeManual : t.skillModeAuto}
+                    {s.estimatedTokens > 0 ? ` · ~${s.estimatedTokens}` : ''})
                   </span>
                 ))}
               </div>
+            ) : (
+              plugin.skills.length > 0 && (
+                <div className="badge-row">
+                  {plugin.skills.map((skill) => (
+                    <span key={skill} className="badge">
+                      {skill}
+                    </span>
+                  ))}
+                </div>
+              )
             )}
 
             {hasBundledItems && (

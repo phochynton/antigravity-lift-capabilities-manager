@@ -117,6 +117,19 @@ export async function inspectProjectConfig(
   };
 }
 
+export async function mergeDetectedProjectDirs(
+  dirs: string[],
+  source: ProjectInfo['source'] = 'antigravity',
+): Promise<string[]> {
+  const detectedSet = new Set<string>();
+  for (const dir of dirs) {
+    if (!existsSync(dir)) continue;
+    const inspected = await inspectProjectConfig(dir, source);
+    for (const d of inspected.detectedDirs) detectedSet.add(d);
+  }
+  return Array.from(detectedSet);
+}
+
 export function getAntigravityStorageDirs(
   home: string = homedir(),
   platform: NodeJS.Platform = process.platform,
@@ -820,12 +833,7 @@ export async function scanLocalProjects(opts: {
     const source: ProjectInfo['source'] = matchesWorkspace ? 'workspace' : 'antigravity';
     const existingDirs = entry.paths.filter((p) => existsSync(p));
     if (existingDirs.length > 0) {
-      const detectedSet = new Set<string>();
-      for (const dir of existingDirs) {
-        const inspected = await inspectProjectConfig(dir, source);
-        for (const d of inspected.detectedDirs) detectedSet.add(d);
-      }
-      const detectedDirs = Array.from(detectedSet);
+      const detectedDirs = await mergeDetectedProjectDirs(existingDirs, source);
       results.push({
         id: entry.id,
         path: entry.path,

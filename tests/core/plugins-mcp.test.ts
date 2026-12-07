@@ -15,6 +15,8 @@ import {
   upsertMcpServer,
   toggleMcpServer,
   moveMcpServer,
+  findLegacyProjectMcpConfigs,
+  migrateLegacyProjectMcpsToLocalMcps,
 } from '../../src/core/mcp.js';
 
 describe('Plugin Inspector & MCP Manager', () => {
@@ -310,5 +312,39 @@ describe('Plugin Inspector & MCP Manager', () => {
         customMcp,
       ]);
     });
+
+    it('finds legacy project MCP configs and migrates them into .agents/plugins/local-mcps/', async () => {
+      const root = makeTempDir('lift-legacy-mcp-migrate-');
+      const projectDir = join(root, 'proj');
+      mkdirSync(join(projectDir, '.gemini'), { recursive: true });
+      mkdirSync(join(projectDir, '.agents'), { recursive: true });
+
+      writeFileSync(
+        join(projectDir, '.mcp.json'),
+        JSON.stringify({ mcpServers: { legacyOne: { command: 'npx', args: ['-y', 'one'] } } }),
+        'utf8',
+      );
+      writeFileSync(
+        join(projectDir, '.gemini', 'mcp_config.json'),
+        JSON.stringify({ mcpServers: { legacyTwo: { url: 'https://example.com/sse' } } }),
+        'utf8',
+      );
+
+      const found = await findLegacyProjectMcpConfigs(projectDir);
+      expect(found.map((f) => f.serverNames).flat().sort()).toEqual(['legacyOne', 'legacyTwo']);
+
+      const result = await migrateLegacyProjectMcpsToLocalMcps(projectDir);
+      expect(result.migratedServers.sort()).toEqual(['legacyOne', 'legacyTwo']);
+      expect(
+        existsSync(join(projectDir, '.agents', 'plugins', 'local-mcps', 'plugin.json')),
+      ).toBe(true);
+      const localMcps = await readMcpConfig(
+        join(projectDir, '.agents', 'plugins', 'local-mcps', 'mcp_config.json'),
+      );
+      expect(Object.keys(localMcps).sort()).toEqual(['legacyOne', 'legacyTwo']);
+      expect(existsSync(join(projectDir, '.mcp.json'))).toBe(false);
+      expect(existsSync(join(projectDir, '.gemini', 'mcp_config.json'))).toBe(false);
+    });
   });
 });
+

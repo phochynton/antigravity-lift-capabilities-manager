@@ -70,7 +70,7 @@ describe('Skill Manager', () => {
     );
 
     const skills = await listSkills({ projectDir, geminiHome });
-    expect(skills).toHaveLength(4);
+    expect(skills).toHaveLength(5);
 
     const byName = new Map(skills.map((s) => [s.name, s]));
     expect(byName.get('proj-agents-skill')).toMatchObject({
@@ -99,7 +99,11 @@ describe('Skill Manager', () => {
       writable: false,
     });
     expect(byName.has('legacy-proj-skill')).toBe(false);
-    expect(byName.has('legacy-global-skill')).toBe(false);
+    expect(byName.get('legacy-global-skill')).toMatchObject({
+      scope: 'global',
+      origin: 'global',
+      writable: true,
+    });
   });
 
   it('listSkills returns empty array when skill directories do not exist', async () => {

@@ -492,6 +492,12 @@ export async function listSkills(opts: {
       origin: 'global',
       writable: true,
     });
+    roots.push({
+      dir: join(opts.geminiHome, 'skills'),
+      scope: 'global',
+      origin: 'global',
+      writable: true,
+    });
     const globalDeclared = await readSkillsJsonEntries(join(opts.geminiHome, 'config', 'skills.json'));
     for (const dir of globalDeclared) {
       roots.push({ dir, scope: 'global', origin: 'global', writable: false });
@@ -499,6 +505,7 @@ export async function listSkills(opts: {
   }
 
   const seenPaths = new Set<string>();
+  const seenScopeNames = new Set<string>();
   const allSkills: InstalledSkill[] = [];
   for (const root of roots) {
     const resolvedRoot = resolve(root.dir);
@@ -510,9 +517,24 @@ export async function listSkills(opts: {
       origin: root.origin,
       writable: root.writable,
     });
-    allSkills.push(...skills);
+    for (const s of skills) {
+      const key = `${s.scope}:${s.name}`;
+      if (!seenScopeNames.has(key)) {
+        seenScopeNames.add(key);
+        allSkills.push(s);
+      }
+    }
   }
   return allSkills;
+}
+
+export async function listSystemBuiltinSkills(
+  builtinSkillsRoot: string = DEFAULT_BUILTIN_SKILLS_ROOT,
+): Promise<InstalledSkill[]> {
+  return scanSkillsRoot(builtinSkillsRoot, 'global', {
+    origin: 'builtin',
+    writable: false,
+  });
 }
 
 function isUnderAnyPrefix(targetPath: string, prefixes: string[]): boolean {

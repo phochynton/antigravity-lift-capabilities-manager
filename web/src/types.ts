@@ -44,6 +44,16 @@ export interface ProjectInfo {
   folderSummaries?: Record<string, CapabilitySummary>;
 }
 
+export interface AssociatedSkillSummary {
+  name: string;
+  path: string;
+  scope: ResourceScope;
+  invocationMode: SkillInvocationMode;
+  estimatedTokens: number;
+  canSwitchMode?: boolean;
+  enabled: boolean;
+}
+
 export interface SkillResource {
   name: string;
   path: string;
@@ -54,7 +64,10 @@ export interface SkillResource {
   invocationMode?: SkillInvocationMode;
   description?: string;
   writable?: boolean;
+  canSwitchMode?: boolean;
   pluginName?: string;
+  associatedPlugin?: string;
+  associatedMcp?: string;
   disableModelInvocation?: boolean;
   userInvocable?: boolean;
   estimatedTokens?: number;
@@ -75,6 +88,7 @@ export interface PluginResource {
   estimatedTokens?: number;
   budgetPercent?: number;
   bundledMcpCount?: number;
+  associatedSkills?: AssociatedSkillSummary[];
 }
 
 export interface McpResource {
@@ -91,6 +105,7 @@ export interface McpResource {
   pluginName?: string;
   estimatedTokens?: number;
   budgetPercent?: number;
+  associatedSkills?: AssociatedSkillSummary[];
 }
 
 export interface ContextBudgetItem {

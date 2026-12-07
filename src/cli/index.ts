@@ -13,7 +13,13 @@ import {
   syncProject,
   writeBundle,
 } from '../core/bundle.js';
-import { readMcpConfig, toggleMcpServer, upsertMcpServer } from '../core/mcp.js';
+import {
+  findLegacyProjectMcpConfigs,
+  migrateLegacyProjectMcpsToLocalMcps,
+  readMcpConfig,
+  toggleMcpServer,
+  upsertMcpServer,
+} from '../core/mcp.js';
 import { DEFAULT_PLUGINS_ROOT, scanPlugins } from '../core/plugins.js';
 import {
   installSkillFromGitHub,
@@ -141,8 +147,33 @@ export async function runCli(
     .description('Export current project skills, plugins, and MCPs into .antigravity/bundle.json')
     .option('-p, --project <dir>', 'Project directory')
     .option('-n, --name <name>', 'Bundle name')
-    .action(async (opts: { project?: string; name?: string }) => {
+    .option('-y, --yes', 'Confirm migrating legacy project MCPs into .agents/plugins/local-mcps/', false)
+    .action(async (opts: { project?: string; name?: string; yes?: boolean }) => {
       const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
+      const legacyMcps = await findLegacyProjectMcpConfigs(projectDir);
+      if (legacyMcps.length > 0) {
+        const serverList = legacyMcps.flatMap((f) => f.serverNames).join(', ');
+        let shouldMigrate = Boolean(opts.yes);
+        if (!shouldMigrate) {
+          ctx.writeOut(
+            `System requirement: Antigravity 2.0 requires project MCP servers (${serverList}) to be stored in .agents/plugins/local-mcps/mcp_config.json.\n`,
+          );
+          if (process.stdin.isTTY) {
+            const { confirm, isCancel } = await import('@clack/prompts');
+            const ans = await confirm({
+              message: `Move existing project MCPs (${serverList}) into .agents/plugins/local-mcps/?`,
+              initialValue: true,
+            });
+            shouldMigrate = !isCancel(ans) && Boolean(ans);
+          }
+        }
+        if (shouldMigrate) {
+          const migrated = await migrateLegacyProjectMcpsToLocalMcps(projectDir);
+          ctx.writeOut(
+            `Migrated project MCPs (${migrated.migratedServers.join(', ')}) to ${migrated.targetConfigPath}\n`,
+          );
+        }
+      }
       await registerProject(ctx.liftHome, projectDir);
       const manifest = await exportProjectToBundle({
         projectDir,
@@ -407,11 +438,12 @@ export async function runCli(
     .option('--json', 'Output JSON', false)
     .action(async (opts: { project?: string; json?: boolean }) => {
       const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
-      const [skills, plugins, mcps] = await Promise.all([
+      const [skills, rawPlugins, mcps] = await Promise.all([
         listSkills({ projectDir, geminiHome: ctx.geminiHome }),
         scanPlugins(ctx.pluginsRoot),
         readMcpConfig(ctx.mcpConfigPath),
       ]);
+      const plugins = rawPlugins.filter((p) => p.name !== 'local-mcps');
 
       if (opts.json) {
         ctx.writeOut(`${JSON.stringify({ skills, plugins, mcps }, null, 2)}\n`);
@@ -440,12 +472,13 @@ export async function runCli(
     .option('--json', 'Output JSON', false)
     .action(async (opts: { project?: string; json?: boolean }) => {
       const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
-      const [bundle, skills, plugins, mcps] = await Promise.all([
+      const [bundle, skills, rawPlugins, mcps] = await Promise.all([
         readBundle(projectDir),
         listSkills({ projectDir, geminiHome: ctx.geminiHome }),
         scanPlugins(ctx.pluginsRoot),
         readMcpConfig(ctx.mcpConfigPath),
       ]);
+      const plugins = rawPlugins.filter((p) => p.name !== 'local-mcps');
 
       const installedSkillKeys = new Set(skills.map((s) => `${s.scope}:${s.name}`));
       const projectSkillNames = new Set(

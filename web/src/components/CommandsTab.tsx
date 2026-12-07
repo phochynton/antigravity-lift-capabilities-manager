@@ -1,6 +1,6 @@
-import { Play, Terminal } from 'lucide-react';
+import { AlertTriangle, Play, Terminal, UploadCloud } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { runLiftCommand } from '../api';
+import { dropInstallFiles, runLiftCommand } from '../api';
 import type { Messages } from '../i18n';
 
 interface CommandsTabProps {
@@ -29,11 +29,66 @@ export function CommandsTab({
   selectedProject,
   t,
   onRefresh,
+  onNotify,
 }: CommandsTabProps) {
   const [runnerInput, setRunnerInput] = useState('');
   const [runningCmd, setRunningCmd] = useState(false);
   const [logs, setLogs] = useState<CommandLogEntry[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+  const [dropping, setDropping] = useState(false);
+  const [pendingLargeDrop, setPendingLargeDrop] = useState<{
+    files: Array<{ name: string; content: string; sizeBytes: number }>;
+    largeFiles: Array<{ name: string; sizeBytes: number; estimatedTokens: number }>;
+  } | null>(null);
   const autoHelpRanRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleDropFiles = useCallback(
+    async (fileList: FileList | null, confirmLargeFile = false, preloaded?: Array<{ name: string; content: string; sizeBytes: number }>) => {
+      const filesToSend =
+        preloaded ??
+        (fileList
+          ? await Promise.all(
+              Array.from(fileList).map(async (f) => ({
+                name: f.name,
+                content: await f.text(),
+                sizeBytes: f.size,
+              })),
+            )
+          : []);
+      if (filesToSend.length === 0) return;
+
+      setDropping(true);
+      try {
+        const res = await dropInstallFiles({
+          files: filesToSend,
+          scope: selectedProject ? 'project' : 'global',
+          project: selectedProject,
+          confirmLargeFile,
+        });
+        if (res.needsConfirm && res.largeFiles) {
+          setPendingLargeDrop({ files: filesToSend, largeFiles: res.largeFiles });
+          return;
+        }
+        setPendingLargeDrop(null);
+        if (res.ok && res.installed) {
+          const summary = res.installed.map((i) => `${i.kind}:${i.name}`).join(', ');
+          onNotify(summary);
+          setLogs((prev) => [
+            { id: Date.now(), command: `drop-install (${summary})`, ok: true, output: `Installed: ${summary}` },
+            ...prev.slice(0, 19),
+          ]);
+          await onRefresh();
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Drop install failed';
+        onNotify(msg, true);
+      } finally {
+        setDropping(false);
+      }
+    },
+    [onNotify, onRefresh, selectedProject],
+  );
 
   const handleRunCommand = useCallback(
     async (cmd: string) => {
@@ -76,6 +131,81 @@ export function CommandsTab({
 
   return (
     <div className="grid">
+      <div
+        className="card"
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          void handleDropFiles(e.dataTransfer.files);
+        }}
+        style={{
+          borderStyle: 'dashed',
+          borderColor: dragOver ? 'var(--lift-accent)' : 'var(--lift-border)',
+          background: dragOver ? 'var(--lift-bg-hover)' : undefined,
+          cursor: 'pointer',
+          textAlign: 'center',
+        }}
+        onClick={() => fileInputRef.current?.click()}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept=".md,.json"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            void handleDropFiles(e.target.files);
+            e.target.value = '';
+          }}
+        />
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, padding: '8px 4px' }}>
+          <UploadCloud size={20} aria-hidden="true" style={{ color: 'var(--lift-accent)' }} />
+          <div style={{ fontWeight: 600, fontSize: 13 }}>{t.dropZoneTitle}</div>
+          <div className="card-desc" style={{ margin: 0 }}>{t.dropZoneHint}</div>
+        </div>
+
+        {pendingLargeDrop && (
+          <div
+            className="global-warn-box"
+            style={{ textAlign: 'left', marginTop: 8 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="global-warn-text">
+              <AlertTriangle size={13} aria-hidden="true" />
+              <span>
+                {t.dropLargeFileWarning} (
+                {pendingLargeDrop.largeFiles
+                  .map((f) => `${f.name}: ${Math.round(f.sizeBytes / 1024)} KB / ~${f.estimatedTokens} tokens`)
+                  .join(', ')}
+                )
+              </span>
+            </div>
+            <div className="global-warn-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setPendingLargeDrop(null)}
+              >
+                {t.cancelBtn}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                disabled={dropping}
+                onClick={() => void handleDropFiles(null, true, pendingLargeDrop.files)}
+              >
+                {t.dropConfirmInstallBtn}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="card">
         <div className="card-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

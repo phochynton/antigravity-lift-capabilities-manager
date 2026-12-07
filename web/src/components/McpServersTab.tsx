@@ -208,6 +208,17 @@ export function McpServersTab({
             <div className="card-meta" title={targetText}>
               {targetText}
             </div>
+            {(mcp.associatedSkills?.length ?? 0) > 0 && (
+              <div className="badge-row">
+                <span className="badge accent">{t.associatedSkillsLabel}</span>
+                {mcp.associatedSkills!.map((s) => (
+                  <span key={s.name} className="badge">
+                    {s.name} ({s.invocationMode === 'manual' ? t.skillModeManual : t.skillModeAuto}
+                    {s.estimatedTokens > 0 ? ` · ~${s.estimatedTokens}` : ''})
+                  </span>
+                ))}
+              </div>
+            )}
 
             {mcp.envKeys.length > 0 && (
               <div className="badge-row">

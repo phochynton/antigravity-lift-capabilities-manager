@@ -501,7 +501,7 @@ export function App() {
       await setSkillInvocationMode({
         path: skill.path,
         mode: nextMode,
-        writable: skill.writable,
+        writable: skill.canSwitchMode ? true : skill.writable,
       });
       await loadResources(selectedProject, selectedProjectId);
       void syncProjectsInBackground();
