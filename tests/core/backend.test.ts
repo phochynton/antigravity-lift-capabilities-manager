@@ -982,6 +982,241 @@ describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)
     });
     expect(badJsonRes.status).toBe(400);
   });
+
+  it('Profile save scans live project (ignoring stale bundle.json), masks secrets, and apply syncs .agents/ without overwriting project name', async () => {
+    const { root } = setupIsolatedEnv();
+    const srcProj = join(root, 'source-coding-workspace');
+    const dstProj = join(root, 'target-worktree-alpha');
+    mkdirSync(join(srcProj, '.antigravity'), { recursive: true });
+    mkdirSync(join(srcProj, '.agents', 'skills', 'live-skill'), { recursive: true });
+    mkdirSync(join(srcProj, '.agents', 'plugins', 'live-plugin'), { recursive: true });
+    mkdirSync(join(srcProj, '.agents', 'plugins', 'local-mcps'), { recursive: true });
+    mkdirSync(dstProj, { recursive: true });
+
+    // Stale bundle.json that should be ignored by saveProfile
+    writeFileSync(
+      join(srcProj, '.antigravity', 'bundle.json'),
+      JSON.stringify({ version: 1, name: 'Stale', skills: [], plugins: [], mcps: [] }),
+      'utf8',
+    );
+    writeFileSync(
+      join(srcProj, '.agents', 'skills', 'live-skill', 'SKILL.md'),
+      '---\nname: live-skill\ndescription: Live skill\n---\nBody',
+      'utf8',
+    );
+    writeFileSync(
+      join(srcProj, '.agents', 'plugins', 'live-plugin', 'plugin.json'),
+      JSON.stringify({ name: 'live-plugin', version: '1.0.0' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(srcProj, '.agents', 'plugins', 'local-mcps', 'mcp_config.json'),
+      JSON.stringify({
+        mcpServers: {
+          codegraph: {
+            command: join(srcProj, 'bin', 'codegraph'),
+            env: { API_KEY: 'super-secret-token' },
+          },
+        },
+      }),
+      'utf8',
+    );
+
+    // Existing MCP in target project should be preserved (JSON merge)
+    mkdirSync(join(dstProj, '.agents', 'plugins', 'local-mcps'), { recursive: true });
+    writeFileSync(
+      join(dstProj, '.agents', 'plugins', 'local-mcps', 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { existingMcp: { command: 'npx', args: ['-y', 'ex'] } } }),
+      'utf8',
+    );
+
+    const saveRes = await dispatchApi('/api/profiles/save', {
+      name: '工項差異管理-CODING-工作台',
+      project: srcProj,
+    });
+    expect(saveRes.status).toBe(200);
+    const savedProfile = (saveRes.body as {
+      profile: {
+        hasMaskedSecrets?: boolean;
+        skills: Array<{ name: string }>;
+        plugins: Array<{ name: string }>;
+        mcps: Array<{ name: string }>;
+      };
+    }).profile;
+    expect(savedProfile.hasMaskedSecrets).toBe(true);
+    expect(savedProfile.skills.map((s) => s.name)).toContain('live-skill');
+    expect(savedProfile.plugins.map((p) => p.name)).toContain('live-plugin');
+    expect(savedProfile.mcps.map((m) => m.name)).toContain('codegraph');
+
+    // Dry-run does not write files
+    const dryRes = await dispatchApi('/api/profiles/apply', {
+      name: '工項差異管理-CODING-工作台',
+      project: dstProj,
+      dryRun: true,
+    });
+    expect(dryRes.status).toBe(200);
+    expect(existsSync(join(dstProj, '.agents', 'skills', 'live-skill'))).toBe(false);
+
+    // Real apply syncs files, merges MCPs, rewrites project path, and preserves target project name
+    const applyRes = await dispatchApi('/api/profiles/apply', {
+      name: '工項差異管理-CODING-工作台',
+      project: dstProj,
+    });
+    expect(applyRes.status).toBe(200);
+    const applyBody = applyRes.body as {
+      bundle: { name?: string; appliedProfile?: string };
+      report: { added: Array<{ kind: string; name: string }>; skipped: Array<{ kind: string; name: string }> };
+    };
+    expect(applyBody.bundle.appliedProfile).toBe('工項差異管理-CODING-工作台');
+    expect(applyBody.bundle.name).toBeUndefined();
+    expect(applyBody.report.added.map((a) => `${a.kind}:${a.name}`).sort()).toEqual([
+      'mcp:codegraph',
+      'plugin:live-plugin',
+      'skill:live-skill',
+    ]);
+    expect(existsSync(join(dstProj, '.agents', 'skills', 'live-skill', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(dstProj, '.agents', 'plugins', 'live-plugin', 'plugin.json'))).toBe(true);
+
+    const mergedMcps = JSON.parse(
+      readFileSync(join(dstProj, '.agents', 'plugins', 'local-mcps', 'mcp_config.json'), 'utf8'),
+    ) as { mcpServers: Record<string, { command?: string; env?: Record<string, string> }> };
+    expect(Object.keys(mergedMcps.mcpServers).sort()).toEqual(['codegraph', 'existingMcp']);
+    expect(mergedMcps.mcpServers.codegraph.command).toBe(join(dstProj, 'bin', 'codegraph'));
+    expect(mergedMcps.mcpServers.codegraph.env?.API_KEY).toBe('${API_KEY}');
+
+    // Project display name remains target-worktree-alpha (not overwritten by profile name)
+    const dstRes = await dispatchApi('/api/resources', { project: dstProj });
+    expect((dstRes.body as { projectInfo: { name: string } }).projectInfo.name).toBe(
+      'target-worktree-alpha',
+    );
+
+    // Second apply is idempotent (all 3 skipped)
+    const secondRes = await dispatchApi('/api/profiles/apply', {
+      name: '工項差異管理-CODING-工作台',
+      project: dstProj,
+    });
+    expect(
+      (secondRes.body as { report: { added: unknown[]; skipped: unknown[] } }).report.added,
+    ).toHaveLength(0);
+    expect(
+      (secondRes.body as { report: { skipped: unknown[] } }).report.skipped,
+    ).toHaveLength(3);
+
+    // Overwrite: true replaces colliding MCP instead of silently failing
+    writeFileSync(
+      join(dstProj, '.agents', 'plugins', 'local-mcps', 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { codegraph: { command: 'old-cmd' } } }),
+      'utf8',
+    );
+    const overwriteRes = await dispatchApi('/api/profiles/apply', {
+      name: '工項差異管理-CODING-工作台',
+      project: dstProj,
+      overwrite: true,
+    });
+    expect(overwriteRes.status).toBe(200);
+    const overwrittenMcps = JSON.parse(
+      readFileSync(join(dstProj, '.agents', 'plugins', 'local-mcps', 'mcp_config.json'), 'utf8'),
+    ) as { mcpServers: Record<string, { command?: string }> };
+    expect(overwrittenMcps.mcpServers.codegraph.command).toBe(join(dstProj, 'bin', 'codegraph'));
+
+    // Deleting profile cleans up snapshot directory too
+    const delRes = await dispatchApi('/api/profiles/delete', {
+      name: '工項差異管理-CODING-工作台',
+    });
+    expect(delRes.status).toBe(200);
+    expect(
+      existsSync(join(process.env.LIFT_HOME!, 'profiles', '工項差異管理-CODING-工作台')),
+    ).toBe(false);
+  });
+
+  it('detects git worktree, syncs .agents/ from main repo, and detects/unblocks global config.json disabled plugins', async () => {
+    const { root, geminiHome } = setupIsolatedEnv();
+    const mainRepo = join(root, 'main-repo');
+    const worktreeDir = join(root, 'wt-feature');
+    mkdirSync(join(mainRepo, '.git', 'worktrees', 'wt-feature'), { recursive: true });
+    mkdirSync(join(mainRepo, '.agents', 'skills', 'wt-skill'), { recursive: true });
+    mkdirSync(join(mainRepo, '.agents', 'plugins', 'superpowers'), { recursive: true });
+    mkdirSync(join(mainRepo, '.agents', 'plugins', 'local-mcps'), { recursive: true });
+    mkdirSync(worktreeDir, { recursive: true });
+
+    // Linked worktree .git file pointer
+    writeFileSync(
+      join(worktreeDir, '.git'),
+      `gitdir: ${join(mainRepo, '.git', 'worktrees', 'wt-feature')}\n`,
+      'utf8',
+    );
+    writeFileSync(
+      join(mainRepo, '.agents', 'skills', 'wt-skill', 'SKILL.md'),
+      '---\nname: wt-skill\ndescription: WT\n---\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(mainRepo, '.agents', 'plugins', 'superpowers', 'plugin.json'),
+      JSON.stringify({ name: 'superpowers', version: '1.0.0' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(mainRepo, '.agents', 'plugins', 'local-mcps', 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { wtMcp: { command: 'npx', args: ['-y', 'wt'] } } }),
+      'utf8',
+    );
+
+    // Global config.json disables superpowers
+    writeFileSync(
+      join(geminiHome, 'config', 'config.json'),
+      JSON.stringify({
+        theme: 'dark',
+        plugins: { superpowers: { enabled: false }, otherPlugin: { enabled: true } },
+      }),
+      'utf8',
+    );
+
+    const wtRes = await dispatchApi('/api/resources', { project: worktreeDir });
+    expect(wtRes.status).toBe(200);
+    const wtInfo = (wtRes.body as {
+      projectInfo: { worktreeInfo?: { isWorktree: boolean; mainRepoPath?: string; mainHasAgents?: boolean } };
+    }).projectInfo.worktreeInfo;
+    expect(wtInfo).toMatchObject({
+      isWorktree: true,
+      mainRepoPath: mainRepo,
+      mainHasAgents: true,
+    });
+
+    // Sync from main repo
+    const syncRes = await dispatchApi('/api/projects/sync-from-main', { project: worktreeDir });
+    expect(syncRes.status).toBe(200);
+    const syncBody = syncRes.body as {
+      ok: boolean;
+      report: { added: Array<{ kind: string; name: string }>; blockedPlugins?: string[] };
+    };
+    expect(syncBody.ok).toBe(true);
+    expect(syncBody.report.blockedPlugins).toContain('superpowers');
+    expect(existsSync(join(worktreeDir, '.agents', 'skills', 'wt-skill', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(worktreeDir, '.agents', 'plugins', 'superpowers', 'plugin.json'))).toBe(true);
+
+    // /api/resources flags superpowers as blockedByGlobalConfig
+    const afterSyncRes = await dispatchApi('/api/resources', { project: worktreeDir });
+    const sp = (afterSyncRes.body as {
+      plugins: Array<{ name: string; blockedByGlobalConfig?: boolean }>;
+    }).plugins.find((p) => p.name === 'superpowers');
+    expect(sp?.blockedByGlobalConfig).toBe(true);
+
+    // Unblock globally preserves other fields and creates .bak
+    const unblockRes = await dispatchApi('/api/plugins/unblock-global', { name: 'superpowers' });
+    expect(unblockRes.status).toBe(200);
+    expect(existsSync(join(geminiHome, 'config', 'config.json.bak'))).toBe(true);
+    const updatedCfg = JSON.parse(
+      readFileSync(join(geminiHome, 'config', 'config.json'), 'utf8'),
+    ) as { theme: string; plugins: Record<string, { enabled?: boolean }> };
+    expect(updatedCfg.theme).toBe('dark');
+    expect(updatedCfg.plugins.superpowers.enabled).toBe(true);
+
+    const finalRes = await dispatchApi('/api/resources', { project: worktreeDir });
+    const spFinal = (finalRes.body as {
+      plugins: Array<{ name: string; blockedByGlobalConfig?: boolean }>;
+    }).plugins.find((p) => p.name === 'superpowers');
+    expect(spFinal?.blockedByGlobalConfig).toBeUndefined();
+  });
 });
 
 

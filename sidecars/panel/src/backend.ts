@@ -28,15 +28,23 @@ import {
   type RawMcpServer,
 } from '../../../src/core/mcp.js';
 import {
+  detectGitWorktree,
+  getProfileSnapshotDir,
+  snapshotProjectAgentsToProfile,
+  syncAgentsDirectory,
+} from '../../../src/core/agents-sync.js';
+import {
   DEFAULT_PLUGINS_ROOT,
   installPluginFromSource,
   listDisabledPlugins,
   movePlugin,
+  readGlobalConfigDisabledPlugins,
   removePlugin,
   resolvePluginRoots,
   resolveScopedPluginRoots,
   scanPluginsFromRoots,
   togglePlugin,
+  unblockPluginInGlobalConfig,
   type ScopedPluginRoot,
 } from '../../../src/core/plugins.js';
 import {
@@ -1849,9 +1857,22 @@ export async function dispatchApi(
           })
           .sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
 
+        const [globalDisabledPlugins, worktreeInfo] = await Promise.all([
+          readGlobalConfigDisabledPlugins(paths.geminiHome),
+          projectDir && existsSync(projectDir)
+            ? detectGitWorktree(projectDir)
+            : Promise.resolve(undefined),
+        ]);
+
+        const enrichedProjectInfo =
+          projectInfo && worktreeInfo?.isWorktree
+            ? { ...projectInfo, worktreeInfo }
+            : projectInfo;
+
         const plugins = rawPlugins
           .filter((p) => p.name !== 'local-mcps')
           .map((p) => {
+            const blockedByGlobalConfig = globalDisabledPlugins.has(p.name);
             const associatedSkills = skills
               .filter((s) => s.pluginName === p.name)
               .map(toAssociatedSummary);
@@ -1862,6 +1883,7 @@ export async function dispatchApi(
                 budgetPercent: 0,
                 bundledMcpCount: 0,
                 associatedSkills,
+                ...(blockedByGlobalConfig ? { blockedByGlobalConfig: true } : {}),
               };
             }
             const skillTokens = skills
@@ -1876,6 +1898,7 @@ export async function dispatchApi(
               budgetPercent: toPct(estimatedTokens),
               bundledMcpCount: bundledMcps.length,
               associatedSkills,
+              ...(blockedByGlobalConfig ? { blockedByGlobalConfig: true } : {}),
             };
           })
           .sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
@@ -1923,7 +1946,7 @@ export async function dispatchApi(
           status: 200,
           body: {
             project: projectDir ?? null,
-            projectInfo,
+            projectInfo: enrichedProjectInfo,
             skills,
             plugins,
             mcps,
@@ -2357,6 +2380,41 @@ export async function dispatchApi(
         return { status: 200, body: { ok: report.ok, report } };
       }
 
+      case '/api/plugins/unblock-global': {
+        const name = String(payload.name ?? '').trim();
+        if (!name) {
+          return { status: 400, body: { error: 'Missing plugin name' } };
+        }
+        const res = await unblockPluginInGlobalConfig(paths.geminiHome, name);
+        return { status: 200, body: { ok: true, ...res } };
+      }
+
+      case '/api/projects/sync-from-main': {
+        const projectParam = String(payload.project ?? '').trim();
+        if (!projectParam || projectParam === 'global') {
+          return { status: 400, body: { error: 'Missing project directory' } };
+        }
+        const resolvedProject = resolve(projectParam);
+        const wt = await detectGitWorktree(resolvedProject);
+        if (!wt.isWorktree || !wt.mainRepoPath) {
+          return { status: 400, body: { error: 'Target project is not a linked git worktree' } };
+        }
+        const sourceAgentsDir = join(wt.mainRepoPath, '.agents');
+        const report = await syncAgentsDirectory({
+          sourceAgentsDir,
+          targetProjectDir: resolvedProject,
+          sourceProjectDir: wt.mainRepoPath,
+          overwrite: Boolean(payload.overwrite),
+          dryRun: Boolean(payload.dryRun),
+          geminiHome: paths.geminiHome,
+          unblockGlobal: Boolean(payload.unblockGlobal),
+        });
+        return {
+          status: 200,
+          body: { ok: report.ok, mainRepoPath: wt.mainRepoPath, report },
+        };
+      }
+
       case '/api/profiles/save': {
         const rawName = String(payload.name ?? payload.projectName ?? '').trim();
         const sanitizedName = rawName
@@ -2368,30 +2426,34 @@ export async function dispatchApi(
         const name = sanitizedName;
         if (!name) return { status: 400, body: { error: 'Missing profile name' } };
         const projectParam = typeof payload.project === 'string' ? payload.project : null;
-        let manifest: BundleManifest;
-        if (projectParam && projectParam !== 'global') {
-          try {
-            manifest = await readBundle(resolve(projectParam));
-          } catch {
-            manifest = await exportProjectToBundle({
-              projectDir: resolve(projectParam),
-              geminiHome: paths.geminiHome,
-              mcpConfigPath: paths.mcpConfigPath,
-              pluginsRoot: paths.pluginsRoot,
-              name,
-            });
-          }
-        } else {
-          manifest = { skills: [], plugins: [], mcps: [] };
-        }
         const rawDesc = typeof payload.description === 'string' ? payload.description.trim() : '';
-        const profile: LiftProfile = {
-          name,
-          ...(rawDesc ? { description: rawDesc } : {}),
-          skills: manifest.skills,
-          plugins: manifest.plugins,
-          mcps: manifest.mcps,
-        };
+
+        let profile: LiftProfile;
+        if (projectParam && projectParam !== 'global') {
+          const resolvedProject = resolve(projectParam);
+          const snap = await snapshotProjectAgentsToProfile({
+            projectDir: resolvedProject,
+            liftHome: paths.liftHome,
+            profileName: name,
+          });
+          profile = {
+            name,
+            ...(rawDesc ? { description: rawDesc } : {}),
+            sourceProjectDir: resolvedProject,
+            ...(snap.hasMaskedSecrets ? { hasMaskedSecrets: true } : {}),
+            skills: snap.skills,
+            plugins: snap.plugins,
+            mcps: snap.mcps,
+          };
+        } else {
+          profile = {
+            name,
+            ...(rawDesc ? { description: rawDesc } : {}),
+            skills: [],
+            plugins: [],
+            mcps: [],
+          };
+        }
         await saveProfile(paths.liftHome, profile);
         return { status: 200, body: { ok: true, profile } };
       }
@@ -2402,16 +2464,32 @@ export async function dispatchApi(
         if (!name || !projectParam || projectParam === 'global') {
           return { status: 400, body: { error: 'Missing profile name or project' } };
         }
+        const resolvedProject = resolve(projectParam);
         const profile = await loadProfile(paths.liftHome, name);
+        const existingBundle = await readBundle(resolvedProject).catch(() => null);
         const bundle: BundleManifest = {
           version: 1,
-          name: profile.name,
+          ...(existingBundle?.name ? { name: existingBundle.name } : {}),
+          appliedProfile: profile.name,
           skills: profile.skills,
           plugins: profile.plugins,
           mcps: profile.mcps,
         };
-        await writeBundle(resolve(projectParam), bundle);
-        return { status: 200, body: { ok: true, bundle } };
+        const dryRun = Boolean(payload.dryRun);
+        if (!dryRun) {
+          await writeBundle(resolvedProject, bundle);
+        }
+        const snapshotDir = getProfileSnapshotDir(paths.liftHome, profile.name);
+        const report = await syncAgentsDirectory({
+          sourceAgentsDir: snapshotDir,
+          targetProjectDir: resolvedProject,
+          sourceProjectDir: profile.sourceProjectDir,
+          overwrite: Boolean(payload.overwrite),
+          dryRun,
+          geminiHome: paths.geminiHome,
+          unblockGlobal: Boolean(payload.unblockGlobal),
+        });
+        return { status: 200, body: { ok: report.ok, bundle, report } };
       }
 
       case '/api/profiles/delete': {

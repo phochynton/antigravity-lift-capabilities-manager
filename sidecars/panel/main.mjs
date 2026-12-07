@@ -41,6 +41,8 @@ const ROUTES = [
   { path: '/api/plugins/install', method: 'POST' },
   { path: '/api/plugins/remove', method: 'POST' },
   { path: '/api/plugins/move', method: 'POST' },
+  { path: '/api/plugins/unblock-global', method: 'POST' },
+  { path: '/api/projects/sync-from-main', method: 'POST' },
   { path: '/api/mcps/toggle', method: 'POST' },
   { path: '/api/mcps/add', method: 'POST' },
   { path: '/api/mcps/remove', method: 'POST' },

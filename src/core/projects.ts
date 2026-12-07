@@ -75,11 +75,15 @@ export async function resolveProjectName(
     // ignore missing/invalid project.json
   }
 
-  // 2. .antigravity/bundle.json -> name
+  // 2. .antigravity/bundle.json -> name (only when not written by profile apply)
   try {
     const raw = await readFile(join(resolved, '.antigravity', 'bundle.json'), 'utf8');
-    const parsed = JSON.parse(raw) as { name?: unknown };
-    if (typeof parsed.name === 'string' && parsed.name.trim()) {
+    const parsed = JSON.parse(raw) as { name?: unknown; appliedProfile?: unknown };
+    if (
+      !parsed.appliedProfile &&
+      typeof parsed.name === 'string' &&
+      parsed.name.trim()
+    ) {
       return parsed.name.trim();
     }
   } catch {

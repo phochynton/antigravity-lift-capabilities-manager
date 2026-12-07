@@ -460,3 +460,82 @@ export function verifyRequiredPlugins(
     missing,
   };
 }
+
+export async function readGlobalConfigDisabledPlugins(
+  geminiHome: string,
+): Promise<Set<string>> {
+  const configPath = join(geminiHome, 'config', 'config.json');
+  const disabled = new Set<string>();
+  try {
+    const raw = await readFile(configPath, 'utf8');
+    const parsed = JSON.parse(raw) as {
+      plugins?: Record<string, { enabled?: unknown } | unknown>;
+    };
+    if (parsed && typeof parsed.plugins === 'object' && parsed.plugins !== null) {
+      for (const [name, entry] of Object.entries(parsed.plugins)) {
+        if (
+          entry &&
+          typeof entry === 'object' &&
+          'enabled' in entry &&
+          (entry as { enabled?: unknown }).enabled === false
+        ) {
+          disabled.add(name);
+        }
+      }
+    }
+  } catch {
+    // Missing or unreadable config.json -> no blocked plugins
+  }
+  return disabled;
+}
+
+export async function unblockPluginInGlobalConfig(
+  geminiHome: string,
+  pluginName: string,
+): Promise<{ unblocked: boolean; configPath: string }> {
+  const safeName = validatePluginName(pluginName);
+  const configPath = join(geminiHome, 'config', 'config.json');
+  let parsed: Record<string, unknown>;
+  try {
+    const raw = await readFile(configPath, 'utf8');
+    parsed = JSON.parse(raw) as Record<string, unknown>;
+  } catch (err) {
+    if (isEnoent(err)) {
+      return { unblocked: false, configPath };
+    }
+    throw err;
+  }
+
+  const pluginsObj = parsed.plugins;
+  if (!pluginsObj || typeof pluginsObj !== 'object' || Array.isArray(pluginsObj)) {
+    return { unblocked: false, configPath };
+  }
+  const pluginsRecord = pluginsObj as Record<string, unknown>;
+  const entry = pluginsRecord[safeName];
+  if (!entry || typeof entry !== 'object' || (entry as { enabled?: unknown }).enabled !== false) {
+    return { unblocked: false, configPath };
+  }
+
+  await writeFile(`${configPath}.bak`, await readFile(configPath, 'utf8'), 'utf8');
+  const nextEntry = { ...(entry as Record<string, unknown>), enabled: true };
+  const nextConfig = {
+    ...parsed,
+    plugins: {
+      ...pluginsRecord,
+      [safeName]: nextEntry,
+    },
+  };
+  const tmpPath = join(
+    dirname(configPath),
+    `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  );
+  try {
+    await writeFile(tmpPath, `${JSON.stringify(nextConfig, null, 2)}\n`, 'utf8');
+    await rename(tmpPath, configPath);
+  } catch (err) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  }
+  return { unblocked: true, configPath };
+}
+

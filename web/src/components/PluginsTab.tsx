@@ -20,6 +20,7 @@ interface PluginsTabProps {
   onToggle: (plugin: PluginResource) => Promise<void>;
   onRemove: (plugin: PluginResource) => Promise<void>;
   onMove: (plugin: PluginResource, toScope: ResourceScope) => Promise<void>;
+  onUnblockGlobal?: (plugin: PluginResource) => Promise<void>;
 }
 
 export function PluginsTab({
@@ -29,10 +30,12 @@ export function PluginsTab({
   onToggle,
   onRemove,
   onMove,
+  onUnblockGlobal,
 }: PluginsTabProps) {
   const [busyName, setBusyName] = useState<string | null>(null);
   const [confirmName, setConfirmName] = useState<string | null>(null);
   const [confirmDisableName, setConfirmDisableName] = useState<string | null>(null);
+  const [confirmUnblockName, setConfirmUnblockName] = useState<string | null>(null);
   const [expandedNames, setExpandedNames] = useState<Set<string>>(() => new Set());
 
   const toggleExpanded = (name: string) => {
@@ -100,6 +103,11 @@ export function PluginsTab({
                 <span className={`badge ${isEnabled ? 'success' : 'warning'}`}>
                   <Puzzle size={11} aria-hidden="true" /> {isEnabled ? t.enabled : t.disabled}
                 </span>
+                {plugin.blockedByGlobalConfig && (
+                  <span className="badge danger">
+                    <AlertTriangle size={11} aria-hidden="true" /> {t.blockedByGlobalBadge}
+                  </span>
+                )}
                 {plugin.version && <span className="badge">v{plugin.version}</span>}
                 {tokens > 0 && (
                   <span className="badge token-badge tabular-nums">
@@ -109,6 +117,18 @@ export function PluginsTab({
               </div>
             </div>
           </button>
+          {plugin.blockedByGlobalConfig && onUnblockGlobal && (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={busyName === plugin.name}
+              onClick={() =>
+                setConfirmUnblockName((cur) => (cur === plugin.name ? null : plugin.name))
+              }
+            >
+              {t.unblockGlobalBtn}
+            </button>
+          )}
           <button
             type="button"
             className={`switch ${isEnabled ? 'on' : ''}`}
@@ -125,6 +145,40 @@ export function PluginsTab({
             <span className="switch-thumb" />
           </button>
         </div>
+
+        {confirmUnblockName === plugin.name && onUnblockGlobal && (
+          <div className="global-warn-box">
+            <div className="global-warn-text">
+              <AlertTriangle size={13} aria-hidden="true" />
+              <span>{t.unblockGlobalWarning}</span>
+            </div>
+            <div className="global-warn-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setConfirmUnblockName(null)}
+              >
+                {t.cancelBtn}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={busyName === plugin.name}
+                onClick={async () => {
+                  setBusyName(plugin.name);
+                  try {
+                    await onUnblockGlobal(plugin);
+                  } finally {
+                    setBusyName(null);
+                    setConfirmUnblockName(null);
+                  }
+                }}
+              >
+                {t.unblockGlobalBtn}
+              </button>
+            </div>
+          </div>
+        )}
 
         {isConfirmingDisable && (
           <div className="global-warn-box">

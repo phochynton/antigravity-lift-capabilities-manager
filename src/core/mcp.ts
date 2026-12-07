@@ -248,12 +248,13 @@ export async function upsertMcpServer(
   configPath: string,
   entry: McpEntry,
   envValues?: Record<string, string>,
+  opts?: { overwrite?: boolean },
 ): Promise<{ conflict?: boolean }> {
   const safeName = validateServerName(entry.name);
   const parsed = await readParsedMcpFile(configPath);
   const existing = parsed.servers[safeName];
 
-  if (existing && hasCollision(existing, entry)) {
+  if (existing && !opts?.overwrite && hasCollision(existing, entry)) {
     return { conflict: true };
   }
 
