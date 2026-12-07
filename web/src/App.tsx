@@ -24,9 +24,11 @@ import {
   setSkillInvocationMode,
   subscribeExtensionEvents,
   syncBundle,
+  syncWorktreeFromMain,
   toggleMcp,
   togglePlugin,
   toggleSkill,
+  unblockPluginGlobal,
   unmountProjectFolder,
   updateSettings,
 } from './api';
@@ -419,15 +421,45 @@ export function App() {
   const handleApplyProfile = async (name: string) => {
     if (!selectedProject) {
       showToast(t.noFolderPathHint, true);
-      return;
+      return undefined;
     }
     try {
-      await applyProfile({ name, project: selectedProject });
+      const res = await applyProfile({ name, project: selectedProject });
       await loadResources(selectedProject, selectedProjectId);
       void syncProjectsInBackground();
-      showToast(`${t.applyBtn}: ${name}`);
+      const addedCount = res.report?.added.length ?? 0;
+      showToast(`${t.applyBtn}: ${name} (+${addedCount})`);
+      return res.report;
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to apply profile', true);
+      return undefined;
+    }
+  };
+
+  const handleSyncFromMain = async () => {
+    if (!selectedProject) {
+      showToast(t.noFolderPathHint, true);
+      return undefined;
+    }
+    try {
+      const res = await syncWorktreeFromMain({ project: selectedProject });
+      await loadResources(selectedProject, selectedProjectId);
+      void syncProjectsInBackground();
+      showToast(`${t.syncFromMainTitle}: +${res.report.added.length}`);
+      return res.report;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to sync from main repo', true);
+      return undefined;
+    }
+  };
+
+  const handleUnblockPluginGlobal = async (plugin: { name: string }) => {
+    try {
+      await unblockPluginGlobal({ name: plugin.name });
+      await loadResources(selectedProject, selectedProjectId);
+      showToast(`${t.unblockGlobalBtn}: ${plugin.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to unblock plugin', true);
     }
   };
 
@@ -914,6 +946,7 @@ export function App() {
               onToggle={handleTogglePlugin}
               onRemove={handleRemovePlugin}
               onMove={handleMovePlugin}
+              onUnblockGlobal={handleUnblockPluginGlobal}
             />
           ) : activeTab === 'mcps' ? (
             <McpServersTab
@@ -936,6 +969,7 @@ export function App() {
             <SyncRemoteTab
               selectedProject={selectedProject}
               selectedProjectName={selectedProjectObj?.name ?? null}
+              projectInfo={resources.projectInfo}
               bundle={resources.bundle}
               profiles={profiles}
               t={t}
@@ -943,6 +977,7 @@ export function App() {
               onSyncBundle={handleSyncBundle}
               onSaveProfile={handleSaveProfile}
               onApplyProfile={handleApplyProfile}
+              onSyncFromMain={handleSyncFromMain}
               onDeleteProfile={handleDeleteProfile}
             />
           ) : (

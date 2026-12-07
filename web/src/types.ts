@@ -29,6 +29,30 @@ export interface FolderConflictItem {
   incoming: { folderPath: string; itemPath: string; configPath?: string; version?: string };
 }
 
+export interface WorktreeInfo {
+  isWorktree: boolean;
+  mainRepoPath?: string;
+  mainHasAgents?: boolean;
+}
+
+export interface ApplySyncItem {
+  kind: 'skill' | 'plugin' | 'mcp';
+  name: string;
+  reason?: string;
+  error?: string;
+}
+
+export interface ApplySyncReport {
+  ok: boolean;
+  dryRun?: boolean;
+  added: ApplySyncItem[];
+  skipped: ApplySyncItem[];
+  conflicts: ApplySyncItem[];
+  errors: ApplySyncItem[];
+  blockedPlugins?: string[];
+  warnings?: string[];
+}
+
 export interface ProjectInfo {
   id: string;
   path: string;
@@ -42,6 +66,7 @@ export interface ProjectInfo {
   isScheduled?: boolean;
   summary?: CapabilitySummary;
   folderSummaries?: Record<string, CapabilitySummary>;
+  worktreeInfo?: WorktreeInfo;
 }
 
 export interface AssociatedSkillSummary {
@@ -88,6 +113,7 @@ export interface PluginResource {
   estimatedTokens?: number;
   budgetPercent?: number;
   bundledMcpCount?: number;
+  blockedByGlobalConfig?: boolean;
   associatedSkills?: AssociatedSkillSummary[];
 }
 

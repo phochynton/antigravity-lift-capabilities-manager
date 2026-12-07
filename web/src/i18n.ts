@@ -69,6 +69,11 @@ export interface Messages {
   dropZoneHint: string;
   dropLargeFileWarning: string;
   dropConfirmInstallBtn: string;
+  blockedByGlobalBadge: string;
+  unblockGlobalBtn: string;
+  unblockGlobalWarning: string;
+  syncFromMainTitle: string;
+  syncFromMainBtn: string;
   confirmDisableBtn: string;
   cancelBtn: string;
   contextBudgetTitle: string;
@@ -271,6 +276,11 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     dropZoneHint: '支援拖曳或點選 SKILL.md、plugin.json、mcp_config.json（.mcp.json）',
     dropLargeFileWarning: '偵測到大檔案（超過 512 KB 或 5,000 tokens），安裝後可能佔用較多 Context 預算或磁碟空間，確定繼續？',
     dropConfirmInstallBtn: '確認安裝',
+    blockedByGlobalBadge: '全域 config.json 停用',
+    unblockGlobalBtn: '一鍵解除全域停用',
+    unblockGlobalWarning: '解除全域 config.json 的停用設定將影響所有專案，確定繼續？',
+    syncFromMainTitle: '從主倉庫同步 .agents/',
+    syncFromMainBtn: '一鍵同步',
     confirmDisableBtn: '確認全域停用',
     cancelBtn: '取消',
     contextBudgetTitle: 'Context 預算',
@@ -467,6 +477,11 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     dropZoneHint: '支持拖拽或点选 SKILL.md、plugin.json、mcp_config.json（.mcp.json）',
     dropLargeFileWarning: '检测到大文件（超过 512 KB 或 5,000 tokens），安装后可能占用较多 Context 预算或磁盘空间，确定继续？',
     dropConfirmInstallBtn: '确认安装',
+    blockedByGlobalBadge: '全局 config.json 停用',
+    unblockGlobalBtn: '一键解除全局停用',
+    unblockGlobalWarning: '解除全局 config.json 的停用设置将影响所有项目，确定继续？',
+    syncFromMainTitle: '从主仓库同步 .agents/',
+    syncFromMainBtn: '一键同步',
     confirmDisableBtn: '确认全局停用',
     cancelBtn: '取消',
     contextBudgetTitle: 'Context 预算',
@@ -663,6 +678,11 @@ export const MESSAGES: Record<SupportedLocale, Messages> = {
     dropZoneHint: 'Drop or select SKILL.md, plugin.json, or mcp_config.json (.mcp.json)',
     dropLargeFileWarning: 'Large file detected (> 512 KB or > 5,000 tokens). Installing may consume significant Context Budget or disk space. Continue?',
     dropConfirmInstallBtn: 'Install anyway',
+    blockedByGlobalBadge: 'Blocked by global config.json',
+    unblockGlobalBtn: 'Unblock Globally',
+    unblockGlobalWarning: 'Unblocking this plugin in global config.json affects all projects. Continue?',
+    syncFromMainTitle: 'Sync .agents/ from Main Repo',
+    syncFromMainBtn: 'Sync Now',
     confirmDisableBtn: 'Disable Globally',
     cancelBtn: 'Cancel',
     contextBudgetTitle: 'Context Budget',

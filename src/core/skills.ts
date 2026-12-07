@@ -321,7 +321,7 @@ export async function setSkillInvocationMode(opts: {
   }
 }
 
-async function scanSkillsRoot(
+export async function scanSkillsRoot(
   rootDir: string,
   scope: ResourceScope,
   meta: {

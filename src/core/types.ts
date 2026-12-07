@@ -31,6 +31,7 @@ export interface McpEntry {
 export interface BundleManifest {
   version?: number;
   name?: string;
+  appliedProfile?: string;
   skills: SkillEntry[];
   plugins: PluginEntry[];
   mcps: McpEntry[];
@@ -56,9 +57,29 @@ export interface LiftRegistry {
 export interface LiftProfile {
   name: string;
   description?: string;
+  sourceProjectDir?: string;
+  hasMaskedSecrets?: boolean;
   skills: SkillEntry[];
   plugins: PluginEntry[];
   mcps: McpEntry[];
+}
+
+export interface ApplySyncItem {
+  kind: 'skill' | 'plugin' | 'mcp';
+  name: string;
+  reason?: string;
+  error?: string;
+}
+
+export interface ApplySyncReport {
+  ok: boolean;
+  dryRun?: boolean;
+  added: ApplySyncItem[];
+  skipped: ApplySyncItem[];
+  conflicts: ApplySyncItem[];
+  errors: ApplySyncItem[];
+  blockedPlugins?: string[];
+  warnings?: string[];
 }
 
 export interface SyncReport {

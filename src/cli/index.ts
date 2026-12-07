@@ -6,6 +6,12 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command, CommanderError } from 'commander';
 import {
+  detectGitWorktree,
+  getProfileSnapshotDir,
+  snapshotProjectAgentsToProfile,
+  syncAgentsDirectory,
+} from '../core/agents-sync.js';
+import {
   exportProjectToBundle,
   getBundlePath,
   readBundle,
@@ -548,39 +554,100 @@ export async function runCli(
 
   profileCmd
     .command('save')
-    .description('Save current project bundle as a named profile')
+    .description('Save current project live capabilities as a named profile')
     .argument('<name>', 'Profile name')
     .option('-p, --project <dir>', 'Project directory')
     .option('-d, --description <desc>', 'Profile description')
     .action(async (name: string, opts: { project?: string; description?: string }) => {
       const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
-      const bundle = await readBundle(projectDir);
+      const snap = await snapshotProjectAgentsToProfile({
+        projectDir,
+        liftHome: ctx.liftHome,
+        profileName: name,
+      });
       await saveProfile(ctx.liftHome, {
         name,
         ...(opts.description ? { description: opts.description } : {}),
-        skills: bundle.skills,
-        plugins: bundle.plugins,
-        mcps: bundle.mcps,
+        sourceProjectDir: projectDir,
+        ...(snap.hasMaskedSecrets ? { hasMaskedSecrets: true } : {}),
+        skills: snap.skills,
+        plugins: snap.plugins,
+        mcps: snap.mcps,
       });
-      ctx.writeOut(`Saved profile "${name}"\n`);
+      ctx.writeOut(
+        `Saved profile "${name}" (${snap.skills.length} skills, ${snap.plugins.length} plugins, ${snap.mcps.length} MCPs)\n`,
+      );
     });
 
   profileCmd
     .command('apply')
-    .description('Apply a saved profile to the current project bundle')
+    .description('Apply a saved profile and sync its capabilities to the target project')
     .argument('<name>', 'Profile name')
     .option('-p, --project <dir>', 'Project directory')
-    .action(async (name: string, opts: { project?: string }) => {
+    .option('--overwrite', 'Overwrite existing skills/plugins/MCPs', false)
+    .option('--dry-run', 'Preview changes without writing files', false)
+    .action(async (name: string, opts: { project?: string; overwrite?: boolean; dryRun?: boolean }) => {
       const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
       const profile = await loadProfile(ctx.liftHome, name);
-      await writeBundle(projectDir, {
-        version: 1,
-        name: profile.name,
-        skills: profile.skills,
-        plugins: profile.plugins,
-        mcps: profile.mcps,
+      const existingBundle = await readBundle(projectDir).catch(() => null);
+      if (!opts.dryRun) {
+        await writeBundle(projectDir, {
+          version: 1,
+          ...(existingBundle?.name ? { name: existingBundle.name } : {}),
+          appliedProfile: profile.name,
+          skills: profile.skills,
+          plugins: profile.plugins,
+          mcps: profile.mcps,
+        });
+      }
+      const report = await syncAgentsDirectory({
+        sourceAgentsDir: getProfileSnapshotDir(ctx.liftHome, profile.name),
+        targetProjectDir: projectDir,
+        sourceProjectDir: profile.sourceProjectDir,
+        overwrite: Boolean(opts.overwrite),
+        dryRun: Boolean(opts.dryRun),
+        geminiHome: ctx.geminiHome,
       });
-      ctx.writeOut(`Applied profile "${name}" to ${getBundlePath(projectDir)}\n`);
+      for (const w of report.warnings ?? []) {
+        ctx.writeErr(`Warning: ${w}\n`);
+      }
+      ctx.writeOut(
+        `Applied profile "${name}" to ${projectDir} (added: ${report.added.length}, skipped: ${report.skipped.length}, errors: ${report.errors.length})\n`,
+      );
+      if (report.errors.length > 0) {
+        throw new Error(report.errors.map((e) => `${e.kind}:${e.name}: ${e.error}`).join('; '));
+      }
+    });
+
+  program
+    .command('sync-worktree')
+    .description('Sync .agents/ capabilities from the main git repository into a linked worktree')
+    .option('-p, --project <dir>', 'Worktree project directory')
+    .option('--overwrite', 'Overwrite existing skills/plugins/MCPs', false)
+    .option('--dry-run', 'Preview changes without writing files', false)
+    .action(async (opts: { project?: string; overwrite?: boolean; dryRun?: boolean }) => {
+      const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
+      const wt = await detectGitWorktree(projectDir);
+      if (!wt.isWorktree || !wt.mainRepoPath) {
+        throw new Error(`Not a linked git worktree: ${projectDir}`);
+      }
+      const report = await syncAgentsDirectory({
+        sourceAgentsDir: join(wt.mainRepoPath, '.agents'),
+        targetProjectDir: projectDir,
+        sourceProjectDir: wt.mainRepoPath,
+        overwrite: Boolean(opts.overwrite),
+        dryRun: Boolean(opts.dryRun),
+        geminiHome: ctx.geminiHome,
+      });
+      for (const w of report.warnings ?? []) {
+        ctx.writeErr(`Warning: ${w}\n`);
+      }
+      ctx.writeOut(
+        `Synced .agents/ from ${wt.mainRepoPath} (added: ${report.added.length}, skipped: ${report.skipped.length}, errors: ${report.errors.length})\n`,
+      );
+      if (report.errors.length > 0) {
+        throw new Error(report.errors.map((e) => `${e.kind}:${e.name}: ${e.error}`).join('; '));
+      }
     });
 
   if (argv.length <= 2) {

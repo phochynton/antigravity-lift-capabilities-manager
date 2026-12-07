@@ -372,9 +372,27 @@ export async function saveProfile(params: {
 
 export async function applyProfile(params: {
   name: string;
-  project: string;
-}): Promise<{ ok: boolean; bundle: BundleManifest }> {
+  project: string | null;
+  overwrite?: boolean;
+  dryRun?: boolean;
+  unblockGlobal?: boolean;
+}): Promise<{ ok: boolean; bundle: BundleManifest; report?: import('./types').ApplySyncReport }> {
   return postApi('/api/profiles/apply', params);
+}
+
+export async function unblockPluginGlobal(params: {
+  name: string;
+}): Promise<{ ok: boolean; unblocked: boolean; configPath: string }> {
+  return postApi('/api/plugins/unblock-global', params);
+}
+
+export async function syncWorktreeFromMain(params: {
+  project: string | null;
+  overwrite?: boolean;
+  dryRun?: boolean;
+  unblockGlobal?: boolean;
+}): Promise<{ ok: boolean; mainRepoPath: string; report: import('./types').ApplySyncReport }> {
+  return postApi('/api/projects/sync-from-main', params);
 }
 
 export async function deleteProfile(params: {

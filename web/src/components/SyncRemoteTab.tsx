@@ -1,18 +1,20 @@
-import { Bookmark, Check, Copy, Download, RefreshCw, Save, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Bookmark, Check, Copy, Download, FolderGit2, RefreshCw, Save, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Messages } from '../i18n';
-import type { BundleManifest, LiftProfile, SyncReport } from '../types';
+import type { ApplySyncReport, BundleManifest, LiftProfile, ProjectInfo, SyncReport } from '../types';
 
 interface SyncRemoteTabProps {
   selectedProject: string | null;
   selectedProjectName: string | null;
+  projectInfo?: ProjectInfo | null;
   bundle: BundleManifest | null;
   profiles: LiftProfile[];
   t: Messages;
   onExportBundle: () => Promise<void>;
   onSyncBundle: (additive: boolean) => Promise<SyncReport>;
   onSaveProfile: (opts?: { name?: string; description?: string }) => Promise<void>;
-  onApplyProfile: (name: string) => Promise<void>;
+  onApplyProfile: (name: string) => Promise<ApplySyncReport | undefined>;
+  onSyncFromMain?: () => Promise<ApplySyncReport | undefined>;
   onDeleteProfile: (name: string) => Promise<void>;
 }
 
@@ -29,6 +31,7 @@ function sanitizeProfileNameClient(raw: string): string {
 export function SyncRemoteTab({
   selectedProject,
   selectedProjectName,
+  projectInfo,
   bundle,
   profiles,
   t,
@@ -36,12 +39,14 @@ export function SyncRemoteTab({
   onSyncBundle,
   onSaveProfile,
   onApplyProfile,
+  onSyncFromMain,
   onDeleteProfile,
 }: SyncRemoteTabProps) {
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [additive, setAdditive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<SyncReport | null>(null);
+  const [applyReport, setApplyReport] = useState<ApplySyncReport | null>(null);
   const [profileNameInput, setProfileNameInput] = useState(selectedProjectName ?? '');
   const [profileDescInput, setProfileDescInput] = useState('');
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
@@ -50,7 +55,8 @@ export function SyncRemoteTab({
   useEffect(() => {
     setProfileNameInput(selectedProjectName ?? '');
     setConfirmOverwrite(false);
-  }, [selectedProjectName]);
+    setApplyReport(null);
+  }, [selectedProject, selectedProjectName]);
 
   const strictCmd = 'npx antigravity-lift-capabilities-manager sync';
   const additiveCmd = 'npx antigravity-lift-capabilities-manager sync --additive';
@@ -202,7 +208,8 @@ export function SyncRemoteTab({
                       onClick={async () => {
                         setBusy(true);
                         try {
-                          await onApplyProfile(profile.name);
+                          const res = await onApplyProfile(profile.name);
+                          if (res) setApplyReport(res);
                         } finally {
                           setBusy(false);
                         }
@@ -258,7 +265,55 @@ export function SyncRemoteTab({
             })}
           </div>
         )}
+
+        {applyReport && (
+          <div className="global-warn-box" style={{ marginTop: 8 }}>
+            <div className="global-warn-text" style={{ flexWrap: 'wrap' }}>
+              <span>
+                +{applyReport.added.length} ({applyReport.added.map((i) => `${i.kind}:${i.name}`).join(', ') || '0'}) ·{' '}
+                Skipped: {applyReport.skipped.length} ·{' '}
+                Errors: {applyReport.errors.length}
+              </span>
+              {(applyReport.blockedPlugins?.length ?? 0) > 0 && (
+                <span style={{ color: 'var(--lift-danger)' }}>
+                  <AlertTriangle size={12} aria-hidden="true" /> {t.blockedByGlobalBadge}:{' '}
+                  {applyReport.blockedPlugins!.join(', ')}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
       </div>
+
+      {projectInfo?.worktreeInfo?.isWorktree && projectInfo.worktreeInfo.mainHasAgents && onSyncFromMain && (
+        <div className="card">
+          <div className="card-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <FolderGit2 size={14} aria-hidden="true" />
+              <h3 className="card-title">{t.syncFromMainTitle}</h3>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const res = await onSyncFromMain();
+                  if (res) setApplyReport(res);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <RefreshCw size={12} aria-hidden="true" /> {t.syncFromMainBtn}
+            </button>
+          </div>
+          <div className="card-meta" title={projectInfo.worktreeInfo.mainRepoPath}>
+            {projectInfo.worktreeInfo.mainRepoPath}
+          </div>
+        </div>
+      )}
 
       {!selectedProject ? (
         <div className="empty">{t.syncSelectProject}</div>

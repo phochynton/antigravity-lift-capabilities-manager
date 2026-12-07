@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import type { LiftProfile, LiftRegistry, SavedProjectMeta } from './types.js';
@@ -89,7 +89,7 @@ export async function atomicWriteJson(
   }
 }
 
-function validateProfileName(name: string): string {
+export function validateProfileName(name: string): string {
   const trimmed = name.trim();
   if (
     !trimmed ||
@@ -215,9 +215,11 @@ export async function deleteProfile(
   const safeName = validateProfileName(name);
   const profilesDir = resolve(liftHome, PROFILES_DIR);
   const filePath = resolve(profilesDir, `${safeName}.json`);
-  if (!filePath.startsWith(`${profilesDir}${sep}`)) {
+  const snapshotRoot = resolve(profilesDir, safeName);
+  if (!filePath.startsWith(`${profilesDir}${sep}`) || !snapshotRoot.startsWith(`${profilesDir}${sep}`)) {
     throw new Error(`Invalid profile path for "${safeName}"`);
   }
+  await rm(snapshotRoot, { recursive: true, force: true }).catch(() => {});
   try {
     await unlink(filePath);
     return { deleted: true };

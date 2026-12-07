@@ -287,6 +287,12 @@ describe('lift CLI', () => {
       mcps: [],
     };
     await mkdir(join(projectDir, '.antigravity'), { recursive: true });
+    await mkdir(join(projectDir, '.agents', 'skills', 'my-skill'), { recursive: true });
+    await writeFile(
+      join(projectDir, '.agents', 'skills', 'my-skill', 'SKILL.md'),
+      '---\nname: my-skill\ndescription: My skill\n---\n',
+      'utf8',
+    );
     await writeFile(
       join(projectDir, '.antigravity', 'bundle.json'),
       JSON.stringify(bundle, null, 2),
