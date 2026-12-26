@@ -26,14 +26,22 @@ type SidecarGlobal = {
   };
 };
 
+function readSessionToken(): string | undefined {
+  if (typeof document === 'undefined') return undefined;
+  return document.querySelector('meta[name="lift-token"]')?.getAttribute('content') ?? undefined;
+}
+
 async function postApi<T>(
   path: string,
   body: Record<string, unknown> = {},
 ): Promise<T> {
   const sidecarFetch = (window as unknown as SidecarGlobal).sidecar?.fetch;
+  const token = readSessionToken();
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (token) headers['x-lift-token'] = token;
   const init: RequestInit = {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
   };
   const res = sidecarFetch ? await sidecarFetch(path, init) : await fetch(`.${path}`, init);

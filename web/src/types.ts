@@ -230,6 +230,9 @@ export interface LiftSettings {
   autoUpdateWeekly: boolean;
   theme?: ThemePreference;
   fontSize?: FontSizePreference;
+  autoOpenOnNewChat?: boolean;
+  cdpEnabled?: boolean;
+  cdpPort?: number;
   dismissedHistoryPaths?: string[];
   lastUpdateCheckAt?: string;
   lastUpdateStatus?: 'up-to-date' | 'update-available' | 'updated' | 'error';

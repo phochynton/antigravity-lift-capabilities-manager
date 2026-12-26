@@ -16,6 +16,9 @@ export interface LiftSettings {
   autoUpdateWeekly: boolean;
   theme: ThemePreference;
   fontSize: FontSizePreference;
+  autoOpenOnNewChat?: boolean;
+  cdpEnabled?: boolean;
+  cdpPort?: number;
   recordedHistoryPaths?: string[];
   dismissedHistoryPaths?: string[];
   lastUpdateCheckAt?: string;
@@ -39,6 +42,9 @@ const DEFAULT_SETTINGS: LiftSettings = {
   autoUpdateWeekly: false,
   theme: 'auto',
   fontSize: 'auto',
+  autoOpenOnNewChat: true,
+  cdpEnabled: false,
+  cdpPort: 9222,
 };
 
 const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -79,6 +85,13 @@ export async function readLiftSettings(liftHome: string): Promise<LiftSettings> 
       autoUpdateWeekly: Boolean(parsed.autoUpdateWeekly),
       theme: isValidThemePref(parsed.theme) ? parsed.theme : 'auto',
       fontSize: isValidFontSizePref(parsed.fontSize) ? parsed.fontSize : 'auto',
+      autoOpenOnNewChat:
+        typeof parsed.autoOpenOnNewChat === 'boolean' ? parsed.autoOpenOnNewChat : true,
+      cdpEnabled: typeof parsed.cdpEnabled === 'boolean' ? parsed.cdpEnabled : false,
+      cdpPort:
+        typeof parsed.cdpPort === 'number' && parsed.cdpPort >= 1024 && parsed.cdpPort <= 65535
+          ? Math.floor(parsed.cdpPort)
+          : 9222,
       ...(recordedHistoryPaths ? { recordedHistoryPaths } : {}),
       ...(dismissedHistoryPaths ? { dismissedHistoryPaths } : {}),
       lastUpdateCheckAt:
@@ -132,6 +145,16 @@ export async function writeLiftSettings(
       patch.fontSize !== undefined && isValidFontSizePref(patch.fontSize)
         ? patch.fontSize
         : current.fontSize,
+    autoOpenOnNewChat:
+      patch.autoOpenOnNewChat !== undefined
+        ? Boolean(patch.autoOpenOnNewChat)
+        : (current.autoOpenOnNewChat ?? true),
+    cdpEnabled:
+      patch.cdpEnabled !== undefined ? Boolean(patch.cdpEnabled) : (current.cdpEnabled ?? false),
+    cdpPort:
+      typeof patch.cdpPort === 'number' && patch.cdpPort >= 1024 && patch.cdpPort <= 65535
+        ? Math.floor(patch.cdpPort)
+        : (current.cdpPort ?? 9222),
   };
   if (nextRecorded) {
     next.recordedHistoryPaths = nextRecorded;

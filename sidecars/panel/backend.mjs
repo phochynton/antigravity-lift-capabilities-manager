@@ -1,8 +1,8 @@
 // sidecars/panel/src/backend.ts
-import { existsSync as existsSync4 } from "node:fs";
+import { existsSync as existsSync6 } from "node:fs";
 import { mkdir as mkdir8, readdir as readdir5, readFile as readFile9, rename as rename7, rm as rm5, stat as stat6, writeFile as writeFile9 } from "node:fs/promises";
-import { homedir as homedir5 } from "node:os";
-import { dirname as dirname8, join as join9, resolve as resolve8 } from "node:path";
+import { homedir as homedir7 } from "node:os";
+import { dirname as dirname9, join as join11, resolve as resolve8 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/core/budget.ts
@@ -3199,7 +3199,10 @@ var DEFAULT_SETTINGS = {
   locale: "auto",
   autoUpdateWeekly: false,
   theme: "auto",
-  fontSize: "auto"
+  fontSize: "auto",
+  autoOpenOnNewChat: true,
+  cdpEnabled: false,
+  cdpPort: 9222
 };
 var ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1e3;
 function isValidLocalePref(value) {
@@ -3232,6 +3235,9 @@ async function readLiftSettings(liftHome) {
       autoUpdateWeekly: Boolean(parsed.autoUpdateWeekly),
       theme: isValidThemePref(parsed.theme) ? parsed.theme : "auto",
       fontSize: isValidFontSizePref(parsed.fontSize) ? parsed.fontSize : "auto",
+      autoOpenOnNewChat: typeof parsed.autoOpenOnNewChat === "boolean" ? parsed.autoOpenOnNewChat : true,
+      cdpEnabled: typeof parsed.cdpEnabled === "boolean" ? parsed.cdpEnabled : false,
+      cdpPort: typeof parsed.cdpPort === "number" && parsed.cdpPort >= 1024 && parsed.cdpPort <= 65535 ? Math.floor(parsed.cdpPort) : 9222,
       ...recordedHistoryPaths ? { recordedHistoryPaths } : {},
       ...dismissedHistoryPaths ? { dismissedHistoryPaths } : {},
       lastUpdateCheckAt: typeof parsed.lastUpdateCheckAt === "string" ? parsed.lastUpdateCheckAt : void 0,
@@ -3260,7 +3266,10 @@ async function writeLiftSettings(liftHome, patch) {
     locale: patch.locale !== void 0 && isValidLocalePref(patch.locale) ? patch.locale : current.locale,
     autoUpdateWeekly: patch.autoUpdateWeekly !== void 0 ? Boolean(patch.autoUpdateWeekly) : current.autoUpdateWeekly,
     theme: patch.theme !== void 0 && isValidThemePref(patch.theme) ? patch.theme : current.theme,
-    fontSize: patch.fontSize !== void 0 && isValidFontSizePref(patch.fontSize) ? patch.fontSize : current.fontSize
+    fontSize: patch.fontSize !== void 0 && isValidFontSizePref(patch.fontSize) ? patch.fontSize : current.fontSize,
+    autoOpenOnNewChat: patch.autoOpenOnNewChat !== void 0 ? Boolean(patch.autoOpenOnNewChat) : current.autoOpenOnNewChat ?? true,
+    cdpEnabled: patch.cdpEnabled !== void 0 ? Boolean(patch.cdpEnabled) : current.cdpEnabled ?? false,
+    cdpPort: typeof patch.cdpPort === "number" && patch.cdpPort >= 1024 && patch.cdpPort <= 65535 ? Math.floor(patch.cdpPort) : current.cdpPort ?? 9222
   };
   if (nextRecorded) {
     next.recordedHistoryPaths = nextRecorded;
@@ -3886,7 +3895,590 @@ async function executeLiftCommand(opts) {
   return { ok: false, output: `Unknown command "${opts.command}". Type "help" for usage.`, refresh: false };
 }
 
+// src/core/policy.ts
+import {
+  closeSync,
+  copyFileSync,
+  existsSync as existsSync4,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync
+} from "node:fs";
+import { basename as basename5, dirname as dirname8, extname, join as join9 } from "node:path";
+import { homedir as homedir5 } from "node:os";
+var DEFAULT_DRAFT_TTL_MS = 5 * 60 * 1e3;
+var LOCK_STALE_MS = 1e4;
+var LOCK_MAX_WAIT_MS = 3e3;
+var LOCK_RETRY_MS = 15;
+function getDefaultPolicyStatePath() {
+  return join9(homedir5(), ".lift", "policy-state.json");
+}
+function createEmptyPolicyLayer() {
+  return { skills: {}, plugins: {}, mcps: {} };
+}
+function createEmptyPolicyState() {
+  return {
+    version: 1,
+    projectDefaults: {},
+    draftOverrides: {},
+    conversationOverrides: {}
+  };
+}
+function cloneLayer(layer) {
+  return {
+    skills: { ...layer?.skills ?? {} },
+    plugins: { ...layer?.plugins ?? {} },
+    mcps: { ...layer?.mcps ?? {} }
+  };
+}
+function normalizeStateFile(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw;
+  if (obj.version !== 1) return null;
+  const state = createEmptyPolicyState();
+  if (obj.projectDefaults && typeof obj.projectDefaults === "object" && !Array.isArray(obj.projectDefaults)) {
+    for (const [k, v] of Object.entries(obj.projectDefaults)) {
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        state.projectDefaults[k] = cloneLayer(v);
+      }
+    }
+  }
+  if (obj.conversationOverrides && typeof obj.conversationOverrides === "object" && !Array.isArray(obj.conversationOverrides)) {
+    for (const [k, v] of Object.entries(obj.conversationOverrides)) {
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        state.conversationOverrides[k] = cloneLayer(v);
+      }
+    }
+  }
+  if (obj.draftOverrides && typeof obj.draftOverrides === "object" && !Array.isArray(obj.draftOverrides)) {
+    for (const [k, v] of Object.entries(obj.draftOverrides)) {
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        const entry = v;
+        const createdAt = typeof entry.createdAt === "string" ? entry.createdAt : (/* @__PURE__ */ new Date()).toISOString();
+        const ttlMs = typeof entry.ttlMs === "number" && entry.ttlMs > 0 ? entry.ttlMs : DEFAULT_DRAFT_TTL_MS;
+        state.draftOverrides[k] = {
+          layer: cloneLayer(entry.layer),
+          createdAt,
+          ttlMs
+        };
+      }
+    }
+  }
+  return state;
+}
+function backupCorruptFile(statePath) {
+  try {
+    if (!existsSync4(statePath)) return;
+    const dir = dirname8(statePath);
+    const ext = extname(statePath);
+    const stem = basename5(statePath, ext);
+    const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+    const backupPath = join9(dir, `${stem}.corrupt.${stamp}${ext || ".json"}`);
+    copyFileSync(statePath, backupPath);
+  } catch {
+  }
+}
+function sleepSync(ms) {
+  const sab = new SharedArrayBuffer(4);
+  const view = new Int32Array(sab);
+  Atomics.wait(view, 0, 0, ms);
+}
+function withPolicyLock(statePath, fn) {
+  const dir = dirname8(statePath);
+  mkdirSync(dir, { recursive: true });
+  const lockPath = `${statePath}.lock`;
+  const deadline = Date.now() + LOCK_MAX_WAIT_MS;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = openSync(lockPath, "wx");
+    } catch (err) {
+      const code = err?.code;
+      if (code !== "EEXIST") throw err;
+      try {
+        const st = statSync(lockPath);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for policy lock: ${lockPath}`);
+      }
+      sleepSync(LOCK_RETRY_MS);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+    }
+    try {
+      unlinkSync(lockPath);
+    } catch {
+    }
+  }
+}
+function writePolicyStateAtomic(state, statePath) {
+  const dir = dirname8(statePath);
+  mkdirSync(dir, { recursive: true });
+  const tmpPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(state, null, 2) + "\n", "utf8");
+  renameSync(tmpPath, statePath);
+}
+function loadPolicyState(statePath = getDefaultPolicyStatePath()) {
+  if (!existsSync4(statePath)) {
+    return createEmptyPolicyState();
+  }
+  try {
+    const raw = readFileSync(statePath, "utf8");
+    const parsed = JSON.parse(raw);
+    const normalized = normalizeStateFile(parsed);
+    if (normalized) return normalized;
+    backupCorruptFile(statePath);
+    return createEmptyPolicyState();
+  } catch {
+    backupCorruptFile(statePath);
+    return createEmptyPolicyState();
+  }
+}
+function updatePolicyState(mutator, statePath = getDefaultPolicyStatePath()) {
+  return withPolicyLock(statePath, () => {
+    const current = loadPolicyState(statePath);
+    const { state: next, result } = mutator(current);
+    writePolicyStateAtomic(next, statePath);
+    return result;
+  });
+}
+function resolveLayerAgainstInventory(baseLayer, overrideLayer, inventory) {
+  const skills = {};
+  for (const item of inventory.skills) {
+    skills[item.id] = overrideLayer?.skills[item.id] ?? baseLayer?.skills[item.id] ?? item.defaultState;
+  }
+  const plugins = {};
+  for (const item of inventory.plugins) {
+    plugins[item.id] = overrideLayer?.plugins[item.id] ?? baseLayer?.plugins[item.id] ?? item.defaultState;
+  }
+  const mcps = {};
+  for (const item of inventory.mcps) {
+    mcps[item.id] = overrideLayer?.mcps[item.id] ?? baseLayer?.mcps[item.id] ?? item.defaultState;
+  }
+  return { skills, plugins, mcps };
+}
+function resolveEffectivePolicy(state, projectId, conversationId, inventory) {
+  const projectDefault = state.projectDefaults[projectId];
+  const override = conversationId === null ? state.draftOverrides[projectId]?.layer : state.conversationOverrides[conversationId];
+  const baseResolved = resolveLayerAgainstInventory(projectDefault, void 0, inventory);
+  const effective = resolveLayerAgainstInventory(projectDefault, override, inventory);
+  let isDirty = false;
+  for (const item of inventory.skills) {
+    if (effective.skills[item.id] !== baseResolved.skills[item.id]) {
+      isDirty = true;
+      break;
+    }
+  }
+  if (!isDirty) {
+    for (const item of inventory.plugins) {
+      if (effective.plugins[item.id] !== baseResolved.plugins[item.id]) {
+        isDirty = true;
+        break;
+      }
+    }
+  }
+  if (!isDirty) {
+    for (const item of inventory.mcps) {
+      if (effective.mcps[item.id] !== baseResolved.mcps[item.id]) {
+        isDirty = true;
+        break;
+      }
+    }
+  }
+  return { ...effective, isDirty };
+}
+function applyMutationToLayer(layer, item) {
+  const next = cloneLayer(layer);
+  if (item.kind === "skill") {
+    next.skills[item.id] = item.value;
+  } else if (item.kind === "plugin") {
+    next.plugins[item.id] = item.value;
+  } else {
+    next.mcps[item.id] = item.value;
+  }
+  return next;
+}
+function setTargetItemState(state, target, item, now = /* @__PURE__ */ new Date()) {
+  const next = {
+    version: 1,
+    projectDefaults: { ...state.projectDefaults },
+    draftOverrides: { ...state.draftOverrides },
+    conversationOverrides: { ...state.conversationOverrides }
+  };
+  if (target.conversationId === null) {
+    const existingDraft = state.draftOverrides[target.projectId];
+    const baseLayer = existingDraft?.layer ?? createEmptyPolicyLayer();
+    next.draftOverrides[target.projectId] = {
+      layer: applyMutationToLayer(baseLayer, item),
+      createdAt: now.toISOString(),
+      ttlMs: existingDraft?.ttlMs ?? DEFAULT_DRAFT_TTL_MS
+    };
+  } else {
+    const existingConv = state.conversationOverrides[target.conversationId] ?? createEmptyPolicyLayer();
+    next.conversationOverrides[target.conversationId] = applyMutationToLayer(existingConv, item);
+  }
+  return next;
+}
+function applyConversationToProjectDefault(state, projectId, conversationId) {
+  const sourceLayer = conversationId === null ? state.draftOverrides[projectId]?.layer : state.conversationOverrides[conversationId];
+  if (!sourceLayer) return state;
+  const existingDefault = cloneLayer(state.projectDefaults[projectId]);
+  const mergedDefault = {
+    skills: { ...existingDefault.skills, ...sourceLayer.skills },
+    plugins: { ...existingDefault.plugins, ...sourceLayer.plugins },
+    mcps: { ...existingDefault.mcps, ...sourceLayer.mcps }
+  };
+  const next = {
+    version: 1,
+    projectDefaults: {
+      ...state.projectDefaults,
+      [projectId]: mergedDefault
+    },
+    draftOverrides: { ...state.draftOverrides },
+    conversationOverrides: { ...state.conversationOverrides }
+  };
+  if (conversationId === null) {
+    delete next.draftOverrides[projectId];
+  } else {
+    delete next.conversationOverrides[conversationId];
+  }
+  return next;
+}
+function resetConversationToProjectDefault(state, projectId, conversationId) {
+  const next = {
+    version: 1,
+    projectDefaults: { ...state.projectDefaults },
+    draftOverrides: { ...state.draftOverrides },
+    conversationOverrides: { ...state.conversationOverrides }
+  };
+  if (conversationId === null) {
+    delete next.draftOverrides[projectId];
+  } else {
+    delete next.conversationOverrides[conversationId];
+  }
+  return next;
+}
+
+// src/core/migration.ts
+import { execFileSync } from "node:child_process";
+import {
+  cpSync,
+  existsSync as existsSync5,
+  mkdirSync as mkdirSync2,
+  readdirSync,
+  readFileSync as readFileSync2,
+  renameSync as renameSync2,
+  rmSync,
+  statSync as statSync2,
+  writeFileSync as writeFileSync2
+} from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { isAbsolute as isAbsolute4, join as join10, relative } from "node:path";
+function getDefaultGlobalConfigDir() {
+  return join10(homedir6(), ".gemini", "config");
+}
+function getDefaultBackupRoot() {
+  return join10(homedir6(), ".lift", "backups");
+}
+function readMcpServersMap(configPath) {
+  if (!existsSync5(configPath)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync2(configPath, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const servers = parsed.mcpServers;
+    if (servers && typeof servers === "object" && !Array.isArray(servers)) {
+      return servers;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+function writeMcpServersMap(configPath, servers) {
+  mkdirSync2(join10(configPath, ".."), { recursive: true });
+  let root = { mcpServers: servers };
+  if (existsSync5(configPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync2(configPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        root = { ...parsed, mcpServers: servers };
+      }
+    } catch {
+    }
+  }
+  const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync2(tmpPath, JSON.stringify(root, null, 2) + "\n", "utf8");
+  renameSync2(tmpPath, configPath);
+}
+function detectRelativePathsInMcp(entry) {
+  const candidates = [];
+  if (typeof entry.command === "string") candidates.push(entry.command);
+  if (Array.isArray(entry.args)) {
+    for (const arg of entry.args) {
+      if (typeof arg === "string") candidates.push(arg);
+    }
+  }
+  for (const val of candidates) {
+    const trimmed = val.trim();
+    if (!trimmed || trimmed.startsWith("-")) continue;
+    if (trimmed.startsWith("./") || trimmed.startsWith("../") || trimmed.startsWith(".\\") || trimmed.startsWith("..\\")) {
+      return true;
+    }
+    if ((trimmed.includes("/") || trimmed.includes("\\")) && !trimmed.startsWith("@") && !/^[a-zA-Z]+:\/\//.test(trimmed) && !isAbsolute4(trimmed)) {
+      return true;
+    }
+  }
+  return false;
+}
+function isPathGitTracked(projectDir, targetPath) {
+  try {
+    const rel = relative(projectDir, targetPath).replace(/\\/g, "/");
+    const out = execFileSync("git", ["ls-files", "--", rel], {
+      cwd: projectDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2e3
+    });
+    return out.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+function scanLegacyProjectAssets(projectId, projectDir, globalConfigDir = getDefaultGlobalConfigDir()) {
+  if (!projectId || !projectId.trim()) {
+    throw new Error("projectId is required");
+  }
+  const projectPluginsDir = join10(projectDir, ".agents", "plugins");
+  const globalPluginsDir = join10(globalConfigDir, "plugins");
+  const globalMcpPath = join10(globalConfigDir, "mcp_config.json");
+  const globalServers = readMcpServersMap(globalMcpPath);
+  const plugins = [];
+  const mcps = [];
+  if (existsSync5(projectPluginsDir)) {
+    for (const entry of readdirSync(projectPluginsDir).sort()) {
+      if (entry.startsWith(".")) continue;
+      const fullPath = join10(projectPluginsDir, entry);
+      try {
+        if (!statSync2(fullPath).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      if (entry === "local-mcps") {
+        const localMcpPath = join10(fullPath, "mcp_config.json");
+        const localServers = readMcpServersMap(localMcpPath);
+        const tracked = isPathGitTracked(projectDir, localMcpPath);
+        for (const [serverName, serverDef] of Object.entries(localServers)) {
+          mcps.push({
+            name: serverName,
+            configPath: localMcpPath,
+            globalConflict: Object.prototype.hasOwnProperty.call(globalServers, serverName),
+            hasRelativePaths: detectRelativePathsInMcp(serverDef),
+            gitTracked: tracked
+          });
+        }
+        continue;
+      }
+      plugins.push({
+        name: entry,
+        path: fullPath,
+        globalConflict: existsSync5(join10(globalPluginsDir, entry)),
+        gitTracked: isPathGitTracked(projectDir, fullPath)
+      });
+    }
+  }
+  return { projectId, projectDir, plugins, mcps };
+}
+function migrateProjectAssetsToGlobal(projectId, projectDir, opts = {}) {
+  if (!projectId || !projectId.trim()) {
+    throw new Error("projectId is required for migrateProjectAssetsToGlobal");
+  }
+  const globalConfigDir = opts.globalConfigDir ?? getDefaultGlobalConfigDir();
+  const statePath = opts.statePath ?? getDefaultPolicyStatePath();
+  const backupRoot = opts.backupRoot ?? getDefaultBackupRoot();
+  const conflictStrategy = opts.conflictStrategy ?? "skip";
+  const scan = scanLegacyProjectAssets(projectId, projectDir, globalConfigDir);
+  const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+  const safeProjId = projectId.replace(/[^A-Za-z0-9._-]/g, "_");
+  const backupPath = join10(backupRoot, `migration-${safeProjId}-${stamp}`);
+  mkdirSync2(backupPath, { recursive: true });
+  const projectPluginsDir = join10(projectDir, ".agents", "plugins");
+  const globalPluginsDir = join10(globalConfigDir, "plugins");
+  const globalMcpPath = join10(globalConfigDir, "mcp_config.json");
+  const hadProjectPluginsDir = existsSync5(projectPluginsDir);
+  const hadGlobalMcpConfig = existsSync5(globalMcpPath);
+  if (hadProjectPluginsDir) {
+    cpSync(projectPluginsDir, join10(backupPath, "project-plugins"), { recursive: true });
+  }
+  if (hadGlobalMcpConfig) {
+    cpSync(globalMcpPath, join10(backupPath, "global-mcp_config.json"));
+  }
+  const movedPlugins = [];
+  const movedMcps = [];
+  const skippedConflicts = [];
+  const warnings = [];
+  const errors = [];
+  const addedGlobalPlugins = [];
+  const overwrittenGlobalPlugins = [];
+  mkdirSync2(globalPluginsDir, { recursive: true });
+  for (const plugin of scan.plugins) {
+    if (plugin.gitTracked) {
+      warnings.push(`Plugin "${plugin.name}" was tracked in Git; review git status after migration.`);
+    }
+    const destDir = join10(globalPluginsDir, plugin.name);
+    if (plugin.globalConflict) {
+      if (conflictStrategy === "skip") {
+        skippedConflicts.push(`plugin:${plugin.name}`);
+        continue;
+      }
+      cpSync(destDir, join10(backupPath, "overwritten-global-plugins", plugin.name), { recursive: true });
+      overwrittenGlobalPlugins.push(plugin.name);
+      rmSync(destDir, { recursive: true, force: true });
+    } else {
+      addedGlobalPlugins.push(plugin.name);
+    }
+    try {
+      cpSync(plugin.path, destDir, { recursive: true });
+      rmSync(plugin.path, { recursive: true, force: true });
+      movedPlugins.push(plugin.name);
+    } catch (err) {
+      errors.push(`Failed to move plugin "${plugin.name}": ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (scan.mcps.length > 0) {
+    const localMcpsDir = join10(projectPluginsDir, "local-mcps");
+    const localMcpPath = join10(localMcpsDir, "mcp_config.json");
+    const localServers = readMcpServersMap(localMcpPath);
+    const globalServers = readMcpServersMap(globalMcpPath);
+    const remainingLocal = {};
+    for (const mcp of scan.mcps) {
+      if (mcp.hasRelativePaths) {
+        warnings.push(`MCP "${mcp.name}" contains relative paths that may need updating after moving to Global.`);
+      }
+      if (mcp.gitTracked) {
+        warnings.push(`MCP "${mcp.name}" config was tracked in Git; review git status after migration.`);
+      }
+      if (mcp.globalConflict && conflictStrategy === "skip") {
+        skippedConflicts.push(`mcp:${mcp.name}`);
+        remainingLocal[mcp.name] = localServers[mcp.name];
+        continue;
+      }
+      globalServers[mcp.name] = localServers[mcp.name];
+      movedMcps.push(mcp.name);
+    }
+    if (movedMcps.length > 0) {
+      writeMcpServersMap(globalMcpPath, globalServers);
+    }
+    if (Object.keys(remainingLocal).length === 0) {
+      rmSync(localMcpsDir, { recursive: true, force: true });
+    } else {
+      writeMcpServersMap(localMcpPath, remainingLocal);
+    }
+  }
+  const manifest = {
+    version: 1,
+    createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+    projectId,
+    projectDir,
+    globalConfigDir,
+    hadProjectPluginsDir,
+    hadGlobalMcpConfig,
+    addedGlobalPlugins,
+    overwrittenGlobalPlugins
+  };
+  writeFileSync2(join10(backupPath, "rollback-manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+  if (movedPlugins.length > 0 || movedMcps.length > 0) {
+    const syntheticConv = `__migration_${Date.now()}`;
+    updatePolicyState((state) => {
+      let next = state;
+      for (const name of movedPlugins) {
+        next = setTargetItemState(next, { projectId, conversationId: syntheticConv }, { kind: "plugin", id: name, value: "on" });
+      }
+      for (const name of movedMcps) {
+        next = setTargetItemState(next, { projectId, conversationId: syntheticConv }, { kind: "mcp", id: name, value: "on" });
+      }
+      next = applyConversationToProjectDefault(next, projectId, syntheticConv);
+      return { state: next, result: null };
+    }, statePath);
+  }
+  return { backupPath, movedPlugins, movedMcps, skippedConflicts, warnings, errors };
+}
+function rollbackMigration(backupPath) {
+  const manifestPath = join10(backupPath, "rollback-manifest.json");
+  if (!existsSync5(manifestPath)) {
+    return { restored: false, errors: [`Missing rollback manifest: ${manifestPath}`] };
+  }
+  const errors = [];
+  const manifest = JSON.parse(readFileSync2(manifestPath, "utf8"));
+  const projectPluginsDir = join10(manifest.projectDir, ".agents", "plugins");
+  const globalPluginsDir = join10(manifest.globalConfigDir, "plugins");
+  const globalMcpPath = join10(manifest.globalConfigDir, "mcp_config.json");
+  try {
+    for (const name of manifest.addedGlobalPlugins) {
+      rmSync(join10(globalPluginsDir, name), { recursive: true, force: true });
+    }
+    for (const name of manifest.overwrittenGlobalPlugins) {
+      const saved = join10(backupPath, "overwritten-global-plugins", name);
+      if (existsSync5(saved)) {
+        const dest = join10(globalPluginsDir, name);
+        rmSync(dest, { recursive: true, force: true });
+        cpSync(saved, dest, { recursive: true });
+      }
+    }
+    const savedGlobalMcp = join10(backupPath, "global-mcp_config.json");
+    if (manifest.hadGlobalMcpConfig && existsSync5(savedGlobalMcp)) {
+      cpSync(savedGlobalMcp, globalMcpPath);
+    } else if (!manifest.hadGlobalMcpConfig && existsSync5(globalMcpPath)) {
+      rmSync(globalMcpPath, { force: true });
+    }
+    const savedProjPlugins = join10(backupPath, "project-plugins");
+    rmSync(projectPluginsDir, { recursive: true, force: true });
+    if (manifest.hadProjectPluginsDir && existsSync5(savedProjPlugins)) {
+      mkdirSync2(join10(manifest.projectDir, ".agents"), { recursive: true });
+      cpSync(savedProjPlugins, projectPluginsDir, { recursive: true });
+    }
+  } catch (err) {
+    errors.push(err instanceof Error ? err.message : String(err));
+  }
+  return { restored: errors.length === 0, errors };
+}
+
 // sidecars/panel/src/backend.ts
+var PROTECTED_API_PREFIXES = ["/api/switcher/", "/api/migration/", "/api/cdp/"];
+function validateLocalRequestAuth(pathname, headers, expectedToken) {
+  if (!PROTECTED_API_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
+    return { ok: true };
+  }
+  const normalized = {};
+  if (headers) {
+    for (const [k, v] of Object.entries(headers)) {
+      normalized[k.toLowerCase()] = Array.isArray(v) ? String(v[0] ?? "") : String(v ?? "");
+    }
+  }
+  const origin = normalized["origin"] || "";
+  if (origin && !/^(https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?|sidecar:\/\/)/i.test(origin)) {
+    return { ok: false, status: 403, error: `Forbidden origin: ${origin}` };
+  }
+  if (expectedToken && normalized["x-lift-token"] !== expectedToken) {
+    return { ok: false, status: 403, error: "Missing or invalid X-Lift-Token" };
+  }
+  return { ok: true };
+}
 function maskSecret(value) {
   if (!value) return "";
   if (value.length <= 4) return "\u2022\u2022\u2022\u2022";
@@ -3903,7 +4495,7 @@ function inferTransport3(raw) {
   return "stdio";
 }
 async function listProfiles(liftHome) {
-  const profilesDir = join9(liftHome, "profiles");
+  const profilesDir = join11(liftHome, "profiles");
   let entries;
   try {
     entries = await readdir5(profilesDir);
@@ -3932,8 +4524,8 @@ async function scanDisabledSkillsDir(dir, scope) {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     if (entry.name === "global" || entry.name === "projects") continue;
-    const skillPath = join9(dir, entry.name);
-    const skillMdPath = join9(skillPath, "SKILL.md");
+    const skillPath = join11(dir, entry.name);
+    const skillMdPath = join11(skillPath, "SKILL.md");
     let hasSkillMd = false;
     let description;
     let disableModelInvocation = false;
@@ -3992,7 +4584,7 @@ async function listDisabledSkills(liftHome, projectDir, geminiHome) {
   return result;
 }
 async function listDisabledMcps(liftHome) {
-  const stashRoot = join9(liftHome, "disabled", "mcps");
+  const stashRoot = join11(liftHome, "disabled", "mcps");
   let entries;
   try {
     entries = await readdir5(stashRoot);
@@ -4003,7 +4595,7 @@ async function listDisabledMcps(liftHome) {
   for (const entry of entries.sort()) {
     if (!entry.endsWith(".json")) continue;
     try {
-      const raw = await readFile9(join9(stashRoot, entry), "utf8");
+      const raw = await readFile9(join11(stashRoot, entry), "utf8");
       const parsed = JSON.parse(raw);
       const name = parsed.name ?? entry.slice(0, -".json".length);
       const server = parsed.server ?? parsed;
@@ -4014,10 +4606,10 @@ async function listDisabledMcps(liftHome) {
   return results;
 }
 async function ensureLocalMcpsPluginConfig(projectDir) {
-  const pluginDir = join9(resolve8(projectDir), ".agents", "plugins", "local-mcps");
+  const pluginDir = join11(resolve8(projectDir), ".agents", "plugins", "local-mcps");
   await mkdir8(pluginDir, { recursive: true });
-  const pluginJsonPath = join9(pluginDir, "plugin.json");
-  if (!existsSync4(pluginJsonPath)) {
+  const pluginJsonPath = join11(pluginDir, "plugin.json");
+  if (!existsSync6(pluginJsonPath)) {
     await writeFile9(
       pluginJsonPath,
       `${JSON.stringify({ name: "local-mcps", displayName: "Local MCPs", version: "1.0.0" }, null, 2)}
@@ -4025,13 +4617,13 @@ async function ensureLocalMcpsPluginConfig(projectDir) {
       "utf8"
     );
   }
-  return join9(pluginDir, "mcp_config.json");
+  return join11(pluginDir, "mcp_config.json");
 }
 function getEnvPaths() {
   const liftHome = getLiftHome(process.env.LIFT_HOME);
-  const geminiHome = process.env.GEMINI_HOME?.trim() || join9(homedir5(), ".gemini");
-  const agentsHome = join9(homedir5(), ".agents");
-  const mcpConfigPath = process.env.LIFT_MCP_CONFIG?.trim() || join9(geminiHome, "config", "mcp_config.json");
+  const geminiHome = process.env.GEMINI_HOME?.trim() || join11(homedir7(), ".gemini");
+  const agentsHome = join11(homedir7(), ".agents");
+  const mcpConfigPath = process.env.LIFT_MCP_CONFIG?.trim() || join11(geminiHome, "config", "mcp_config.json");
   const pluginsRoot = process.env.LIFT_PLUGINS_ROOT?.trim() || DEFAULT_PLUGINS_ROOT;
   const builtinSkillsRoot = DEFAULT_BUILTIN_SKILLS_ROOT;
   return {
@@ -4047,14 +4639,14 @@ function resolvePluginRepoRoot() {
   if (process.env.LIFT_PLUGIN_ROOT?.trim()) {
     return resolve8(process.env.LIFT_PLUGIN_ROOT.trim());
   }
-  const here = dirname8(fileURLToPath(import.meta.url));
+  const here = dirname9(fileURLToPath(import.meta.url));
   const candidates = [
     resolve8(here, "../.."),
     resolve8(here, "../../.."),
     process.cwd()
   ];
   for (const candidate of candidates) {
-    if (existsSync4(join9(candidate, "plugin.json"))) {
+    if (existsSync6(join11(candidate, "plugin.json"))) {
       return candidate;
     }
   }
@@ -4062,7 +4654,7 @@ function resolvePluginRepoRoot() {
 }
 function isSafeProjectCwd(candidate) {
   const resolved = resolve8(candidate);
-  const home = resolve8(homedir5());
+  const home = resolve8(homedir7());
   if (resolved === home || resolved === "/" || resolved.startsWith("/opt/antigravity/")) {
     return false;
   }
@@ -4070,7 +4662,7 @@ function isSafeProjectCwd(candidate) {
   if (resolved === repoRoot || resolved.startsWith(`${repoRoot}/sidecars`)) {
     return false;
   }
-  return existsSync4(join9(resolved, ".git")) || existsSync4(join9(resolved, ".antigravity")) || existsSync4(join9(resolved, ".agents")) || existsSync4(join9(resolved, ".agent")) || existsSync4(join9(resolved, ".gemini")) || existsSync4(join9(resolved, ".mcp.json"));
+  return existsSync6(join11(resolved, ".git")) || existsSync6(join11(resolved, ".antigravity")) || existsSync6(join11(resolved, ".agents")) || existsSync6(join11(resolved, ".agent")) || existsSync6(join11(resolved, ".gemini")) || existsSync6(join11(resolved, ".mcp.json"));
 }
 function normalizeWorkspaceEntries(rawList) {
   if (!Array.isArray(rawList)) return [];
@@ -4100,7 +4692,7 @@ function parseWorkspaceHints(payload) {
 }
 async function extractSkillVersion(skillPath) {
   try {
-    const mdPath = skillPath.endsWith(".md") ? skillPath : join9(skillPath, "SKILL.md");
+    const mdPath = skillPath.endsWith(".md") ? skillPath : join11(skillPath, "SKILL.md");
     const content = await readFile9(mdPath, "utf8");
     const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     if (!fmMatch) return void 0;
@@ -4186,7 +4778,7 @@ async function computeScopeSummary(paths, projectDirs, includeGlobal) {
     }
   };
   for (const plugin of activePlugins) {
-    addMcpPath(join9(plugin.path, "mcp_config.json"));
+    addMcpPath(join11(plugin.path, "mcp_config.json"));
   }
   if (includeGlobal) {
     for (const p of resolveMcpConfigPaths(paths.geminiHome, void 0, process.env.LIFT_MCP_CONFIG)) {
@@ -4254,7 +4846,7 @@ async function enrichProjectsWithSummaries(paths, projects) {
   const folderSet = /* @__PURE__ */ new Set();
   for (const p of projects) {
     for (const dir of p.paths) {
-      if (dir && existsSync4(dir)) folderSet.add(dir);
+      if (dir && existsSync6(dir)) folderSet.add(dir);
     }
   }
   const folderEntries = await Promise.all(
@@ -4265,7 +4857,7 @@ async function enrichProjectsWithSummaries(paths, projects) {
     computeScopeSummary(paths, [], true),
     Promise.all(
       projects.map(async (p) => {
-        const existingDirs = p.paths.filter((d) => d && existsSync4(d));
+        const existingDirs = p.paths.filter((d) => d && existsSync6(d));
         const summary = existingDirs.length > 0 ? await computeScopeSummary(paths, existingDirs, true) : await computeScopeSummary(paths, [], true);
         const folderSummaries = {};
         for (const dir of p.paths) {
@@ -4286,15 +4878,15 @@ async function syncRecordedFolders(liftHome, workspaceHints, projects) {
   const recentEntries = await readAntigravityRecentProjectEntries().catch(() => []);
   const allPaths = /* @__PURE__ */ new Set();
   for (const ws of workspaceHints) {
-    if (ws && existsSync4(ws)) allPaths.add(ws);
+    if (ws && existsSync6(ws)) allPaths.add(ws);
   }
   for (const p of projects) {
     for (const dir of p.paths) {
-      if (dir && existsSync4(dir)) allPaths.add(dir);
+      if (dir && existsSync6(dir)) allPaths.add(dir);
     }
   }
   for (const r of recentEntries) {
-    if (r.path && existsSync4(r.path)) allPaths.add(r.path);
+    if (r.path && existsSync6(r.path)) allPaths.add(r.path);
   }
   if (allPaths.size > 0) {
     await recordHistoryFolders(liftHome, Array.from(allPaths)).catch(() => {
@@ -4372,7 +4964,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!rawPath) {
           return { status: 400, body: { error: "Missing project path" } };
         }
-        const resolved = resolvePathWithTilde(homedir5(), rawPath);
+        const resolved = resolvePathWithTilde(homedir7(), rawPath);
         await registerProject(paths.liftHome, resolved);
         const rawProjects = await scanLocalProjects({
           workspaceFolders: parseWorkspaceHints(payload),
@@ -4423,7 +5015,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!rawFolder) {
           return { status: 400, body: { error: "Missing folder path" } };
         }
-        const resolvedFolder = resolvePathWithTilde(homedir5(), rawFolder);
+        const resolvedFolder = resolvePathWithTilde(homedir7(), rawFolder);
         let mounted;
         try {
           mounted = await mountFolderToAntigravityProjectJson(
@@ -4461,10 +5053,10 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         );
         const globalMcpSet = new Set(Object.keys(globalMcps));
         for (const gp of globalPlugins) {
-          const gpMcps = await readMcpConfig(join9(gp.path, "mcp_config.json")).catch(() => ({}));
+          const gpMcps = await readMcpConfig(join11(gp.path, "mcp_config.json")).catch(() => ({}));
           for (const k of Object.keys(gpMcps)) globalMcpSet.add(k);
         }
-        const incomingPluginRoot = join9(mounted.folderPath, ".agents", "plugins");
+        const incomingPluginRoot = join11(mounted.folderPath, ".agents", "plugins");
         const incomingPlugins = await scanPluginsFromRoots([incomingPluginRoot]);
         const incomingAllSkills = await listAllCallableSkills({
           projectDir: mounted.folderPath,
@@ -4480,7 +5072,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         );
         const incomingMcpEntries = [];
         for (const ip of incomingPlugins) {
-          const cfgPath = join9(ip.path, "mcp_config.json");
+          const cfgPath = join11(ip.path, "mcp_config.json");
           const mcpsInPlugin = await readMcpConfig(cfgPath).catch(() => ({}));
           for (const mcpName of Object.keys(mcpsInPlugin)) {
             incomingMcpEntries.push({ name: mcpName, configPath: cfgPath, pluginName: ip.name });
@@ -4497,7 +5089,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             ]);
             await toggleSkill({
               name: skill.name,
-              activeRoot: dirname8(skill.path),
+              activeRoot: dirname9(skill.path),
               liftHome: paths.liftHome,
               enable: false,
               scope: "project",
@@ -4525,7 +5117,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
               pluginPath: plugin.path,
               liftHome: paths.liftHome,
               enable: false,
-              defaultTargetRoot: join9(paths.geminiHome, "config", "plugins")
+              defaultTargetRoot: join11(paths.geminiHome, "config", "plugins")
             });
             disabledIncomingKeys.add(`plugin:${plugin.name}`);
             const newerInFolder = Boolean(plugin.version) && compareVersions(plugin.version, globalMatch.version) > 0;
@@ -4556,11 +5148,11 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           }
         }
         const otherFolders = mounted.paths.filter(
-          (p) => normalizePath(p) !== normalizePath(mounted.folderPath) && existsSync4(p)
+          (p) => normalizePath(p) !== normalizePath(mounted.folderPath) && existsSync6(p)
         );
         const folderConflicts = [];
         for (const otherDir of otherFolders) {
-          const otherPluginRoot = join9(otherDir, ".agents", "plugins");
+          const otherPluginRoot = join11(otherDir, ".agents", "plugins");
           const otherPlugins = await scanPluginsFromRoots([otherPluginRoot]);
           const otherAllSkills = await listAllCallableSkills({
             projectDir: otherDir,
@@ -4578,7 +5170,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           const otherPluginMap = new Map(otherPlugins.map((p) => [p.name, p]));
           const otherMcpMap = /* @__PURE__ */ new Map();
           for (const op of otherPlugins) {
-            const cfgPath = join9(op.path, "mcp_config.json");
+            const cfgPath = join11(op.path, "mcp_config.json");
             const mcpsInPlugin = await readMcpConfig(cfgPath).catch(() => ({}));
             for (const mcpName of Object.keys(mcpsInPlugin)) {
               otherMcpMap.set(mcpName, cfgPath);
@@ -4665,7 +5257,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!rawFolder) {
           return { status: 400, body: { error: "Missing folder path" } };
         }
-        const resolvedFolder = resolvePathWithTilde(homedir5(), rawFolder);
+        const resolvedFolder = resolvePathWithTilde(homedir7(), rawFolder);
         try {
           await unmountFolderFromAntigravityProjectJson(
             paths.geminiHome,
@@ -4704,7 +5296,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         };
         const replaceGlobalDirSafely = async (globalDir, moveFn) => {
           const backupDir = `${globalDir}.bak-${process.pid}-${Date.now()}`;
-          const hadGlobal = existsSync4(globalDir);
+          const hadGlobal = existsSync6(globalDir);
           if (hadGlobal) {
             await rename7(globalDir, backupDir);
           }
@@ -4714,7 +5306,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
               await rm5(backupDir, { recursive: true, force: true });
             }
           } catch (err) {
-            if (hadGlobal && existsSync4(backupDir) && !existsSync4(globalDir)) {
+            if (hadGlobal && existsSync6(backupDir) && !existsSync6(globalDir)) {
               await rename7(backupDir, globalDir).catch(() => {
               });
             }
@@ -4732,7 +5324,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           }
           if (kind === "skill") {
             const safeName = validateSkillName(name);
-            const activeRoot = join9(resolvedFolder, ".agents", "skills");
+            const activeRoot = join11(resolvedFolder, ".agents", "skills");
             await toggleSkill({
               name: safeName,
               activeRoot,
@@ -4742,40 +5334,40 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
               projectDir: resolvedFolder,
               geminiHome: paths.geminiHome
             });
-            const sourcePath = join9(activeRoot, safeName);
-            if (!existsSync4(sourcePath)) {
+            const sourcePath = join11(activeRoot, safeName);
+            if (!existsSync6(sourcePath)) {
               return { status: 404, body: { error: `Skill not found at ${sourcePath}` } };
             }
-            const globalSkillDir = join9(paths.geminiHome, "config", "skills", safeName);
+            const globalSkillDir = join11(paths.geminiHome, "config", "skills", safeName);
             await replaceGlobalDirSafely(
               globalSkillDir,
               () => moveSkill({
                 name: safeName,
                 sourcePath,
-                targetRoot: join9(paths.geminiHome, "config", "skills")
+                targetRoot: join11(paths.geminiHome, "config", "skills")
               })
             );
           } else if (kind === "plugin") {
             const safeName = validateSafeDirName(name, "plugin");
-            const activeRoot = join9(resolvedFolder, ".agents", "plugins");
-            const pluginPath = join9(activeRoot, safeName);
+            const activeRoot = join11(resolvedFolder, ".agents", "plugins");
+            const pluginPath = join11(activeRoot, safeName);
             await togglePlugin({
               name: safeName,
               pluginPath,
               liftHome: paths.liftHome,
               enable: true,
-              defaultTargetRoot: join9(paths.geminiHome, "config", "plugins")
+              defaultTargetRoot: join11(paths.geminiHome, "config", "plugins")
             });
-            if (!existsSync4(pluginPath)) {
+            if (!existsSync6(pluginPath)) {
               return { status: 404, body: { error: `Plugin not found at ${pluginPath}` } };
             }
-            const globalPluginDir = join9(paths.geminiHome, "config", "plugins", safeName);
+            const globalPluginDir = join11(paths.geminiHome, "config", "plugins", safeName);
             await replaceGlobalDirSafely(
               globalPluginDir,
               () => movePlugin({
                 name: safeName,
                 sourcePath: pluginPath,
-                targetRoot: join9(paths.geminiHome, "config", "plugins")
+                targetRoot: join11(paths.geminiHome, "config", "plugins")
               })
             );
           } else {
@@ -4792,7 +5384,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           }
           if (kind === "skill") {
             const safeName = validateSkillName(name);
-            const skillsRoot = join9(resolvedLoserFolder, ".agents", "skills");
+            const skillsRoot = join11(resolvedLoserFolder, ".agents", "skills");
             await toggleSkill({
               name: safeName,
               activeRoot: skillsRoot,
@@ -4804,13 +5396,13 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             });
           } else if (kind === "plugin") {
             const safeName = validateSafeDirName(name, "plugin");
-            const pluginPath = join9(resolvedLoserFolder, ".agents", "plugins", safeName);
+            const pluginPath = join11(resolvedLoserFolder, ".agents", "plugins", safeName);
             await togglePlugin({
               name: safeName,
               pluginPath,
               liftHome: paths.liftHome,
               enable: false,
-              defaultTargetRoot: join9(paths.geminiHome, "config", "plugins")
+              defaultTargetRoot: join11(paths.geminiHome, "config", "plugins")
             });
           } else if (kind === "mcp" && loser.configPath) {
             const pluginsRoot = resolve8(resolvedLoserFolder, ".agents", "plugins");
@@ -4838,7 +5430,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!rawPath) {
           return { status: 400, body: { error: "Missing project path" } };
         }
-        const resolved = resolvePathWithTilde(homedir5(), rawPath);
+        const resolved = resolvePathWithTilde(homedir7(), rawPath);
         await unregisterProject(paths.liftHome, resolved);
         const workspaceHints = parseWorkspaceHints(payload);
         const rawProjects = await scanLocalProjects({
@@ -5080,7 +5672,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           ...scopedDisabledPlugins.filter((p) => !activePluginNames.has(p.name))
         ].map((p) => ({
           ...p,
-          scope: isUnderAnyProjectDir(p.path) || projectPluginRootSet.has(normalizePath(dirname8(p.path))) ? "project" : "global"
+          scope: isUnderAnyProjectDir(p.path) || projectPluginRootSet.has(normalizePath(dirname9(p.path))) ? "project" : "global"
         }));
         const mcpPathSet = /* @__PURE__ */ new Set();
         const mcpPaths = [];
@@ -5093,7 +5685,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         };
         const pluginMcpConfigMap = /* @__PURE__ */ new Map();
         for (const plugin of activePlugins) {
-          const pluginMcpPath = join9(plugin.path, "mcp_config.json");
+          const pluginMcpPath = join11(plugin.path, "mcp_config.json");
           pluginMcpConfigMap.set(normalizePath(pluginMcpPath), plugin.name);
           addMcpPath(pluginMcpPath);
         }
@@ -5165,7 +5757,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             const agLabel = agEntries.find((e) => e.path === projectDir)?.label;
             const customName = matchedCfg?.name || saved?.customName?.trim() || void 0;
             const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || void 0;
-            const existingDirs = projectDirs.filter((d) => existsSync4(d));
+            const existingDirs = projectDirs.filter((d) => existsSync6(d));
             const baseInfo = existingDirs.length > 0 ? await inspectProjectConfig(existingDirs[0], "workspace", {
               customName,
               antigravityLabel: agLabel,
@@ -5234,7 +5826,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           combinedSkills.map(async (s) => {
             if (!s.hasSkillMd || !s.path) return s;
             try {
-              const mdPath = s.path.endsWith(".md") ? s.path : join9(s.path, "SKILL.md");
+              const mdPath = s.path.endsWith(".md") ? s.path : join11(s.path, "SKILL.md");
               const content = await readFile9(mdPath, "utf8");
               return { ...s, expandedTokens: estimateTokens(content) };
             } catch {
@@ -5248,7 +5840,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         for (const m of bundle?.mcps ?? []) {
           bundleMcpMap.set(m.name, m);
         }
-        const isProjectPluginMcp = (configPath) => projectPluginRootSet.has(normalizePath(dirname8(dirname8(configPath))));
+        const isProjectPluginMcp = (configPath) => projectPluginRootSet.has(normalizePath(dirname9(dirname9(configPath))));
         const inferMcpScope = (configPath, fallback) => {
           if (configPath && (isUnderAnyProjectDir(configPath) || isProjectPluginMcp(configPath))) {
             return "project";
@@ -5347,7 +5939,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         }).sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
         const [globalDisabledPlugins, worktreeInfo] = await Promise.all([
           readGlobalConfigDisabledPlugins(paths.geminiHome),
-          projectDir && existsSync4(projectDir) ? detectGitWorktree(projectDir) : Promise.resolve(void 0)
+          projectDir && existsSync6(projectDir) ? detectGitWorktree(projectDir) : Promise.resolve(void 0)
         ]);
         const enrichedProjectInfo = projectInfo && worktreeInfo?.isWorktree ? { ...projectInfo, worktreeInfo } : projectInfo;
         const plugins = rawPlugins.filter((p) => p.name !== "local-mcps").map((p) => {
@@ -5423,15 +6015,15 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       case "/api/skills/content": {
         const skillPath = typeof payload.path === "string" ? payload.path : void 0;
         if (skillPath) {
-          const targetFile = skillPath.endsWith(".md") ? skillPath : join9(skillPath, "SKILL.md");
+          const targetFile = skillPath.endsWith(".md") ? skillPath : join11(skillPath, "SKILL.md");
           const content = await readFile9(targetFile, "utf8");
           return { status: 200, body: { name: String(payload.name ?? ""), content } };
         }
         const safeName = validateSkillName(String(payload.name ?? ""));
         const candidates = [
-          join9(paths.geminiHome, "antigravity", "skills", safeName, "SKILL.md"),
-          join9(paths.geminiHome, "skills", safeName, "SKILL.md"),
-          join9(paths.agentsHome, "skills", safeName, "SKILL.md")
+          join11(paths.geminiHome, "antigravity", "skills", safeName, "SKILL.md"),
+          join11(paths.geminiHome, "skills", safeName, "SKILL.md"),
+          join11(paths.agentsHome, "skills", safeName, "SKILL.md")
         ];
         for (const c of candidates) {
           try {
@@ -5448,7 +6040,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const hasProject = Boolean(projectParam && projectParam !== "global");
         const scope = payload.scope === "global" || !hasProject ? "global" : "project";
         const resolvedProject = hasProject ? resolve8(projectParam) : void 0;
-        let activeRoot = scope === "project" && resolvedProject ? join9(resolvedProject, ".agents", "skills") : join9(paths.geminiHome, "config", "skills");
+        let activeRoot = scope === "project" && resolvedProject ? join11(resolvedProject, ".agents", "skills") : join11(paths.geminiHome, "config", "skills");
         if (!enable && typeof payload.path === "string") {
           activeRoot = resolve8(payload.path, "..");
         }
@@ -5485,7 +6077,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           pluginPath,
           liftHome: paths.liftHome,
           enable,
-          defaultTargetRoot: join9(paths.geminiHome, "config", "plugins")
+          defaultTargetRoot: join11(paths.geminiHome, "config", "plugins")
         });
         return { status: 200, body: { ok: true } };
       }
@@ -5496,7 +6088,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         }
         const projectParam = typeof payload.project === "string" ? payload.project : null;
         const hasProject = Boolean(projectParam && projectParam !== "global");
-        const targetRoot = payload.scope === "project" && hasProject ? join9(resolve8(projectParam), ".agents", "plugins") : join9(paths.geminiHome, "config", "plugins");
+        const targetRoot = payload.scope === "project" && hasProject ? join11(resolve8(projectParam), ".agents", "plugins") : join11(paths.geminiHome, "config", "plugins");
         const plugin = await installPluginFromSource({
           source,
           targetRoot,
@@ -5523,7 +6115,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const projectParam = typeof payload.project === "string" ? payload.project : null;
         const hasProject = Boolean(projectParam && projectParam !== "global");
         const scope = payload.scope === "project" && hasProject ? "project" : "global";
-        const targetRoot = scope === "project" ? join9(resolve8(projectParam), ".agents", "skills") : join9(paths.geminiHome, "config", "skills");
+        const targetRoot = scope === "project" ? join11(resolve8(projectParam), ".agents", "skills") : join11(paths.geminiHome, "config", "skills");
         const installed = await installSkillFromGitHub({
           source,
           targetRoot,
@@ -5578,7 +6170,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (toScope === "project" && (!projectParam || projectParam === "global")) {
           return { status: 400, body: { error: "Project is required to move to project scope" } };
         }
-        const targetRoot = toScope === "project" && projectParam ? join9(resolve8(projectParam), ".agents", "skills") : join9(paths.geminiHome, "config", "skills");
+        const targetRoot = toScope === "project" && projectParam ? join11(resolve8(projectParam), ".agents", "skills") : join11(paths.geminiHome, "config", "skills");
         const result = await moveSkill({ name, sourcePath, targetRoot });
         return { status: 200, body: { ok: true, path: result.path } };
       }
@@ -5593,7 +6185,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (toScope === "project" && (!projectParam || projectParam === "global")) {
           return { status: 400, body: { error: "Project is required to move to project scope" } };
         }
-        const targetRoot = toScope === "project" && projectParam ? join9(resolve8(projectParam), ".agents", "plugins") : join9(paths.geminiHome, "config", "plugins");
+        const targetRoot = toScope === "project" && projectParam ? join11(resolve8(projectParam), ".agents", "plugins") : join11(paths.geminiHome, "config", "plugins");
         const result = await movePlugin({ name, sourcePath, targetRoot });
         return { status: 200, body: { ok: true, path: result.path } };
       }
@@ -5611,11 +6203,11 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const targetConfigPath = toScope === "project" && projectParam ? await ensureLocalMcpsPluginConfig(projectParam) : paths.mcpConfigPath;
         await moveMcpServer({ name, sourceConfigPath, targetConfigPath });
         if (toScope === "global" && projectParam) {
-          const localMcpsConfig = join9(resolve8(projectParam), ".agents", "plugins", "local-mcps", "mcp_config.json");
+          const localMcpsConfig = join11(resolve8(projectParam), ".agents", "plugins", "local-mcps", "mcp_config.json");
           if (normalizePath(sourceConfigPath) === normalizePath(localMcpsConfig)) {
             const remaining = await readMcpConfig(sourceConfigPath).catch(() => ({}));
             if (Object.keys(remaining).length === 0) {
-              await rm5(dirname8(localMcpsConfig), { recursive: true, force: true });
+              await rm5(dirname9(localMcpsConfig), { recursive: true, force: true });
             }
           }
         }
@@ -5681,9 +6273,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             const fm = parseSkillFrontmatter(file.content);
             const fallbackName = file.name.replace(/\.md$/i, "") || "dropped-skill";
             const skillName = validateSkillName(fm.name?.trim() || fallbackName);
-            const targetDir = scope === "project" && project ? join9(resolve8(project), ".agents", "skills", skillName) : join9(paths.geminiHome, "config", "skills", skillName);
+            const targetDir = scope === "project" && project ? join11(resolve8(project), ".agents", "skills", skillName) : join11(paths.geminiHome, "config", "skills", skillName);
             await mkdir8(targetDir, { recursive: true });
-            await writeFile9(join9(targetDir, "SKILL.md"), file.content, "utf8");
+            await writeFile9(join11(targetDir, "SKILL.md"), file.content, "utf8");
             installed.push({ kind: "skill", name: skillName, scope });
             continue;
           }
@@ -5719,9 +6311,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             }
             if (typeof json.name === "string" && json.name.trim()) {
               const pluginName = validateSkillName(json.name.trim());
-              const pluginDir = scope === "project" && project ? join9(resolve8(project), ".agents", "plugins", pluginName) : join9(paths.geminiHome, "config", "plugins", pluginName);
+              const pluginDir = scope === "project" && project ? join11(resolve8(project), ".agents", "plugins", pluginName) : join11(paths.geminiHome, "config", "plugins", pluginName);
               await mkdir8(pluginDir, { recursive: true });
-              await writeFile9(join9(pluginDir, "plugin.json"), file.content, "utf8");
+              await writeFile9(join11(pluginDir, "plugin.json"), file.content, "utf8");
               installed.push({ kind: "plugin", name: pluginName, scope });
               continue;
             }
@@ -5789,7 +6381,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!wt.isWorktree || !wt.mainRepoPath) {
           return { status: 400, body: { error: "Target project is not a linked git worktree" } };
         }
-        const sourceAgentsDir = join9(wt.mainRepoPath, ".agents");
+        const sourceAgentsDir = join11(wt.mainRepoPath, ".agents");
         const report = await syncAgentsDirectory({
           sourceAgentsDir,
           targetProjectDir: resolvedProject,
@@ -5881,6 +6473,153 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const res = await deleteProfile(paths.liftHome, name);
         return { status: 200, body: { ok: true, deleted: res.deleted } };
       }
+      case "/api/switcher/state": {
+        const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
+        const conversationId = typeof payload.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
+        const policyPath = join11(paths.liftHome, "policy-state.json");
+        const state = loadPolicyState(policyPath);
+        const rawInv = payload.inventory && typeof payload.inventory === "object" ? payload.inventory : { skills: [], plugins: [], mcps: [] };
+        const effective = resolveEffectivePolicy(state, projectId, conversationId, rawInv);
+        const settings = await readLiftSettings(paths.liftHome);
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            projectId,
+            conversationId,
+            effective,
+            isDirty: effective.isDirty,
+            autoOpenOnNewChat: settings.autoOpenOnNewChat ?? true
+          }
+        };
+      }
+      case "/api/switcher/toggle": {
+        const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
+        const conversationId = typeof payload.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
+        const kind = String(payload.kind ?? "");
+        const id = String(payload.id ?? "").trim();
+        const value = String(payload.value ?? "").trim();
+        if (!id || !value || kind !== "skill" && kind !== "plugin" && kind !== "mcp") {
+          return { status: 400, body: { error: "Invalid toggle payload (requires kind, id, value)" } };
+        }
+        const policyPath = join11(paths.liftHome, "policy-state.json");
+        const next = updatePolicyState(
+          (s) => {
+            const updated = setTargetItemState(
+              s,
+              { projectId, conversationId },
+              { kind, id, value }
+            );
+            return { state: updated, result: updated };
+          },
+          policyPath
+        );
+        const rawInv = payload.inventory && typeof payload.inventory === "object" ? payload.inventory : { skills: [], plugins: [], mcps: [] };
+        const effective = resolveEffectivePolicy(next, projectId, conversationId, rawInv);
+        return {
+          status: 200,
+          body: { ok: true, projectId, conversationId, effective, isDirty: effective.isDirty }
+        };
+      }
+      case "/api/switcher/apply-default": {
+        const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
+        const conversationId = typeof payload.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
+        const policyPath = join11(paths.liftHome, "policy-state.json");
+        const next = updatePolicyState(
+          (s) => {
+            const updated = applyConversationToProjectDefault(s, projectId, conversationId);
+            return { state: updated, result: updated };
+          },
+          policyPath
+        );
+        const rawInv = payload.inventory && typeof payload.inventory === "object" ? payload.inventory : { skills: [], plugins: [], mcps: [] };
+        const effective = resolveEffectivePolicy(next, projectId, conversationId, rawInv);
+        return {
+          status: 200,
+          body: { ok: true, projectId, conversationId, effective, isDirty: effective.isDirty }
+        };
+      }
+      case "/api/switcher/reset-default": {
+        const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
+        const conversationId = typeof payload.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
+        const policyPath = join11(paths.liftHome, "policy-state.json");
+        const next = updatePolicyState(
+          (s) => {
+            const updated = resetConversationToProjectDefault(s, projectId, conversationId);
+            return { state: updated, result: updated };
+          },
+          policyPath
+        );
+        const rawInv = payload.inventory && typeof payload.inventory === "object" ? payload.inventory : { skills: [], plugins: [], mcps: [] };
+        const effective = resolveEffectivePolicy(next, projectId, conversationId, rawInv);
+        return {
+          status: 200,
+          body: { ok: true, projectId, conversationId, effective, isDirty: effective.isDirty }
+        };
+      }
+      case "/api/migration/scan": {
+        const projectId = String(payload.projectId ?? payload.project ?? "").trim();
+        const projectDir = String(payload.projectDir ?? payload.project ?? "").trim();
+        if (!projectId || !projectDir) {
+          return { status: 400, body: { error: "Missing projectId or projectDir" } };
+        }
+        const scan = scanLegacyProjectAssets(projectId, resolve8(projectDir), join11(paths.geminiHome, "config"));
+        return { status: 200, body: { ok: true, scan } };
+      }
+      case "/api/migration/apply": {
+        const projectId = String(payload.projectId ?? payload.project ?? "").trim();
+        const projectDir = String(payload.projectDir ?? payload.project ?? "").trim();
+        if (!projectId || !projectDir) {
+          return { status: 400, body: { error: "Missing projectId or projectDir" } };
+        }
+        const conflictStrategy = payload.conflictStrategy === "overwrite" ? "overwrite" : "skip";
+        const result = migrateProjectAssetsToGlobal(projectId, resolve8(projectDir), {
+          globalConfigDir: join11(paths.geminiHome, "config"),
+          statePath: join11(paths.liftHome, "policy-state.json"),
+          backupRoot: join11(paths.liftHome, "backups"),
+          conflictStrategy
+        });
+        return { status: 200, body: { ok: result.errors.length === 0, result } };
+      }
+      case "/api/migration/rollback": {
+        const backupPath = String(payload.backupPath ?? "").trim();
+        if (!backupPath) {
+          return { status: 400, body: { error: "Missing backupPath" } };
+        }
+        const res = rollbackMigration(backupPath);
+        return { status: res.restored ? 200 : 400, body: { ok: res.restored, ...res } };
+      }
+      case "/api/cdp/status": {
+        const settings = await readLiftSettings(paths.liftHome);
+        const enabled = Boolean(settings.cdpEnabled);
+        const port = settings.cdpPort ?? 9222;
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            enabled,
+            port,
+            autoOpenOnNewChat: settings.autoOpenOnNewChat ?? true,
+            status: enabled ? "unavailable" : "disabled"
+          }
+        };
+      }
+      case "/api/cdp/guide": {
+        const settings = await readLiftSettings(paths.liftHome);
+        const port = settings.cdpPort ?? 9222;
+        const flag = `--remote-debugging-port=${port} --remote-allow-origins=http://127.0.0.1`;
+        const launchCommand = process.platform === "darwin" ? `open -a Antigravity --args ${flag}` : process.platform === "win32" ? `Antigravity.exe ${flag}` : `antigravity ${flag}`;
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            port,
+            flag,
+            launchCommand,
+            securityWarning: "Enabling Electron CDP binds a local debugging port on 127.0.0.1. Any local process running as your user can inspect or control the Antigravity window while this flag is active. Opt-in only."
+          }
+        };
+      }
       default:
         return { status: 404, body: { error: `Unknown API route: ${pathname}` } };
     }
@@ -5892,5 +6631,6 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
   }
 }
 export {
-  dispatchApi
+  dispatchApi,
+  validateLocalRequestAuth
 };

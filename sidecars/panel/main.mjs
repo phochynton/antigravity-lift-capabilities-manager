@@ -1,10 +1,12 @@
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SidecarApp } from 'sidecar_sdk';
-import { dispatchApi } from './backend.mjs';
+import { dispatchApi, validateLocalRequestAuth } from './backend.mjs';
 
 const PANEL_DIR = dirname(fileURLToPath(import.meta.url));
+const LIFT_SESSION_TOKEN = randomBytes(24).toString('hex');
 
 async function readAsset(filename) {
   return readFile(join(PANEL_DIR, filename), 'utf8');
@@ -12,7 +14,13 @@ async function readAsset(filename) {
 
 const app = new SidecarApp();
 
-app.page('/', async () => readAsset('index.html'));
+app.page('/', async () => {
+  const html = await readAsset('index.html');
+  return html.replace(
+    '</head>',
+    `  <meta name="lift-token" content="${LIFT_SESSION_TOKEN}" />\n</head>`,
+  );
+});
 app.page('/app.js', async () => readAsset('app.js'));
 app.page('/styles.css', async () => readAsset('styles.css'));
 
@@ -57,12 +65,25 @@ const ROUTES = [
   { path: '/api/profiles/save', method: 'POST' },
   { path: '/api/profiles/apply', method: 'POST' },
   { path: '/api/profiles/delete', method: 'POST' },
+  { path: '/api/switcher/state', method: 'POST' },
+  { path: '/api/switcher/toggle', method: 'POST' },
+  { path: '/api/switcher/apply-default', method: 'POST' },
+  { path: '/api/switcher/reset-default', method: 'POST' },
+  { path: '/api/migration/scan', method: 'POST' },
+  { path: '/api/migration/apply', method: 'POST' },
+  { path: '/api/migration/rollback', method: 'POST' },
+  { path: '/api/cdp/status', method: 'POST' },
+  { path: '/api/cdp/guide', method: 'POST' },
 ];
 
 for (const route of ROUTES) {
   app.api(
     route.path,
     async (data, req) => {
+      const auth = validateLocalRequestAuth(route.path, req?.headers, LIFT_SESSION_TOKEN);
+      if (!auth.ok) {
+        return { error: auth.error, status: auth.status ?? 403 };
+      }
       const acceptLanguage =
         req?.headers?.['accept-language'] ||
         req?.headers?.['Accept-Language'] ||
