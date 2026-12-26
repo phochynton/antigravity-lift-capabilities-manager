@@ -14,7 +14,8 @@
   "scripts": {
     "build": "tsc && npm --prefix web run build && npm --prefix web run build:switcher && node -e \"const esbuild = require('./web/node_modules/esbuild'); Promise.all([esbuild.build({ entryPoints: ['sidecars/panel/src/backend.ts'], bundle: true, platform: 'node', format: 'esm', outfile: 'sidecars/panel/backend.mjs' }), esbuild.build({ entryPoints: ['src/hooks/cli.ts'], bundle: true, platform: 'node', format: 'esm', outfile: 'hooks/cli.mjs' }), esbuild.build({ entryPoints: ['src/mcp/server.ts'], bundle: true, platform: 'node', format: 'esm', outfile: 'mcp/lift_server.mjs' })]).catch((e) => { console.error(e); process.exit(1); });\" && node -e \"require('node:fs').chmodSync('dist/cli/index.js', 0o755)\"",
     "prepare": "npm --prefix web install --no-audit --no-fund && npm run build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "verify": "tsc --noEmit && npm run build && npm test"
   },
   "engines": {
     "node": ">=22.0.0"

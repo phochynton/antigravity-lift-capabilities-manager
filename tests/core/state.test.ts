@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   getLiftHome,
   readRegistry,
@@ -30,9 +30,10 @@ describe('Lift local state', () => {
 
   it('registers projects without duplicates and saves/loads profiles & secrets', async () => {
     const home = makeTempHome();
+    const projA = resolve('/tmp/proj-a');
     await registerProject(home, '/tmp/proj-a');
     const reg = await registerProject(home, '/tmp/proj-a');
-    expect(reg.projects).toEqual(['/tmp/proj-a']);
+    expect(reg.projects).toEqual([projA]);
 
     await saveProfile(home, { name: 'py', skills: [], plugins: [], mcps: [] });
     const prof = await loadProfile(home, 'py');
@@ -65,12 +66,14 @@ describe('Lift local state', () => {
 
   it('registers multiple distinct projects and persists registry.json on disk', async () => {
     const home = makeTempHome();
+    const projA = resolve('/tmp/proj-a');
+    const projB = resolve('/tmp/proj-b');
     await registerProject(home, '/tmp/proj-a');
     const reg = await registerProject(home, '/tmp/proj-b');
-    expect(reg.projects).toEqual(['/tmp/proj-a', '/tmp/proj-b']);
+    expect(reg.projects).toEqual([projA, projB]);
 
     const raw = JSON.parse(readFileSync(join(home, 'registry.json'), 'utf8'));
-    expect(raw.projects).toEqual(['/tmp/proj-a', '/tmp/proj-b']);
+    expect(raw.projects).toEqual([projA, projB]);
   });
 
   it('merges secrets across keys and projects without overwriting unrelated secrets', async () => {
@@ -85,8 +88,10 @@ describe('Lift local state', () => {
     expect(secrets['/tmp/proj-a']).toEqual({ KEY_1: 'val1', KEY_2: 'val2' });
     expect(secrets['/tmp/proj-b']).toEqual({ OTHER: 'val3' });
 
-    const mode = statSync(join(home, 'secrets.local.json')).mode & 0o777;
-    expect(mode).toBe(0o600);
+    if (process.platform !== 'win32') {
+      const mode = statSync(join(home, 'secrets.local.json')).mode & 0o777;
+      expect(mode).toBe(0o600);
+    }
   });
 
   it('throws clear errors on missing profile, invalid profile name, or malformed JSON', async () => {
