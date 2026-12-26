@@ -110,7 +110,10 @@ function isLocalPathSource(source: string): boolean {
     source.startsWith('/') ||
     source.startsWith('./') ||
     source.startsWith('../') ||
-    source.startsWith('~/')
+    source.startsWith('.\\') ||
+    source.startsWith('..\\') ||
+    source.startsWith('~/') ||
+    /^[A-Za-z]:[\\/]/.test(source)
   );
 }
 

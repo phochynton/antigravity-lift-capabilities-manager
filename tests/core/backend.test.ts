@@ -153,7 +153,7 @@ describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)
       JSON.stringify({ mcpServers: { 'mcp-b': { command: 'npx', args: ['-y', 'b'] } } }),
       'utf8',
     );
-    symlinkSync(dirA, dirALink);
+    symlinkSync(dirA, dirALink, process.platform === 'win32' ? 'junction' : 'dir');
 
     writeFileSync(
       join(configProjects, 'multi-uuid.json'),

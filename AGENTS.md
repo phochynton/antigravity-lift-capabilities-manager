@@ -1,37 +1,30 @@
-# AGENTS.md — AI Coding Agent Guidelines
+# antigravity-lift-capabilities-manager Rules
 
-Welcome to **antigravity-lift-capabilities-manager**. Follow these project rules and references when working in this repository.
+## Sources of Truth and Sync
 
-## Required Reference Documents
-
-- **[GLOSSARY.md](./GLOSSARY.md)** — Canonical English & Traditional Chinese (Taiwan) terminology. Always use these exact terms in UI copy, CLI output, and documentation (never invent informal terms).
-- **[ARCHITECTURE.md](./ARCHITECTURE.md)** — Module boundaries, Context Budget invariants, and build pipeline.
-- **[README.md](./README.md)** — Bilingual user-facing documentation (English top, Traditional Chinese Taiwan bottom).
-
-## Development & Verification Commands
-
-```bash
-npm test          # Run all Vitest unit & CLI tests
-npm run build     # Compile TypeScript, build web UI into sidecars/panel/, and bundle backend.mjs
-```
+- **Approval gate**: Get user approval in chat before editing `AGENTS.md` or docs. State the reason first.
+- **Single owner**: Write each fact once in its owner file. Update the owner file when behavior, terms, or design rationale change.
+- **Doc style**: Write agent docs in SAE. Use canonical English and Traditional Chinese (Taiwan) terms from `GLOSSARY.md`.
+- **Read first**: Read `GLOSSARY.md` for UI, CLI, and doc terms; `ARCHITECTURE.md` for module boundaries, budget invariants, and AGY2 paths; `KNOWN_DESIGN_DECISIONS.md` for runtime contracts and architectural trade-offs; `README.md` for bilingual user docs.
+- **Superpowers post-task sync**: Superpowers workflows do not auto-maintain domain docs. After any feature/fix that introduces or changes terms, runtime contracts, or architecture choices, explicitly update `GLOSSARY.md` and/or `KNOWN_DESIGN_DECISIONS.md` (after approval gate).
 
 ## Coding Rules
 
-1. **Always rebuild sidecar artifacts**: When modifying `src/core/`, `sidecars/panel/src/`, or `web/src/`, run `npm run build` so `sidecars/panel/index.html` and `sidecars/panel/backend.mjs` stay in sync.
-2. **Test-Driven Development**: Add or update Vitest tests in `tests/` for every core behavior change (`src/core/`).
-3. **Context Budget Integrity**: Max Context Budget is **20,000 tokens** (Skill standby/expanded vs. MCP index/spec). Never double-count plugin-bundled Skills or MCPs in total Context Budget calculations. Always sort Context Budget breakdowns and capability lists descending by token usage.
-4. **System-Layer Isolation**: Never mutate `/opt/antigravity/` read-only system resources in user-facing management views (read-only counting in `budget.overview` is permitted).
-5. **Global Disable Safety**: Any UI action that disables a `Global` capability must warn the user that it affects all projects; switching a user-owned Plugin Skill to `manual` must warn that it may alter plugin behavior.
-6. **AGY2 Native Directory Conventions**:
-   - **Skills**: Global `~/.gemini/config/skills/`, `~/.gemini/skills/` (VM non-builtin), & `~/.gemini/config/disabled-skills/`; Project `<project>/.agents/skills/` & `<project>/.agents/disabled-skills/` (plus `skills.json` `{ entries: [{ path }] }` as `writable: false`). Exclude legacy paths (`~/.agents/skills`, `<project>/.gemini/skills`, `<project>/.agent/skills`, `~/.lift/disabled/skills`).
-   - **Plugins**: Global `~/.gemini/config/plugins/` (`config/plugins.json`); Project `<project>/.agents/plugins/` (`.agents/plugins.json`). Hide internal `local-mcps` container plugin from Plugin lists.
-   - **MCP Servers**: Global `~/.gemini/config/mcp_config.json` (+ `LIFT_MCP_CONFIG`) & active Global plugin `mcp_config.json`s; Project `<project>/.agents/plugins/*/mcp_config.json` only (auto-create/reuse `local-mcps/` on Global → Project move or CLI `lift init` migration; remove empty `local-mcps/` on Project → Global move).
-7. **Sidecar Route Parity**: Keep `sidecars/panel/main.mjs` `ROUTES` in strict 1:1 sync with `sidecars/panel/src/backend.ts` handlers (verified by `tests/core/backend.test.ts`).
-8. **SkillsTab Switch Semantics**: Header switch toggles `auto` (yellow, left) ↔ `manual` (green, right) when `canSwitchMode`; enable/disable lives in expanded `card-actions`.
-9. **Keep Rules & Docs in Sync**: Whenever modifying code, always review whether `AGENTS.md` (and `ARCHITECTURE.md`, `GLOSSARY.md`, `README.md` if affected) needs rule updates—update outdated rules or add new invariants/conventions as needed so project rules stay accurate.
+- **Tests**: Add or update Vitest tests in `tests/` for every `src/core/`, `src/hooks/`, `src/mcp/`, or `src/cdp/` behavior change.
+- **Architecture guards**: Keep `tests/architecture/invariants.test.ts` green (`src/core/` zero UI imports, single-source `tool-naming.ts`, 1:1 `ROUTES` parity, `/opt/antigravity/` read-only, self-contained `mcp/switcher.html`).
+- **Global safety**: Warn before disabling a Global capability because it affects all projects. Warn before switching a user-owned Plugin Skill to `manual`.
+- **Fail-closed & security invariants**: `lift-router` fails closed without host `_meta` conversation ID; CDP stays opt-in (`cdpEnabled: false`) on `127.0.0.1` using ShadowDOM + `Runtime.addBinding`; protected Sidecar routes enforce `X-Lift-Token` + loopback `Origin`.
+- **SkillsTab switch**: Toggle `auto` (yellow, left) and `manual` (green, right) in the header when `canSwitchMode`. Keep enable/disable inside expanded `card-actions`.
+- **AGY2 gotchas**: Follow `ARCHITECTURE.md` paths. Exclude legacy paths, hide `local-mcps` from Plugin lists, and keep `/opt/antigravity/` read-only.
 
-## Branching & Release Workflow
+## Workflow and Verification
 
-- **`develop`**: Active development and experimental branch. Work on new features/fixes here first.
-- **`main`**: Ready-to-install stable release branch (must always include built `sidecars/panel/` artifacts, source, `tests/`, and documentation—never strip `tests/` or docs from `main`). Merge from `develop` into `main` only after `npm test` and `npm run build` pass.
+- **Branches**: Develop features and fixes on `develop`. Merge into `main` only after `npm run verify` passes on both Windows and Ubuntu CI. Keep built `sidecars/panel/`, `hooks/`, `mcp/`, source, `tests/`, and docs on `main`.
+- **Doc-only changes**: Skip builds and tests for doc-only edits.
 
+## Completion Criteria
+
+Confirm before finishing:
+
+- For code changes, run `npm run verify` (`tsc --noEmit && npm run build && npm test`) with 0 failures so `sidecars/panel/`, `hooks/cli.mjs`, `mcp/lift_server.mjs`, and `mcp/switcher.html` stay in sync.
+- For doc or rule changes, verify single-owner sync (`GLOSSARY.md` / `KNOWN_DESIGN_DECISIONS.md`) and check `git status` and `git diff`.

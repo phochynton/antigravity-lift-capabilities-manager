@@ -20,4 +20,8 @@ This glossary defines the canonical English and Traditional Chinese (Taiwan) ter
 | **Stashed / Disabled** | **已停用** | Temporarily disabled capability moved to `~/.gemini/config/disabled-skills/` or `<project>/.agents/disabled-skills/` (Skills) or `~/.lift/disabled/` (Plugins/MCPs). |
 | **Project Bundle** | **專案 Bundle** | Portable manifest (`.antigravity/bundle.json`) describing a project's Skills, Plugins, and MCPs for team/remote sync. |
 | **Profile** | **設定檔 (Profiles)** | Reusable snapshot of a project's Bundle saved under `~/.lift/profiles/` using the project's name, managed in the **Sync** tab. |
-| **Settings** | **設定** | Panel configuration tab for UI language (`auto` / `zh-TW` / `zh-CN` / `en`) and weekly/manual GitHub self-update checks. |
+| **Project Default** | **專案預設** | Baseline capability toggle state persisted per Project in `~/.lift/policy-state.json`, inherited automatically by every new conversation. |
+| **Conversation Override** | **本對話獨立開關** | Per-conversation capability toggles keyed by `rootConversationId` that override Project Default without affecting concurrent conversations. |
+| **New-Chat Draft** | **新對話草稿** | Temporary pre-first-message toggle state (5-minute TTL) automatically bound to `rootConversationId` on `SessionStart` for blank new chats. |
+| **Lift MCP Router** | **Lift MCP 路由代理** | Fail-closed stdio MCP proxy (`lift-router`) exposing `lift_open_switcher`, `lift_mcp_discover`, and `lift_mcp_call` isolated by host `_meta`. |
+| **Settings** | **設定** | Panel configuration tab for UI language (`auto` / `zh-TW` / `zh-CN` / `en`), opt-in Electron CDP topbar settings, and weekly/manual GitHub self-update checks. |

@@ -5,11 +5,12 @@ description: Use when inspecting, toggling, moving between Global and Project sc
 
 # Antigravity Lift (`/lift`)
 
-## 1. Local Desktop vs. Remote VM
+## 1. Per-Conversation Switcher (Desktop, Remote & Mobile)
 
-- **Antigravity Desktop:** Surface a clickable pill to open the side panel:
+- **Primary Interactive Entrypoint (All Platforms):** Call the `lift-router` MCP tool `lift_open_switcher` (passes `{ projectId }` if known). Antigravity renders the identical hierarchical switcher UI (`ui://lift/switcher.html`) inline in chat—supporting Desktop, Remote VM, and Mobile with per-conversation overrides, Project Default apply/reset, and live Context Budget.
+- **Antigravity Desktop Sidecar (Admin Console):** Surface a clickable pill to open the full management panel:
   `[Open Antigravity Lift](sidecar://antigravity-lift/panel/)`
-- **Remote VM / In-Chat:** Sidecar panes are unavailable. Use the bundled `backend.mjs` (`dispatchApi`) or `lift` CLI.
+- **CLI / Non-UI Fallback:** When MCP App UI is unavailable, use `backend.mjs` (`dispatchApi`) or `lift` CLI below.
 
 ## 2. Locating `backend.mjs` & Inspecting State
 

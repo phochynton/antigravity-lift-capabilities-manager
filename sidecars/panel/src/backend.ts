@@ -109,6 +109,50 @@ import {
   searchMarketplace,
   type MarketplaceCategory,
 } from './marketplace-and-commands.js';
+import {
+  applyConversationToProjectDefault,
+  loadPolicyState,
+  resetConversationToProjectDefault,
+  resolveEffectivePolicy,
+  setTargetItemState,
+  updatePolicyState,
+  type PolicyInventory,
+  type PolicyItemMutation,
+} from '../../../src/core/policy.js';
+import {
+  migrateProjectAssetsToGlobal,
+  rollbackMigration,
+  scanLegacyProjectAssets,
+} from '../../../src/core/migration.js';
+
+const PROTECTED_API_PREFIXES = ['/api/switcher/', '/api/migration/', '/api/cdp/'];
+
+export function validateLocalRequestAuth(
+  pathname: string,
+  headers: Record<string, string | string[] | undefined> | undefined,
+  expectedToken?: string,
+): { ok: boolean; status?: number; error?: string } {
+  if (!PROTECTED_API_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
+    return { ok: true };
+  }
+  const normalized: Record<string, string> = {};
+  if (headers) {
+    for (const [k, v] of Object.entries(headers)) {
+      normalized[k.toLowerCase()] = Array.isArray(v) ? String(v[0] ?? '') : String(v ?? '');
+    }
+  }
+  const origin = normalized['origin'] || '';
+  if (
+    origin &&
+    !/^(https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?|sidecar:\/\/)/i.test(origin)
+  ) {
+    return { ok: false, status: 403, error: `Forbidden origin: ${origin}` };
+  }
+  if (expectedToken && normalized['x-lift-token'] !== expectedToken) {
+    return { ok: false, status: 403, error: 'Missing or invalid X-Lift-Token' };
+  }
+  return { ok: true };
+}
 
 function maskSecret(value: string): string {
   if (!value) return '';
@@ -2499,6 +2543,188 @@ export async function dispatchApi(
         }
         const res = await deleteProfile(paths.liftHome, name);
         return { status: 200, body: { ok: true, deleted: res.deleted } };
+      }
+
+      case '/api/switcher/state': {
+        const projectId = String(payload.projectId ?? payload.project ?? 'global').trim() || 'global';
+        const conversationId =
+          typeof payload.conversationId === 'string' && payload.conversationId.trim()
+            ? payload.conversationId.trim()
+            : null;
+        const policyPath = join(paths.liftHome, 'policy-state.json');
+        const state = loadPolicyState(policyPath);
+        const rawInv = (payload.inventory && typeof payload.inventory === 'object'
+          ? payload.inventory
+          : { skills: [], plugins: [], mcps: [] }) as PolicyInventory;
+        const effective = resolveEffectivePolicy(state, projectId, conversationId, rawInv);
+        const settings = await readLiftSettings(paths.liftHome);
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            projectId,
+            conversationId,
+            effective,
+            isDirty: effective.isDirty,
+            autoOpenOnNewChat: settings.autoOpenOnNewChat ?? true,
+          },
+        };
+      }
+
+      case '/api/switcher/toggle': {
+        const projectId = String(payload.projectId ?? payload.project ?? 'global').trim() || 'global';
+        const conversationId =
+          typeof payload.conversationId === 'string' && payload.conversationId.trim()
+            ? payload.conversationId.trim()
+            : null;
+        const kind = String(payload.kind ?? '');
+        const id = String(payload.id ?? '').trim();
+        const value = String(payload.value ?? '').trim();
+        if (!id || !value || (kind !== 'skill' && kind !== 'plugin' && kind !== 'mcp')) {
+          return { status: 400, body: { error: 'Invalid toggle payload (requires kind, id, value)' } };
+        }
+        const policyPath = join(paths.liftHome, 'policy-state.json');
+        const next = updatePolicyState(
+          (s) => {
+            const updated = setTargetItemState(
+              s,
+              { projectId, conversationId },
+              { kind, id, value } as PolicyItemMutation,
+            );
+            return { state: updated, result: updated };
+          },
+          policyPath,
+        );
+        const rawInv = (payload.inventory && typeof payload.inventory === 'object'
+          ? payload.inventory
+          : { skills: [], plugins: [], mcps: [] }) as PolicyInventory;
+        const effective = resolveEffectivePolicy(next, projectId, conversationId, rawInv);
+        return {
+          status: 200,
+          body: { ok: true, projectId, conversationId, effective, isDirty: effective.isDirty },
+        };
+      }
+
+      case '/api/switcher/apply-default': {
+        const projectId = String(payload.projectId ?? payload.project ?? 'global').trim() || 'global';
+        const conversationId =
+          typeof payload.conversationId === 'string' && payload.conversationId.trim()
+            ? payload.conversationId.trim()
+            : null;
+        const policyPath = join(paths.liftHome, 'policy-state.json');
+        const next = updatePolicyState(
+          (s) => {
+            const updated = applyConversationToProjectDefault(s, projectId, conversationId);
+            return { state: updated, result: updated };
+          },
+          policyPath,
+        );
+        const rawInv = (payload.inventory && typeof payload.inventory === 'object'
+          ? payload.inventory
+          : { skills: [], plugins: [], mcps: [] }) as PolicyInventory;
+        const effective = resolveEffectivePolicy(next, projectId, conversationId, rawInv);
+        return {
+          status: 200,
+          body: { ok: true, projectId, conversationId, effective, isDirty: effective.isDirty },
+        };
+      }
+
+      case '/api/switcher/reset-default': {
+        const projectId = String(payload.projectId ?? payload.project ?? 'global').trim() || 'global';
+        const conversationId =
+          typeof payload.conversationId === 'string' && payload.conversationId.trim()
+            ? payload.conversationId.trim()
+            : null;
+        const policyPath = join(paths.liftHome, 'policy-state.json');
+        const next = updatePolicyState(
+          (s) => {
+            const updated = resetConversationToProjectDefault(s, projectId, conversationId);
+            return { state: updated, result: updated };
+          },
+          policyPath,
+        );
+        const rawInv = (payload.inventory && typeof payload.inventory === 'object'
+          ? payload.inventory
+          : { skills: [], plugins: [], mcps: [] }) as PolicyInventory;
+        const effective = resolveEffectivePolicy(next, projectId, conversationId, rawInv);
+        return {
+          status: 200,
+          body: { ok: true, projectId, conversationId, effective, isDirty: effective.isDirty },
+        };
+      }
+
+      case '/api/migration/scan': {
+        const projectId = String(payload.projectId ?? payload.project ?? '').trim();
+        const projectDir = String(payload.projectDir ?? payload.project ?? '').trim();
+        if (!projectId || !projectDir) {
+          return { status: 400, body: { error: 'Missing projectId or projectDir' } };
+        }
+        const scan = scanLegacyProjectAssets(projectId, resolve(projectDir), join(paths.geminiHome, 'config'));
+        return { status: 200, body: { ok: true, scan } };
+      }
+
+      case '/api/migration/apply': {
+        const projectId = String(payload.projectId ?? payload.project ?? '').trim();
+        const projectDir = String(payload.projectDir ?? payload.project ?? '').trim();
+        if (!projectId || !projectDir) {
+          return { status: 400, body: { error: 'Missing projectId or projectDir' } };
+        }
+        const conflictStrategy = payload.conflictStrategy === 'overwrite' ? 'overwrite' : 'skip';
+        const result = migrateProjectAssetsToGlobal(projectId, resolve(projectDir), {
+          globalConfigDir: join(paths.geminiHome, 'config'),
+          statePath: join(paths.liftHome, 'policy-state.json'),
+          backupRoot: join(paths.liftHome, 'backups'),
+          conflictStrategy,
+        });
+        return { status: 200, body: { ok: result.errors.length === 0, result } };
+      }
+
+      case '/api/migration/rollback': {
+        const backupPath = String(payload.backupPath ?? '').trim();
+        if (!backupPath) {
+          return { status: 400, body: { error: 'Missing backupPath' } };
+        }
+        const res = rollbackMigration(backupPath);
+        return { status: res.restored ? 200 : 400, body: { ok: res.restored, ...res } };
+      }
+
+      case '/api/cdp/status': {
+        const settings = await readLiftSettings(paths.liftHome);
+        const enabled = Boolean(settings.cdpEnabled);
+        const port = settings.cdpPort ?? 9222;
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            enabled,
+            port,
+            autoOpenOnNewChat: settings.autoOpenOnNewChat ?? true,
+            status: enabled ? 'unavailable' : 'disabled',
+          },
+        };
+      }
+
+      case '/api/cdp/guide': {
+        const settings = await readLiftSettings(paths.liftHome);
+        const port = settings.cdpPort ?? 9222;
+        const flag = `--remote-debugging-port=${port} --remote-allow-origins=http://127.0.0.1`;
+        const launchCommand =
+          process.platform === 'darwin'
+            ? `open -a Antigravity --args ${flag}`
+            : process.platform === 'win32'
+              ? `Antigravity.exe ${flag}`
+              : `antigravity ${flag}`;
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            port,
+            flag,
+            launchCommand,
+            securityWarning:
+              'Enabling Electron CDP binds a local debugging port on 127.0.0.1. Any local process running as your user can inspect or control the Antigravity window while this flag is active. Opt-in only.',
+          },
+        };
       }
 
       default:

@@ -321,6 +321,41 @@ export function SettingsTab({
           </div>
         )}
       </div>
+
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h3 className="card-title">頂部工具列快捷按鈕（Electron CDP・選用）</h3>
+            <div className="card-desc" style={{ marginTop: 2 }}>
+              在主視窗頂部 <code>...</code> 左側顯示階層開關按鈕（無 CDP 時自動靜默降級，不影響 Sidecar 與 <code>/lift</code>）。
+            </div>
+          </div>
+        </div>
+
+        <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={settings.autoOpenOnNewChat ?? true}
+              onChange={(e) => onUpdateSettings({ autoOpenOnNewChat: e.target.checked })}
+            />
+            <span>開啟空白新對話時自動展開選單（輸入或點外部自動收合）</span>
+          </label>
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={Boolean(settings.cdpEnabled)}
+              onChange={(e) => onUpdateSettings({ cdpEnabled: e.target.checked })}
+            />
+            <span>啟用本機 CDP 連線（127.0.0.1:{settings.cdpPort ?? 9222}）</span>
+          </label>
+
+          <div className="card-meta" style={{ fontSize: 11, opacity: 0.85 }}>
+            安全提示：開啟 <code>--remote-debugging-port={settings.cdpPort ?? 9222} --remote-allow-origins=http://127.0.0.1</code> 後，本機同使用者行程可存取 Electron 視窗，請確認環境安全再手動啟用。
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
