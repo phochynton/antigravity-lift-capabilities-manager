@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { assertSafeDirectoryTree, assertSafeWriteDestination } from './guard.js';
 import type {
   ResourceScope,
   SkillEntry,
@@ -664,8 +665,12 @@ export async function installSkillFromLocal(opts: {
   const safeName = validateSkillName(rawName);
   const destDir = join(opts.targetRoot, safeName);
 
+  assertSafeWriteDestination(destDir, [opts.targetRoot]);
+  assertSafeDirectoryTree(sourceResolved, destDir, [opts.targetRoot]);
+
   await mkdir(opts.targetRoot, { recursive: true });
   if (resolve(destDir) !== sourceResolved) {
+    assertSafeWriteDestination(destDir, [opts.targetRoot]);
     await cp(sourceResolved, destDir, {
       recursive: true,
       force: true,
@@ -817,6 +822,7 @@ export async function installSkillFromGitHub(opts: {
       }
     }
 
+    await rm(join(cloneDir, '.git'), { recursive: true, force: true });
     const skillSourceDir = parsed.subpath ? join(cloneDir, parsed.subpath) : cloneDir;
     return await installSkillFromLocal({
       sourceDir: skillSourceDir,

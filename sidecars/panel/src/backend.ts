@@ -34,6 +34,10 @@ import {
   syncAgentsDirectory,
 } from '../../../src/core/agents-sync.js';
 import {
+  assertSafeWriteDestination,
+  isPluginHooksConfirmationError,
+} from '../../../src/core/guard.js';
+import {
   DEFAULT_PLUGINS_ROOT,
   installPluginFromSource,
   listDisabledPlugins,
@@ -2194,12 +2198,23 @@ export async function dispatchApi(
           payload.scope === 'project' && hasProject
             ? join(resolve(projectParam!), '.agents', 'plugins')
             : join(paths.geminiHome, 'config', 'plugins');
-        const plugin = await installPluginFromSource({
-          source,
-          targetRoot,
-          name: typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : undefined,
-        });
-        return { status: 200, body: { ok: true, plugin } };
+        try {
+          const plugin = await installPluginFromSource({
+            source,
+            targetRoot,
+            name: typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : undefined,
+            allowPluginHooks: Boolean(payload.allowPluginHooks),
+          });
+          return { status: 200, body: { ok: true, plugin } };
+        } catch (err) {
+          if (isPluginHooksConfirmationError(err)) {
+            return {
+              status: 200,
+              body: { ok: false, needsConfirmHooks: true, hookFiles: err.hookFiles },
+            };
+          }
+          throw err;
+        }
       }
 
       case '/api/plugins/remove': {
@@ -2419,12 +2434,16 @@ export async function dispatchApi(
             const fm = parseSkillFrontmatter(file.content);
             const fallbackName = file.name.replace(/\.md$/i, '') || 'dropped-skill';
             const skillName = validateSkillName(fm.name?.trim() || fallbackName);
-            const targetDir =
+            const skillsRoot =
               scope === 'project' && project
-                ? join(resolve(project), '.agents', 'skills', skillName)
-                : join(paths.geminiHome, 'config', 'skills', skillName);
+                ? join(resolve(project), '.agents', 'skills')
+                : join(paths.geminiHome, 'config', 'skills');
+            const targetDir = join(skillsRoot, skillName);
+            const targetFile = join(targetDir, 'SKILL.md');
+            assertSafeWriteDestination(targetFile, [skillsRoot]);
             await mkdir(targetDir, { recursive: true });
-            await writeFile(join(targetDir, 'SKILL.md'), file.content, 'utf8');
+            assertSafeWriteDestination(targetFile, [skillsRoot]);
+            await writeFile(targetFile, file.content, 'utf8');
             installed.push({ kind: 'skill', name: skillName, scope });
             continue;
           }
@@ -2444,6 +2463,11 @@ export async function dispatchApi(
                 scope === 'project' && project
                   ? await ensureLocalMcpsPluginConfig(project)
                   : paths.mcpConfigPath;
+              const allowedMcpRoot =
+                scope === 'project' && project
+                  ? join(resolve(project), '.agents', 'plugins', 'local-mcps')
+                  : dirname(paths.mcpConfigPath);
+              assertSafeWriteDestination(targetConfigPath, [allowedMcpRoot]);
               for (const [srvName, srvDef] of Object.entries(json.mcpServers as Record<string, RawMcpServer>)) {
                 await upsertMcpServer(
                   targetConfigPath,
@@ -2464,12 +2488,16 @@ export async function dispatchApi(
             }
             if (typeof json.name === 'string' && json.name.trim()) {
               const pluginName = validateSkillName(json.name.trim());
-              const pluginDir =
+              const pluginsRoot =
                 scope === 'project' && project
-                  ? join(resolve(project), '.agents', 'plugins', pluginName)
-                  : join(paths.geminiHome, 'config', 'plugins', pluginName);
+                  ? join(resolve(project), '.agents', 'plugins')
+                  : join(paths.geminiHome, 'config', 'plugins');
+              const pluginDir = join(pluginsRoot, pluginName);
+              const pluginJsonPath = join(pluginDir, 'plugin.json');
+              assertSafeWriteDestination(pluginJsonPath, [pluginsRoot]);
               await mkdir(pluginDir, { recursive: true });
-              await writeFile(join(pluginDir, 'plugin.json'), file.content, 'utf8');
+              assertSafeWriteDestination(pluginJsonPath, [pluginsRoot]);
+              await writeFile(pluginJsonPath, file.content, 'utf8');
               installed.push({ kind: 'plugin', name: pluginName, scope });
               continue;
             }

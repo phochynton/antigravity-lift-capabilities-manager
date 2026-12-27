@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
-import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { assertSafeDirectoryTree, assertSafeWriteDestination } from './guard.js';
 import type { PluginEntry } from './types.js';
 
 export const DEFAULT_PLUGINS_ROOT = '/opt/antigravity/plugins';
@@ -424,25 +426,44 @@ export async function installPluginFromSource(opts: {
   source: string;
   targetRoot: string;
   name?: string;
+  allowPluginHooks?: boolean;
 }): Promise<InstalledPlugin> {
   const parsed = parsePluginSource(opts.source);
   const safeName = validatePluginName(opts.name ?? parsed.defaultName);
   const destDir = join(opts.targetRoot, safeName);
+  const guardOpts = {
+    allowPluginHooks: Boolean(opts.allowPluginHooks),
+    pluginTargetRoot: destDir,
+  };
 
-  await mkdir(opts.targetRoot, { recursive: true });
-  await rm(destDir, { recursive: true, force: true });
+  assertSafeWriteDestination(destDir, [opts.targetRoot], guardOpts);
 
-  if (parsed.kind === 'github') {
-    await runGitClone(parsed.url, destDir);
-  } else {
-    if (!(await isDirectory(parsed.path))) {
-      throw new Error(`Plugin source directory not found: ${parsed.path}`);
+  const tmpBase = await mkdtemp(join(tmpdir(), 'lift-plugin-stage-'));
+  const stageDir = join(tmpBase, safeName);
+  try {
+    if (parsed.kind === 'github') {
+      await runGitClone(parsed.url, stageDir);
+      await rm(join(stageDir, '.git'), { recursive: true, force: true });
+    } else {
+      if (!(await isDirectory(parsed.path))) {
+        throw new Error(`Plugin source directory not found: ${parsed.path}`);
+      }
+      assertSafeDirectoryTree(parsed.path, destDir, [opts.targetRoot], guardOpts);
+      await cp(parsed.path, stageDir, {
+        recursive: true,
+        force: true,
+        filter: (src) => basename(src) !== '.git' && basename(src) !== 'node_modules',
+      });
     }
-    await cp(parsed.path, destDir, {
-      recursive: true,
-      force: true,
-      filter: (src) => basename(src) !== '.git' && basename(src) !== 'node_modules',
-    });
+
+    assertSafeDirectoryTree(stageDir, destDir, [opts.targetRoot], guardOpts);
+
+    await mkdir(opts.targetRoot, { recursive: true });
+    assertSafeWriteDestination(destDir, [opts.targetRoot], guardOpts);
+    await rm(destDir, { recursive: true, force: true });
+    await movePluginDir(stageDir, destDir);
+  } finally {
+    await rm(tmpBase, { recursive: true, force: true }).catch(() => {});
   }
 
   const [meta, skills] = await Promise.all([

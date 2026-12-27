@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { cp, lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { assertSafeDirectoryTree, assertSafeWriteDestination } from './guard.js';
 import { readMcpConfig, upsertMcpServer, type RawMcpServer } from './mcp.js';
 import {
   readGlobalConfigDisabledPlugins,
@@ -198,6 +199,7 @@ export async function syncAgentsDirectory(opts: {
   dryRun?: boolean;
   geminiHome?: string;
   unblockGlobal?: boolean;
+  allowPluginHooks?: boolean;
 }): Promise<ApplySyncReport> {
   const sourceDir = resolve(opts.sourceAgentsDir);
   const targetDir = resolve(opts.targetProjectDir);
@@ -231,6 +233,9 @@ export async function syncAgentsDirectory(opts: {
       }
       if (!dryRun) {
         try {
+          const skillsAllowedRoot = join(targetDir, '.agents', 'skills');
+          assertSafeWriteDestination(dstSkill, [skillsAllowedRoot]);
+          assertSafeDirectoryTree(srcSkill, dstSkill, [skillsAllowedRoot]);
           await copyDirSafe(srcSkill, dstSkill, overwrite);
           added.push({ kind: 'skill', name: entry.name });
         } catch (err) {
@@ -283,6 +288,13 @@ export async function syncAgentsDirectory(opts: {
       }
       if (!dryRun) {
         try {
+          const pluginsAllowedRoot = join(targetDir, '.agents', 'plugins');
+          const pluginGuardOpts = {
+            allowPluginHooks: Boolean(opts.allowPluginHooks),
+            pluginTargetRoot: dstPlugin,
+          };
+          assertSafeWriteDestination(dstPlugin, [pluginsAllowedRoot], pluginGuardOpts);
+          assertSafeDirectoryTree(srcPlugin, dstPlugin, [pluginsAllowedRoot], pluginGuardOpts);
           await copyDirSafe(srcPlugin, dstPlugin, overwrite);
           added.push({ kind: 'plugin', name: entry.name });
         } catch (err) {
@@ -310,8 +322,10 @@ export async function syncAgentsDirectory(opts: {
     );
 
     if (!dryRun) {
+      assertSafeWriteDestination(dstLocalMcpsConfig, [dstLocalMcpsDir]);
       await mkdir(dstLocalMcpsDir, { recursive: true });
       const pluginJsonPath = join(dstLocalMcpsDir, 'plugin.json');
+      assertSafeWriteDestination(pluginJsonPath, [dstLocalMcpsDir]);
       if (!existsSync(pluginJsonPath)) {
         await writeFile(
           pluginJsonPath,

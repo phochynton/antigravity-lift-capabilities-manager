@@ -26,7 +26,11 @@ import {
   toggleMcpServer,
   upsertMcpServer,
 } from '../core/mcp.js';
-import { DEFAULT_PLUGINS_ROOT, scanPlugins } from '../core/plugins.js';
+import {
+  DEFAULT_PLUGINS_ROOT,
+  installPluginFromSource,
+  scanPlugins,
+} from '../core/plugins.js';
 import {
   installSkillFromGitHub,
   installSkillFromLocal,
@@ -252,6 +256,7 @@ export async function runCli(
     .option('--url <url>', 'MCP remote URL')
     .option('--env-keys <keys...>', 'Required MCP environment variable keys')
     .option('--required', 'Mark plugin as required', true)
+    .option('--allow-hooks', 'Allow installing plugins that include hook scripts or hooks.json', false)
     .action(
       async (
         kind: string,
@@ -266,6 +271,7 @@ export async function runCli(
           url?: string;
           envKeys?: string[];
           required?: boolean;
+          allowHooks?: boolean;
         },
       ) => {
         const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
@@ -347,13 +353,34 @@ export async function runCli(
         }
 
         if (kind === 'plugin') {
+          const isRemoteOrLocalSource =
+            isLocalPathSource(target) ||
+            /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(target) ||
+            /^https?:\/\//i.test(target) ||
+            /^git@/i.test(target);
+          let pluginName = target;
+          if (isRemoteOrLocalSource) {
+            const source = isLocalPathSource(target)
+              ? resolvePathWithTilde(ctx.cwd, target)
+              : target;
+            const targetRoot =
+              scope === 'project'
+                ? join(projectDir, '.agents', 'plugins')
+                : join(ctx.geminiHome, 'config', 'plugins');
+            const installed = await installPluginFromSource({
+              source,
+              targetRoot,
+              allowPluginHooks: Boolean(opts.allowHooks),
+            });
+            pluginName = installed.name;
+          }
           const bundle = await readOrEmptyBundle(projectDir);
           bundle.plugins = [
-            ...bundle.plugins.filter((p) => p.name !== target),
-            { name: target, required: opts.required ?? true },
+            ...bundle.plugins.filter((p) => p.name !== pluginName),
+            { name: pluginName, required: opts.required ?? true },
           ];
           await writeBundle(projectDir, bundle);
-          ctx.writeOut(`Added plugin "${target}" to bundle\n`);
+          ctx.writeOut(`Added plugin "${pluginName}" to bundle\n`);
           return;
         }
 
