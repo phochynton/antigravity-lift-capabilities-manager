@@ -2459,15 +2459,19 @@ export async function dispatchApi(
               };
             }
             if (json.mcpServers && typeof json.mcpServers === 'object' && !Array.isArray(json.mcpServers)) {
-              const targetConfigPath =
-                scope === 'project' && project
-                  ? await ensureLocalMcpsPluginConfig(project)
-                  : paths.mcpConfigPath;
-              const allowedMcpRoot =
-                scope === 'project' && project
-                  ? join(resolve(project), '.agents', 'plugins', 'local-mcps')
-                  : dirname(paths.mcpConfigPath);
-              assertSafeWriteDestination(targetConfigPath, [allowedMcpRoot]);
+              let targetConfigPath: string;
+              if (scope === 'project' && project) {
+                const pluginsAllowedRoot = join(resolve(project), '.agents', 'plugins');
+                const localMcpsDir = join(pluginsAllowedRoot, 'local-mcps');
+                const localMcpsConfig = join(localMcpsDir, 'mcp_config.json');
+                assertSafeWriteDestination(localMcpsDir, [pluginsAllowedRoot]);
+                assertSafeWriteDestination(localMcpsConfig, [pluginsAllowedRoot]);
+                targetConfigPath = await ensureLocalMcpsPluginConfig(project);
+                assertSafeWriteDestination(targetConfigPath, [pluginsAllowedRoot]);
+              } else {
+                targetConfigPath = paths.mcpConfigPath;
+                assertSafeWriteDestination(targetConfigPath, [dirname(paths.mcpConfigPath)]);
+              }
               for (const [srvName, srvDef] of Object.entries(json.mcpServers as Record<string, RawMcpServer>)) {
                 await upsertMcpServer(
                   targetConfigPath,

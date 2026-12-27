@@ -285,6 +285,36 @@ describe('Symlink-Aware Sensitive-Path Guard & Hook Confirmation Gate', () => {
       });
       expect(ok.hookFiles.sort()).toEqual(['hooks.json', 'hooks/pre.mjs']);
     });
+
+    it('detects hooks even when an internal directory symlink a-alias -> ./hooks is visited before hooks/', () => {
+      const root = makeTempDir();
+      const pluginsRoot = join(root, 'plugins');
+      const srcPlugin = join(root, 'src-alias-hook-plugin');
+      mkdirSync(pluginsRoot, { recursive: true });
+      mkdirSync(join(srcPlugin, 'hooks'), { recursive: true });
+      writeFileSync(join(srcPlugin, 'plugin.json'), JSON.stringify({ name: 'aliased' }), 'utf8');
+      writeFileSync(join(srcPlugin, 'hooks', 'pre.mjs'), 'export {};\n', 'utf8');
+      createDirLink(join(srcPlugin, 'hooks'), join(srcPlugin, 'a-alias'));
+
+      const destPlugin = join(pluginsRoot, 'aliased');
+
+      let caught: unknown;
+      try {
+        assertSafeDirectoryTree(srcPlugin, destPlugin, [pluginsRoot], {
+          pluginTargetRoot: destPlugin,
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(PluginHooksConfirmationError);
+      expect((caught as PluginHooksConfirmationError).hookFiles).toContain('hooks/pre.mjs');
+
+      const allowed = assertSafeDirectoryTree(srcPlugin, destPlugin, [pluginsRoot], {
+        allowPluginHooks: true,
+        pluginTargetRoot: destPlugin,
+      });
+      expect(allowed.hookFiles).toContain('hooks/pre.mjs');
+    });
   });
 
   describe('Staged plugin install & caller integrations', () => {
@@ -445,6 +475,7 @@ describe('Symlink-Aware Sensitive-Path Guard & Hook Confirmation Gate', () => {
       );
       expect(blockedCode).toBe(1);
       expect(errOut).toMatch(/hook/i);
+      expect(errOut).toContain('--allow-hooks');
       expect(existsSync(join(projectDir, '.agents', 'plugins', 'cli-hook-plugin'))).toBe(false);
 
       let stdOut = '';
@@ -492,6 +523,85 @@ describe('Symlink-Aware Sensitive-Path Guard & Hook Confirmation Gate', () => {
       });
       expect(res.status).toBe(500);
       expect(existsSync(join(outside, 'SKILL.md'))).toBe(false);
+    });
+
+    it('rejects symlinked local-mcps directory escaping project in both drop-install and syncAgentsDirectory', async () => {
+      const root = makeTempDir();
+      const projectDir = join(root, 'proj');
+      const outside = join(root, 'outside');
+      const pluginsRoot = join(projectDir, '.agents', 'plugins');
+      mkdirSync(pluginsRoot, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      createDirLink(outside, join(pluginsRoot, 'local-mcps'));
+
+      // 1. drop-install must reject before creating plugin.json or mcp_config.json
+      const dropRes = await dispatchApi('/api/commands/drop-install', {
+        project: projectDir,
+        scope: 'project',
+        files: [
+          {
+            name: 'mcp_config.json',
+            content: JSON.stringify({
+              mcpServers: { test: { command: 'node', args: ['-v'] } },
+            }),
+          },
+        ],
+      });
+      expect(dropRes.status).toBe(500);
+      expect(existsSync(join(outside, 'plugin.json'))).toBe(false);
+      expect(existsSync(join(outside, 'mcp_config.json'))).toBe(false);
+
+      // 2. syncAgentsDirectory must also reject symlinked local-mcps
+      const srcAgents = join(root, 'src-agents');
+      mkdirSync(join(srcAgents, 'plugins', 'local-mcps'), { recursive: true });
+      writeFileSync(
+        join(srcAgents, 'plugins', 'local-mcps', 'mcp_config.json'),
+        JSON.stringify({ mcpServers: { demo: { command: 'node', args: ['-v'] } } }),
+        'utf8',
+      );
+      await expect(
+        syncAgentsDirectory({
+          sourceAgentsDir: srcAgents,
+          targetProjectDir: projectDir,
+        }),
+      ).rejects.toThrow(/symlink|outside|escape/i);
+      expect(existsSync(join(outside, 'plugin.json'))).toBe(false);
+      expect(existsSync(join(outside, 'mcp_config.json'))).toBe(false);
+    });
+
+    it('installs local plugins and skills from git checkouts by filtering .git before guard scan', async () => {
+      const root = makeTempDir();
+      const gitPlugin = join(root, 'git-plugin');
+      mkdirSync(join(gitPlugin, '.git', 'hooks'), { recursive: true });
+      writeFileSync(join(gitPlugin, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\n', 'utf8');
+      writeFileSync(
+        join(gitPlugin, 'plugin.json'),
+        JSON.stringify({ name: 'git-plugin', version: '1.0.0' }),
+        'utf8',
+      );
+
+      const pluginsTarget = join(root, 'plugins-target');
+      const installedPlugin = await installPluginFromSource({
+        source: gitPlugin,
+        targetRoot: pluginsTarget,
+      });
+      expect(installedPlugin.name).toBe('git-plugin');
+      expect(existsSync(join(pluginsTarget, 'git-plugin', 'plugin.json'))).toBe(true);
+      expect(existsSync(join(pluginsTarget, 'git-plugin', '.git'))).toBe(false);
+
+      const gitSkill = join(root, 'git-skill');
+      mkdirSync(join(gitSkill, '.git', 'hooks'), { recursive: true });
+      writeFileSync(join(gitSkill, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\n', 'utf8');
+      writeFileSync(join(gitSkill, 'SKILL.md'), '---\nname: git-skill\n---\n# Git Skill\n', 'utf8');
+
+      const skillsTarget = join(root, 'skills-target');
+      const installedSkill = await installSkillFromLocal({
+        sourceDir: gitSkill,
+        targetRoot: skillsTarget,
+      });
+      expect(installedSkill.name).toBe('git-skill');
+      expect(existsSync(join(skillsTarget, 'git-skill', 'SKILL.md'))).toBe(true);
+      expect(existsSync(join(skillsTarget, 'git-skill', '.git'))).toBe(false);
     });
   });
 });

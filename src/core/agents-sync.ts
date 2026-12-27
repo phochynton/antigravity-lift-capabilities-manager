@@ -322,10 +322,12 @@ export async function syncAgentsDirectory(opts: {
     );
 
     if (!dryRun) {
-      assertSafeWriteDestination(dstLocalMcpsConfig, [dstLocalMcpsDir]);
+      const pluginsAllowedRoot = join(targetDir, '.agents', 'plugins');
+      assertSafeWriteDestination(dstLocalMcpsDir, [pluginsAllowedRoot]);
+      assertSafeWriteDestination(dstLocalMcpsConfig, [pluginsAllowedRoot]);
       await mkdir(dstLocalMcpsDir, { recursive: true });
       const pluginJsonPath = join(dstLocalMcpsDir, 'plugin.json');
-      assertSafeWriteDestination(pluginJsonPath, [dstLocalMcpsDir]);
+      assertSafeWriteDestination(pluginJsonPath, [pluginsAllowedRoot]);
       if (!existsSync(pluginJsonPath)) {
         await writeFile(
           pluginJsonPath,

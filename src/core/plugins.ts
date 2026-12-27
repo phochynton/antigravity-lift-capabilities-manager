@@ -448,10 +448,10 @@ export async function installPluginFromSource(opts: {
       if (!(await isDirectory(parsed.path))) {
         throw new Error(`Plugin source directory not found: ${parsed.path}`);
       }
-      assertSafeDirectoryTree(parsed.path, destDir, [opts.targetRoot], guardOpts);
       await cp(parsed.path, stageDir, {
         recursive: true,
         force: true,
+        verbatimSymlinks: true,
         filter: (src) => basename(src) !== '.git' && basename(src) !== 'node_modules',
       });
     }

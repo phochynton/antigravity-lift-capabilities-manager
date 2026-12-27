@@ -265,10 +265,10 @@ export function assertSafeDirectoryTree(
     throw new Error(`Source path is not a directory: ${srcDir}`);
   }
 
-  const hookFiles: string[] = [];
-  const visitedDirs = new Set<string>([normalizeForCompare(realSrcRoot)]);
+  const hookFilesSet = new Set<string>();
+  const ancestors = new Set<string>([normalizeForCompare(realSrcRoot)]);
 
-  const walk = (currentDir: string): void => {
+  const walk = (currentDir: string, inheritedHook = false): void => {
     const entries = readdirSync(currentDir, { withFileTypes: true });
     for (const entry of entries) {
       const entryPath = join(currentDir, entry.name);
@@ -284,6 +284,10 @@ export function assertSafeDirectoryTree(
 
       const lst = lstatSync(entryPath);
       let isDir = lst.isDirectory();
+      let realEntryPath = entryPath;
+      let realSegments = segments;
+      let realRelPosix = relPosix;
+
       if (lst.isSymbolicLink()) {
         let realTarget: string;
         try {
@@ -294,21 +298,38 @@ export function assertSafeDirectoryTree(
         if (!isPathInside(realTarget, realSrcRoot)) {
           throw new Error(`Refusing escaping symlink in source tree: ${relPosix}`);
         }
+        realEntryPath = realTarget;
+        const realRelNative = relative(realSrcRoot, realTarget);
+        realRelPosix = realRelNative.split(sep).join('/');
+        realSegments = splitSegments(realRelNative);
+        for (const seg of realSegments) {
+          if (isAlwaysSensitiveSegment(seg)) {
+            throw new Error(`Refusing sensitive path segment "${seg}" in ${relPosix}`);
+          }
+        }
         const targetStat = statSync(realTarget);
         isDir = targetStat.isDirectory();
       }
 
+      const entryHasHook =
+        inheritedHook ||
+        segments.some((seg) => isHookSegment(seg)) ||
+        realSegments.some((seg) => isHookSegment(seg));
+
       if (isDir) {
-        const realDir = realpathSync(entryPath);
+        const realDir = realpathSync(realEntryPath);
         const key = normalizeForCompare(realDir);
-        if (!visitedDirs.has(key)) {
-          visitedDirs.add(key);
-          walk(entryPath);
+        if (!ancestors.has(key)) {
+          ancestors.add(key);
+          try {
+            walk(entryPath, entryHasHook);
+          } finally {
+            ancestors.delete(key);
+          }
         }
       } else {
-        const isHook = segments.some((seg) => isHookSegment(seg));
-        if (isHook) {
-          hookFiles.push(relPosix);
+        if (entryHasHook) {
+          hookFilesSet.add(realRelPosix || relPosix);
         } else {
           assertSafeTargetPath(join(destRoot, relNative), allowedRoots, opts);
         }
@@ -317,7 +338,7 @@ export function assertSafeDirectoryTree(
   };
 
   walk(realSrcRoot);
-  hookFiles.sort();
+  const hookFiles = Array.from(hookFilesSet).sort();
 
   if (hookFiles.length > 0) {
     if (!opts?.allowPluginHooks) {

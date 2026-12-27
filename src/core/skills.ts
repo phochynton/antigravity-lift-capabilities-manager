@@ -666,16 +666,28 @@ export async function installSkillFromLocal(opts: {
   const destDir = join(opts.targetRoot, safeName);
 
   assertSafeWriteDestination(destDir, [opts.targetRoot]);
-  assertSafeDirectoryTree(sourceResolved, destDir, [opts.targetRoot]);
 
-  await mkdir(opts.targetRoot, { recursive: true });
-  if (resolve(destDir) !== sourceResolved) {
-    assertSafeWriteDestination(destDir, [opts.targetRoot]);
-    await cp(sourceResolved, destDir, {
+  const tmpBase = await mkdtemp(join(tmpdir(), 'lift-skill-stage-'));
+  const stageDir = join(tmpBase, safeName);
+  try {
+    await cp(sourceResolved, stageDir, {
       recursive: true,
       force: true,
+      verbatimSymlinks: true,
       filter: (src) => basename(src) !== '.git',
     });
+    assertSafeDirectoryTree(stageDir, destDir, [opts.targetRoot]);
+
+    await mkdir(opts.targetRoot, { recursive: true });
+    if (resolve(destDir) !== sourceResolved) {
+      assertSafeWriteDestination(destDir, [opts.targetRoot]);
+      await cp(stageDir, destDir, {
+        recursive: true,
+        force: true,
+      });
+    }
+  } finally {
+    await rm(tmpBase, { recursive: true, force: true }).catch(() => {});
   }
 
   return {

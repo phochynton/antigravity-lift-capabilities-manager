@@ -26,6 +26,7 @@ import {
   toggleMcpServer,
   upsertMcpServer,
 } from '../core/mcp.js';
+import { isPluginHooksConfirmationError } from '../core/guard.js';
 import {
   DEFAULT_PLUGINS_ROOT,
   installPluginFromSource,
@@ -704,6 +705,12 @@ export async function runCli(
         return 0;
       }
       return err.exitCode || 1;
+    }
+    if (isPluginHooksConfirmationError(err)) {
+      ctx.writeErr(
+        `error: ${err.message}\nHint: Re-run with --allow-hooks to allow installing plugins with hooks.\n`,
+      );
+      return 1;
     }
     ctx.writeErr(`error: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;
