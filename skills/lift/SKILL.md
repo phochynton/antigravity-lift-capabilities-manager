@@ -8,9 +8,11 @@ description: Use when inspecting, toggling, moving between Global and Project sc
 ## 1. Per-Conversation Switcher (Desktop, Remote & Mobile)
 
 - **Primary Interactive Entrypoint (All Platforms):** Call the `lift-router` MCP tool `lift_open_switcher` (passes `{ projectId }` if known). Antigravity renders the identical hierarchical switcher UI (`ui://lift/switcher.html`) inline in chat—supporting Desktop, Remote VM, and Mobile with per-conversation overrides, Project Default apply/reset, and live Context Budget.
-- **Antigravity Desktop Sidecar (Admin Console):** Surface a clickable pill to open the full management panel:
-  `[Open Antigravity Lift](sidecar://antigravity-lift/panel/)`
-- **CLI / Non-UI Fallback:** When MCP App UI is unavailable, use `backend.mjs` (`dispatchApi`) or `lift` CLI below.
+- **Antigravity Desktop Sidecar (Admin Console):** Surface clickable pills to open the sidecar panel or the full-page console:
+  - `[Open Antigravity Lift](sidecar://antigravity-lift/panel/)`
+  - `[Open Antigravity Lift (Full Console)](sidecar://antigravity-lift/panel/full)` (SIDEBAR full-console route)
+- **Standalone Web Dashboard (`lift serve`):** Run `lift serve [--port 4173] [--host 127.0.0.1] [--allowed-host <host...>]` to launch the authenticated browser dashboard with SSE live refresh and one-time bootstrap token (`/?token=...`).
+- **CLI / Non-UI Fallback:** When MCP App UI is unavailable, use fail-closed `/lift` commands, `backend.mjs` (`dispatchApi`), or the `lift` CLI below.
 
 ## 2. Locating `backend.mjs` & Inspecting State
 
@@ -82,8 +84,18 @@ When reporting capabilities in chat, ALWAYS include:
 | Bundle Export / Sync | `/api/bundle/export` / `sync` | `{ project }` / `{ project, additive: true, allowMissingEnv: true }` |
 | Save / Apply / Delete Profile | `/api/profiles/save` / `apply` / `delete` | `{ name, project, description? }` / `{ name, project }` / `{ name }` |
 
-## 6. CLI & Native Paths
+## 6. Fail-Closed `/lift` Commands, CLI & Native Paths
 
-- **CLI** (`lift` on `PATH`; all commands accept `-p <dir>`): `lift list --json`, `lift status --json`, `lift init` (detects legacy `.mcp.json` / `.gemini/mcp_config.json` / `.agents/mcp_config.json` and asks before moving to `.agents/plugins/local-mcps/mcp_config.json`), `lift sync --additive`, `lift add <skill|mcp|plugin> <target> -s <project|global>`, `lift remove <kind> <name>`, `lift profile save <name>`, `lift profile apply <name>`.
+- **Fail-Closed `/lift` Commands** (via `/api/command/run`, chat, or mobile):
+  - `lift budget` — Returns static standby Context Budget + live conversation telemetry summary (Markdown).
+  - `lift skills` — Lists active/disabled skills, invocation modes (`auto` / `manual`), and scopes (Markdown).
+  - `lift skill <name> <auto|manual|on|off>` — **Fail-closed:** requires a host-verified `conversationId` and writes a **per-conversation override** in `policy-state.json` only (zero disk/Global mutations). Without a trusted `conversationId` (e.g. standalone `serve` or untrusted context), refuses with `ok: false`.
+  - `lift mcp <name> <on|off>` — Same fail-closed rule as `lift skill` (per-conversation override only when host-verified `conversationId` is present; refuses otherwise).
+  - `lift sync [--apply] [--additive] [--project <path>]` — Defaults to a **read-only dry-run preview** (zero disk writes). Requires explicit `--apply` and a project path to execute; never silently mutates Global.
+- **CLI** (`lift` on `PATH`; all commands accept `-p <dir>`):
+  - `lift budget`, `lift skills`, `lift list --json`, `lift status --json`
+  - `lift skill <name> <auto|manual|on|off> --global|--project` and `lift mcp <name> <on|off> --global|--project` (**fail-closed**: exit non-zero with zero disk mutations if neither `--global` nor `--project` is passed)
+  - `lift init` (detects legacy `.mcp.json` / `.gemini/mcp_config.json` / `.agents/mcp_config.json` and asks before moving to `.agents/plugins/local-mcps/mcp_config.json`)
+  - `lift sync [--dry-run] [--apply] [--additive]`, `lift add <skill|mcp|plugin> <target> -s <project|global>`, `lift remove <kind> <name>`, `lift profile save <name>`, `lift profile apply <name>`, `lift serve [--port 4173] [--host 127.0.0.1]`.
 - **AGY2 & VM Native Paths:** Global uses `~/.gemini/config/{skills,disabled-skills,plugins,mcp_config.json}` + VM `~/.gemini/skills/`; Project uses `<project>/.agents/{skills,disabled-skills,plugins}` (`local-mcps/` is hidden from Plugin lists).
 - **Visual Summary:** When asked for an interactive overview in chat, use `generative_ui` to render an `<agent-embed>` dashboard from `res.body`.

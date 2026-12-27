@@ -2555,11 +2555,14 @@ async function dispatchApiInner(
       case '/api/command/run': {
         const command = String(payload.command ?? '');
         const project = typeof payload.project === 'string' ? payload.project : null;
+        // Always derive caller from server-verified context; NEVER trust payload.source or payload.conversationId
+        const effectiveCaller: ApiCallerContext = caller ?? { source: 'sidecar' };
         const result = await executeLiftCommand({
           command,
           project,
+          caller: effectiveCaller,
           dispatch: (nextPath, nextPayload) =>
-            dispatchApi(nextPath, nextPayload ?? {}, acceptLanguage, caller),
+            dispatchApi(nextPath, nextPayload ?? {}, acceptLanguage, effectiveCaller),
         });
         return { status: 200, body: result };
       }

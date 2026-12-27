@@ -333,4 +333,108 @@ describe('lift CLI', () => {
     expect(code).toBe(0);
     expect(tuiCalled).toBe(true);
   });
+
+  it('`lift budget` and `lift skills` execute cleanly', async () => {
+    const skillDir = join(projectDir, '.agents', 'skills', 'alpha-skill');
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(
+      join(skillDir, 'SKILL.md'),
+      '---\nname: alpha-skill\ndescription: Alpha test skill\n---\n# Alpha\n',
+      'utf8',
+    );
+    await writeFile(
+      mcpConfigPath,
+      JSON.stringify({ mcpServers: { localdb: { command: 'node', args: ['db.js'] } } }),
+      'utf8',
+    );
+
+    const budgetIo = makeContext();
+    const budgetCode = await runCli(['node', 'lift', 'budget'], budgetIo.ctx);
+    expect(budgetCode).toBe(0);
+    expect(budgetIo.stdout()).toContain('Context Budget');
+    expect(budgetIo.stdout()).toMatch(/tokens/i);
+
+    const skillsIo = makeContext();
+    const skillsCode = await runCli(['node', 'lift', 'skills'], skillsIo.ctx);
+    expect(skillsCode).toBe(0);
+    expect(skillsIo.stdout()).toContain('alpha-skill');
+    expect(skillsIo.stdout()).toContain('auto');
+  });
+
+  it('`lift skill` and `lift mcp` without explicit --global or --project fail closed with zero disk mutations', async () => {
+    const skillDir = join(projectDir, '.agents', 'skills', 'my-skill');
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(join(skillDir, 'SKILL.md'), '# My Skill\n', 'utf8');
+
+    const initialMcp = JSON.stringify({
+      mcpServers: { 'my-mcp': { command: 'node', args: ['srv.js'] } },
+    });
+    await writeFile(mcpConfigPath, initialMcp, 'utf8');
+
+    const skillIo = makeContext();
+    const skillCode = await runCli(['node', 'lift', 'skill', 'my-skill', 'off'], skillIo.ctx);
+    expect(skillCode).not.toBe(0);
+    expect(skillIo.stderr()).toMatch(/--global|--project/);
+
+    const mcpIo = makeContext();
+    const mcpCode = await runCli(['node', 'lift', 'mcp', 'my-mcp', 'off'], mcpIo.ctx);
+    expect(mcpCode).not.toBe(0);
+    expect(mcpIo.stderr()).toMatch(/--global|--project/);
+
+    // Verify zero disk mutations
+    expect(await readFile(join(skillDir, 'SKILL.md'), 'utf8')).toContain('# My Skill');
+    expect(await readFile(mcpConfigPath, 'utf8')).toBe(initialMcp);
+  });
+
+  it('`lift skill` and `lift mcp` mutate only the explicitly specified scope (--project / --global)', async () => {
+    const skillDir = join(projectDir, '.agents', 'skills', 'my-skill');
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(
+      join(skillDir, 'SKILL.md'),
+      '---\nname: my-skill\ndescription: My skill\n---\n# My Skill\n',
+      'utf8',
+    );
+    await writeFile(
+      mcpConfigPath,
+      JSON.stringify({ mcpServers: { 'my-mcp': { command: 'node', args: ['srv.js'] } } }),
+      'utf8',
+    );
+
+    const modeIo = makeContext();
+    expect(
+      await runCli(['node', 'lift', 'skill', 'my-skill', 'manual', '--project'], modeIo.ctx),
+    ).toBe(0);
+    const updatedMd = await readFile(join(skillDir, 'SKILL.md'), 'utf8');
+    expect(updatedMd).toContain('disable-model-invocation: true');
+
+    const mcpOffIo = makeContext();
+    expect(
+      await runCli(['node', 'lift', 'mcp', 'my-mcp', 'off', '--global'], mcpOffIo.ctx),
+    ).toBe(0);
+    const updatedMcp = JSON.parse(await readFile(mcpConfigPath, 'utf8')) as {
+      mcpServers: Record<string, unknown>;
+    };
+    expect(updatedMcp.mcpServers['my-mcp']).toBeUndefined();
+  });
+
+  it('`lift sync --dry-run` previews changes without modifying disk', async () => {
+    const bundle: BundleManifest = {
+      version: 1,
+      skills: [],
+      plugins: [],
+      mcps: [{ name: 'preview-mcp', scope: 'project', transport: 'stdio', command: 'node' }],
+    };
+    await mkdir(join(projectDir, '.antigravity'), { recursive: true });
+    await writeFile(
+      join(projectDir, '.antigravity', 'bundle.json'),
+      JSON.stringify(bundle, null, 2),
+      'utf8',
+    );
+
+    const dryIo = makeContext();
+    const code = await runCli(['node', 'lift', 'sync', '--dry-run'], dryIo.ctx);
+    expect(code).toBe(0);
+    expect(dryIo.stdout().toLowerCase()).toContain('dry-run');
+    expect(dryIo.stdout()).toContain('preview-mcp');
+  });
 });

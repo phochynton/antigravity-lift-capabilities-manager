@@ -5010,23 +5010,34 @@ function tokenizeCommand(input) {
   return tokens;
 }
 async function executeLiftCommand(opts) {
-  const tokens = tokenizeCommand(opts.command.trim());
+  let tokens = tokenizeCommand(opts.command.trim());
   if (tokens.length === 0) {
     return { ok: false, output: 'Empty command. Type "help" for available commands.', refresh: false };
+  }
+  if (tokens[0].toLowerCase() === "lift" || tokens[0].toLowerCase() === "/lift") {
+    tokens = tokens.slice(1);
+    if (tokens.length === 0) {
+      tokens = ["help"];
+    }
   }
   const head = tokens[0].toLowerCase();
   const sub = tokens[1]?.toLowerCase() ?? "";
   const project = opts.project ?? "global";
+  const caller = opts.caller;
   if (head === "help" || head === "?") {
     return {
       ok: true,
       refresh: false,
       output: [
         "Available Lift commands:",
+        "  lift budget",
+        "  lift skills",
+        "  lift skill <name> <auto|manual|on|off> [--global|--project]",
+        "  lift mcp <name> <on|off> [--global|--project]",
+        "  lift sync [--apply] [--additive] [--project <path>]",
         "  status",
         "  list [skills|plugins|mcps]",
-        "  skill enable <name> | skill disable <name>",
-        "  skill mode <name> <auto|manual>",
+        "  skill enable <name> | skill disable <name> | skill mode <name> <auto|manual>",
         "  plugin install <owner/repo|url|path> [name]",
         "  plugin enable <name> | plugin disable <name> | plugin remove <name>",
         "  mcp add <name> <commandOrUrl> [args...]",
@@ -5035,13 +5046,165 @@ async function executeLiftCommand(opts) {
       ].join("\n")
     };
   }
-  const getResources = async () => {
-    const res = await opts.dispatch("/api/resources", { project });
+  const getResources = async (targetProject = project) => {
+    const res = await opts.dispatch("/api/resources", { project: targetProject });
     if (res.status >= 400) {
       throw new Error(res.body?.error ?? "Failed to load resources");
     }
     return res.body;
   };
+  if (head === "budget") {
+    const r = await getResources();
+    const budget = r.budget;
+    const overview = budget?.overview;
+    const maxTokens = overview?.maxTokens ?? budget?.windowTokens ?? 2e4;
+    const totalStandby = overview?.totalStandbyTokens ?? budget?.totalTokens ?? 0;
+    const usagePct = overview?.usagePercent ?? budget?.windowPercent ?? 0;
+    const lines = [
+      `### Context Budget (${project})`,
+      "",
+      `**Static Standby:** ~${totalStandby} / ${maxTokens} tokens (${usagePct}%)`
+    ];
+    if (overview) {
+      lines.push(
+        "",
+        "| Category | Items | Standby (tokens) |",
+        "| --- | ---: | ---: |",
+        `| Non-builtin Skills | ${overview.nonBuiltinSkills.count} | ~${overview.nonBuiltinSkills.standbyTokens} |`,
+        `| Associated Skills | ${overview.associatedSkills.count} | ~${overview.associatedSkills.standbyTokens} |`,
+        `| System Builtin Skills | ${overview.systemBuiltinSkills.count} | ~${overview.systemBuiltinSkills.standbyTokens} |`,
+        `| Active MCPs | ${overview.activeMcps.count} | ~${overview.activeMcps.standbyTokens} |`,
+        `| **Total** | **${overview.totalItems}** | **~${overview.totalStandbyTokens}** |`
+      );
+    }
+    const trustedConv = caller?.trustedConversationId?.trim();
+    if (trustedConv) {
+      const telRes = await opts.dispatch("/api/telemetry/conversation", {
+        conversationId: trustedConv
+      });
+      const tel = telRes.body;
+      if (telRes.status < 400 && tel?.source && tel.source !== "unavailable") {
+        const cacheStr = typeof tel.cacheHitRate === "number" ? `${Math.round(tel.cacheHitRate * 1e3) / 10}%` : "n/a";
+        lines.push(
+          "",
+          `### Live Conversation Telemetry (\`${trustedConv}\`)`,
+          `- **Source:** ${tel.source}${tel.estimated ? " (estimated)" : ""}`,
+          `- **Current Context:** ${tel.currentContextTokens ?? "n/a"} tokens`,
+          `- **Cumulative Tokens:** ${tel.cumulativeTokens ?? "n/a"} tokens`,
+          `- **Cache Hit Rate:** ${cacheStr}`,
+          `- **Turns:** ${tel.turnCount ?? 0}`
+        );
+      } else {
+        lines.push("", `**Live Conversation Telemetry:** unavailable for \`${trustedConv}\`.`);
+      }
+    } else {
+      lines.push("", "**Live Conversation Telemetry:** unavailable (no host-verified conversationId).");
+    }
+    return { ok: true, refresh: false, output: lines.join("\n") };
+  }
+  if (head === "skills") {
+    const r = await getResources();
+    const enabledCount = r.skills.filter((s) => s.enabled).length;
+    const lines = [
+      `### Skills (${enabledCount}/${r.skills.length} enabled \u2014 scope: ${project})`
+    ];
+    if (r.skills.length === 0) {
+      lines.push("", "_No skills found._");
+    } else {
+      lines.push("", "| Skill | Status | Mode | Scope |", "| --- | --- | --- | --- |");
+      for (const s of r.skills) {
+        lines.push(
+          `| \`${s.name}\` | ${s.enabled ? "ON" : "OFF"} | ${s.invocationMode} | ${s.scope} |`
+        );
+      }
+    }
+    return { ok: true, refresh: false, output: lines.join("\n") };
+  }
+  if (head === "sync") {
+    let apply = false;
+    let dryRun = false;
+    let additive = false;
+    let allowMissingEnv = true;
+    let flagProject = null;
+    for (let i = 1; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      if (tok === "--apply") {
+        apply = true;
+      } else if (tok === "--dry-run") {
+        dryRun = true;
+      } else if (tok === "--additive") {
+        additive = true;
+      } else if (tok === "--allow-missing-env") {
+        allowMissingEnv = true;
+      } else if (tok === "--strict-env") {
+        allowMissingEnv = false;
+      } else if ((tok === "--project" || tok === "-p") && tokens[i + 1]) {
+        flagProject = tokens[i + 1];
+        i += 1;
+      }
+    }
+    const targetProject = flagProject && flagProject !== "global" ? flagProject : opts.project && opts.project !== "global" ? opts.project : null;
+    if (!targetProject) {
+      return {
+        ok: false,
+        refresh: false,
+        output: "Refused: `lift sync` requires an explicit project (`--project <path>`). Never silently mutates Global."
+      };
+    }
+    if (!apply || dryRun) {
+      const r = await getResources(targetProject);
+      const bundle = r.bundle;
+      if (!bundle) {
+        return {
+          ok: false,
+          refresh: false,
+          output: `Dry-run failed: no .antigravity/bundle.json found in ${targetProject}`
+        };
+      }
+      const activeSkills = new Set(r.skills.filter((s) => s.enabled).map((s) => `${s.scope}:${s.name}`));
+      const declaredProjectSkills = new Set(
+        bundle.skills.filter((s) => s.scope === "project").map((s) => s.name)
+      );
+      const skillsToInstall = bundle.skills.filter((s) => !activeSkills.has(`${s.scope}:${s.name}`)).map((s) => s.name);
+      const skillsToStash = additive ? [] : r.skills.filter((s) => s.enabled && s.scope === "project" && !declaredProjectSkills.has(s.name)).map((s) => s.name);
+      const installedPlugins = new Set(r.plugins.map((p) => p.name));
+      const missingPlugins = bundle.plugins.filter((p) => p.required !== false && !installedPlugins.has(p.name)).map((p) => p.name);
+      const activeMcps = new Set(r.mcps.filter((m) => m.enabled).map((m) => m.name));
+      const declaredMcps = new Set(bundle.mcps.map((m) => m.name));
+      const mcpsToInstall = bundle.mcps.filter((m) => !activeMcps.has(m.name)).map((m) => m.name);
+      const mcpsToStash = additive ? [] : r.mcps.filter((m) => m.enabled && m.scope === "project" && !declaredMcps.has(m.name)).map((m) => m.name);
+      const previewLines = [
+        `### Sync Dry-Run Preview (${targetProject})`,
+        `- **Mode:** ${additive ? "additive" : "strict"} (dry-run \u2014 zero files modified)`,
+        `- **Skills to install (${skillsToInstall.length}):** ${skillsToInstall.join(", ") || "none"}`,
+        `- **Skills to stash (${skillsToStash.length}):** ${skillsToStash.join(", ") || "none"}`,
+        `- **Missing required plugins (${missingPlugins.length}):** ${missingPlugins.join(", ") || "none"}`,
+        `- **MCPs to install (${mcpsToInstall.length}):** ${mcpsToInstall.join(", ") || "none"}`,
+        `- **MCPs to stash (${mcpsToStash.length}):** ${mcpsToStash.join(", ") || "none"}`,
+        "",
+        "Re-run with `--apply` to execute sync."
+      ];
+      return { ok: true, refresh: false, output: previewLines.join("\n") };
+    }
+    const res = await opts.dispatch("/api/bundle/sync", {
+      project: targetProject,
+      additive,
+      allowMissingEnv
+    });
+    if (res.status >= 400) {
+      return {
+        ok: false,
+        refresh: false,
+        output: res.body?.error ?? "Sync failed"
+      };
+    }
+    const body = res.body;
+    return {
+      ok: body.ok !== false,
+      refresh: true,
+      output: JSON.stringify(body.report ?? body, null, 2)
+    };
+  }
   if (head === "status") {
     const r = await getResources();
     const enabledSkills = r.skills.filter((s) => s.enabled).length;
@@ -5081,8 +5244,99 @@ async function executeLiftCommand(opts) {
     return { ok: false, output: `Unknown list target "${sub}". Use skills, plugins, or mcps.`, refresh: false };
   }
   if (head === "skill") {
+    const isLegacyAction = sub === "enable" || sub === "disable" || sub === "mode";
+    const nextAction = tokens[2]?.toLowerCase() ?? "";
+    const isShorthandAction = !isLegacyAction && (nextAction === "auto" || nextAction === "manual" || nextAction === "on" || nextAction === "off");
+    if (isShorthandAction) {
+      const skillName = tokens[1];
+      const flags = tokens.slice(3);
+      const hasGlobal = flags.includes("--global");
+      const hasProject = flags.includes("--project");
+      if (caller?.source === "cli") {
+        if (hasGlobal && hasProject || !hasGlobal && !hasProject) {
+          return {
+            ok: false,
+            refresh: false,
+            output: "Refused: CLI `lift skill` requires an explicit scope flag (`--global` or `--project`). No changes were made."
+          };
+        }
+        const targetScope = hasGlobal ? "global" : "project";
+        const r2 = await getResources();
+        const found2 = r2.skills.find((s) => s.name === skillName && s.scope === targetScope);
+        if (!found2) {
+          return {
+            ok: false,
+            refresh: false,
+            output: `Skill "${skillName}" not found in ${targetScope} scope.`
+          };
+        }
+        if (nextAction === "on" || nextAction === "off") {
+          const res3 = await opts.dispatch("/api/skills/toggle", {
+            name: found2.name,
+            scope: found2.scope,
+            project: targetScope === "project" ? opts.project : null,
+            enable: nextAction === "on",
+            path: found2.path
+          });
+          if (res3.status >= 400) {
+            return { ok: false, output: res3.body?.error ?? "Failed", refresh: false };
+          }
+          return { ok: true, refresh: true, output: `Skill "${skillName}" (${targetScope}) turned ${nextAction}.` };
+        }
+        const res2 = await opts.dispatch("/api/skills/invocation-mode", {
+          path: found2.path,
+          mode: nextAction,
+          writable: found2.writable
+        });
+        if (res2.status >= 400) {
+          return { ok: false, output: res2.body?.error ?? "Failed", refresh: false };
+        }
+        return { ok: true, refresh: true, output: `Skill "${skillName}" (${targetScope}) mode set to ${nextAction}.` };
+      }
+      if (hasGlobal || hasProject) {
+        return {
+          ok: false,
+          refresh: false,
+          output: "Refused: disk scope flags (`--global` / `--project`) are not allowed from chat/panel `/lift` commands. Use per-conversation overrides or the `lift` CLI."
+        };
+      }
+      const trustedConv = caller?.trustedConversationId?.trim();
+      if (!trustedConv) {
+        return {
+          ok: false,
+          refresh: false,
+          output: `Refused: mutating skill "${skillName}" requires a host-verified conversationId (per-conversation override) or explicit CLI scope (--global / --project). No changes were made.`
+        };
+      }
+      const policyValue = nextAction === "off" ? "off" : nextAction === "manual" ? "manual" : "auto";
+      const res = await opts.dispatch("/api/switcher/toggle", {
+        projectId: project,
+        targetMode: "conversation",
+        kind: "skill",
+        id: skillName,
+        value: policyValue
+      });
+      if (res.status >= 400) {
+        return {
+          ok: false,
+          refresh: false,
+          output: res.body?.error ?? "Per-conversation override failed"
+        };
+      }
+      return {
+        ok: true,
+        refresh: true,
+        output: `Per-conversation override applied: skill "${skillName}" -> ${policyValue} (conversation ${trustedConv}; disk/global config untouched).`
+      };
+    }
     const name = tokens[2];
-    if (!name) return { ok: false, output: "Usage: skill <enable|disable|mode> <name>", refresh: false };
+    if (!name) {
+      return {
+        ok: false,
+        output: "Usage: lift skill <name> <auto|manual|on|off> [--global|--project]",
+        refresh: false
+      };
+    }
     const r = await getResources();
     const found = r.skills.find((s) => s.name === name);
     if (!found) return { ok: false, output: `Skill "${name}" not found.`, refresh: false };
@@ -5154,8 +5408,85 @@ async function executeLiftCommand(opts) {
     }
   }
   if (head === "mcp") {
+    const isLegacyAction = sub === "add" || sub === "enable" || sub === "disable" || sub === "remove" || sub === "delete" || sub === "rm";
+    const nextAction = tokens[2]?.toLowerCase() ?? "";
+    const isShorthandAction = !isLegacyAction && (nextAction === "on" || nextAction === "off");
+    if (isShorthandAction) {
+      const mcpName = tokens[1];
+      const flags = tokens.slice(3);
+      const hasGlobal = flags.includes("--global");
+      const hasProject = flags.includes("--project");
+      if (caller?.source === "cli") {
+        if (hasGlobal && hasProject || !hasGlobal && !hasProject) {
+          return {
+            ok: false,
+            refresh: false,
+            output: "Refused: CLI `lift mcp` requires an explicit scope flag (`--global` or `--project`). No changes were made."
+          };
+        }
+        const targetScope = hasGlobal ? "global" : "project";
+        const r2 = await getResources();
+        const found2 = r2.mcps.find((m) => m.name === mcpName && (m.scope ?? "global") === targetScope);
+        if (!found2) {
+          return {
+            ok: false,
+            refresh: false,
+            output: `MCP "${mcpName}" not found in ${targetScope} scope.`
+          };
+        }
+        const res2 = await opts.dispatch("/api/mcps/toggle", {
+          name: found2.name,
+          enable: nextAction === "on",
+          configPath: found2.configPath
+        });
+        if (res2.status >= 400) {
+          return { ok: false, output: res2.body?.error ?? "Toggle MCP failed", refresh: false };
+        }
+        return { ok: true, refresh: true, output: `MCP "${mcpName}" (${targetScope}) turned ${nextAction}.` };
+      }
+      if (hasGlobal || hasProject) {
+        return {
+          ok: false,
+          refresh: false,
+          output: "Refused: disk scope flags (`--global` / `--project`) are not allowed from chat/panel `/lift` commands. Use per-conversation overrides or the `lift` CLI."
+        };
+      }
+      const trustedConv = caller?.trustedConversationId?.trim();
+      if (!trustedConv) {
+        return {
+          ok: false,
+          refresh: false,
+          output: `Refused: mutating MCP "${mcpName}" requires a host-verified conversationId (per-conversation override) or explicit CLI scope (--global / --project). No changes were made.`
+        };
+      }
+      const res = await opts.dispatch("/api/switcher/toggle", {
+        projectId: project,
+        targetMode: "conversation",
+        kind: "mcp",
+        id: mcpName,
+        value: nextAction
+      });
+      if (res.status >= 400) {
+        return {
+          ok: false,
+          refresh: false,
+          output: res.body?.error ?? "Per-conversation override failed"
+        };
+      }
+      return {
+        ok: true,
+        refresh: true,
+        output: `Per-conversation override applied: MCP "${mcpName}" -> ${nextAction} (conversation ${trustedConv}; disk/global config untouched).`
+      };
+    }
     const name = tokens[2];
-    if (!name) return { ok: false, output: "Usage: mcp <add|enable|disable|remove> <name>", refresh: false };
+    if (!name) {
+      return {
+        ok: false,
+        output: "Usage: lift mcp <name> <on|off> [--global|--project]",
+        refresh: false
+      };
+    }
     if (sub === "add") {
       const target = tokens[3];
       if (!target) return { ok: false, output: "Usage: mcp add <name> <commandOrUrl> [args...]", refresh: false };
@@ -8388,10 +8719,12 @@ async function dispatchApiInner(pathname, payload = {}, acceptLanguage, caller) 
       case "/api/command/run": {
         const command = String(payload.command ?? "");
         const project = typeof payload.project === "string" ? payload.project : null;
+        const effectiveCaller = caller ?? { source: "sidecar" };
         const result = await executeLiftCommand({
           command,
           project,
-          dispatch: (nextPath, nextPayload) => dispatchApi(nextPath, nextPayload ?? {}, acceptLanguage, caller)
+          caller: effectiveCaller,
+          dispatch: (nextPath, nextPayload) => dispatchApi(nextPath, nextPayload ?? {}, acceptLanguage, effectiveCaller)
         });
         return { status: 200, body: result };
       }
