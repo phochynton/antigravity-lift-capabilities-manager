@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { SupportedLocale } from './i18n.js';
@@ -36,6 +36,40 @@ export interface UpdateCheckResult {
   checkedAt: string;
   message: string;
 }
+
+export interface UpdateRecoveryResult {
+  recovered: boolean;
+  reason?:
+    | 'no-marker'
+    | 'in-progress'
+    | 'already-applied'
+    | 'completed-advancing'
+    | 'head-diverged'
+    | 'user-modified'
+    | 'index-locked'
+    | 'restored'
+    | 'error';
+  restoredCommit?: string;
+  error?: string;
+}
+
+interface UpdateLockPayload {
+  pid: number;
+  startedAt: string;
+}
+
+interface UpdateMarker {
+  pid: number;
+  origHead: string;
+  targetSha: string;
+  phase: 'staging' | 'manifest' | 'advancing';
+  addedPaths: string[];
+  startedAt: string;
+}
+
+const UPDATE_LOCK_FILE = 'lift-update.lock';
+const UPDATE_MARKER_FILE = 'lift-update-in-progress.json';
+const INDEX_LOCK_STALE_WINDOW_MS = 60_000;
 
 const DEFAULT_SETTINGS: LiftSettings = {
   locale: 'auto',
@@ -273,12 +307,299 @@ export async function readPluginVersion(repoDir: string): Promise<string> {
   return '1.0.0';
 }
 
-async function runGit(repoDir: string, args: string[], timeoutMs = 20000): Promise<string> {
+async function runGitRaw(repoDir: string, args: string[], timeoutMs = 20000): Promise<string> {
   const { stdout } = await execFileAsync('git', ['-C', repoDir, ...args], {
     timeout: timeoutMs,
     windowsHide: true,
   });
-  return stdout.trim();
+  return stdout;
+}
+
+async function runGit(repoDir: string, args: string[], timeoutMs = 20000): Promise<string> {
+  return (await runGitRaw(repoDir, args, timeoutMs)).trim();
+}
+
+async function tryRunGit(repoDir: string, args: string[], timeoutMs = 20000): Promise<string | null> {
+  try {
+    return await runGit(repoDir, args, timeoutMs);
+  } catch {
+    return null;
+  }
+}
+
+function parseNulList(raw: string): string[] {
+  return raw.split('\0').filter((entry) => entry.length > 0);
+}
+
+function defaultIsPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === 'EPERM';
+  }
+}
+
+async function safeUnlink(filePath: string): Promise<void> {
+  try {
+    await unlink(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+}
+
+async function acquireUpdateLock(
+  repoDir: string,
+  isPidAlive: (pid: number) => boolean,
+): Promise<{ acquired: true; release: () => Promise<void> } | { acquired: false }> {
+  const lockPath = join(repoDir, '.git', UPDATE_LOCK_FILE);
+  const payload: UpdateLockPayload = {
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+  };
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await writeFile(lockPath, `${JSON.stringify(payload, null, 2)}\n`, {
+        encoding: 'utf8',
+        flag: 'wx',
+      });
+      return {
+        acquired: true,
+        release: async () => {
+          await safeUnlink(lockPath);
+        },
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') {
+        throw err;
+      }
+      let existingPid: number | undefined;
+      try {
+        const raw = await readFile(lockPath, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<UpdateLockPayload>;
+        if (typeof parsed.pid === 'number') {
+          existingPid = parsed.pid;
+        }
+      } catch {
+        // Corrupt or concurrently removed lock file; treat as dead/stale
+      }
+      if (existingPid !== undefined && isPidAlive(existingPid)) {
+        return { acquired: false };
+      }
+      await safeUnlink(lockPath);
+    }
+  }
+  return { acquired: false };
+}
+
+async function writeUpdateMarker(markerPath: string, marker: UpdateMarker): Promise<void> {
+  await writeFile(markerPath, `${JSON.stringify(marker, null, 2)}\n`, 'utf8');
+}
+
+async function gitBlobHash(repoDir: string, ref: string, relPath: string): Promise<string | null> {
+  return tryRunGit(repoDir, ['rev-parse', '--verify', `${ref}:${relPath}`]);
+}
+
+async function worktreeBlobHash(repoDir: string, relPath: string): Promise<string | null> {
+  return tryRunGit(repoDir, ['hash-object', `--path=${relPath}`, '--', relPath]);
+}
+
+async function allChangedFilesMatchTarget(
+  repoDir: string,
+  origHead: string,
+  targetSha: string,
+): Promise<boolean> {
+  const diffRaw = await runGitRaw(repoDir, [
+    'diff',
+    '--no-renames',
+    '--name-status',
+    '-z',
+    origHead,
+    targetSha,
+  ]);
+  const tokens = parseNulList(diffRaw);
+  const pathsToCheck = new Set<string>();
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    pathsToCheck.add(tokens[i + 1]!);
+  }
+
+  const unstaged = parseNulList(await runGitRaw(repoDir, ['diff', '--name-only', '-z', 'HEAD']));
+  const staged = parseNulList(await runGitRaw(repoDir, ['diff', '--cached', '--name-only', '-z']));
+  for (const p of [...unstaged, ...staged]) {
+    pathsToCheck.add(p);
+  }
+
+  for (const relPath of pathsToCheck) {
+    const targetHash = await gitBlobHash(repoDir, targetSha, relPath);
+    const fullPath = join(repoDir, relPath);
+    const onDisk = existsSync(fullPath);
+    if (targetHash === null) {
+      if (onDisk) return false;
+    } else {
+      if (!onDisk) return false;
+      const wtHash = await worktreeBlobHash(repoDir, relPath);
+      if (wtHash !== targetHash) return false;
+    }
+  }
+
+  return true;
+}
+
+async function recoverInterruptedPluginUpdateUnlocked(
+  repoDir: string,
+  isPidAlive: (pid: number) => boolean,
+): Promise<UpdateRecoveryResult> {
+  const gitDir = join(repoDir, '.git');
+  const markerPath = join(gitDir, UPDATE_MARKER_FILE);
+  if (!existsSync(markerPath)) {
+    return { recovered: false, reason: 'no-marker' };
+  }
+
+  let marker: UpdateMarker;
+  try {
+    const raw = await readFile(markerPath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<UpdateMarker>;
+    if (
+      typeof parsed.origHead !== 'string' ||
+      !parsed.origHead ||
+      typeof parsed.targetSha !== 'string' ||
+      !parsed.targetSha ||
+      (parsed.phase !== 'staging' && parsed.phase !== 'manifest' && parsed.phase !== 'advancing')
+    ) {
+      return { recovered: false, reason: 'error', error: 'Invalid update marker format' };
+    }
+    marker = {
+      pid: typeof parsed.pid === 'number' ? parsed.pid : -1,
+      origHead: parsed.origHead,
+      targetSha: parsed.targetSha,
+      phase: parsed.phase,
+      addedPaths: Array.isArray(parsed.addedPaths)
+        ? parsed.addedPaths.filter((p): p is string => typeof p === 'string' && p.length > 0)
+        : [],
+      startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
+    };
+  } catch (err) {
+    return {
+      recovered: false,
+      reason: 'error',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  if (marker.pid > 0 && marker.pid !== process.pid && isPidAlive(marker.pid)) {
+    return { recovered: false, reason: 'in-progress' };
+  }
+
+  const indexLockPath = join(gitDir, 'index.lock');
+  if (existsSync(indexLockPath)) {
+    try {
+      const st = await stat(indexLockPath);
+      const startedMs = Date.parse(marker.startedAt);
+      if (!Number.isNaN(startedMs) && st.mtimeMs <= startedMs + INDEX_LOCK_STALE_WINDOW_MS) {
+        await safeUnlink(indexLockPath);
+      } else {
+        return { recovered: false, reason: 'index-locked' };
+      }
+    } catch {
+      return { recovered: false, reason: 'index-locked' };
+    }
+  }
+
+  const currentHead = await runGit(repoDir, ['rev-parse', 'HEAD']);
+  if (currentHead === marker.targetSha) {
+    await safeUnlink(markerPath);
+    return { recovered: true, reason: 'already-applied', restoredCommit: marker.targetSha };
+  }
+
+  if (currentHead !== marker.origHead) {
+    return { recovered: false, reason: 'head-diverged' };
+  }
+
+  if (marker.phase === 'advancing') {
+    const matchesTarget = await allChangedFilesMatchTarget(
+      repoDir,
+      marker.origHead,
+      marker.targetSha,
+    );
+    if (matchesTarget) {
+      await runGit(repoDir, ['reset', '--soft', marker.targetSha]);
+      await safeUnlink(markerPath);
+      return {
+        recovered: true,
+        reason: 'completed-advancing',
+        restoredCommit: marker.targetSha,
+      };
+    }
+  }
+
+  // Verify every modified tracked file matches either origHead or targetSha before resetting
+  const unstaged = parseNulList(await runGitRaw(repoDir, ['diff', '--name-only', '-z', 'HEAD']));
+  const staged = parseNulList(await runGitRaw(repoDir, ['diff', '--cached', '--name-only', '-z']));
+  const dirtyPaths = new Set([...unstaged, ...staged]);
+
+  for (const relPath of dirtyPaths) {
+    const origHash = await gitBlobHash(repoDir, marker.origHead, relPath);
+    const targetHash = await gitBlobHash(repoDir, marker.targetSha, relPath);
+    const fullPath = join(repoDir, relPath);
+    if (!existsSync(fullPath)) {
+      if (origHash !== null && targetHash !== null) {
+        return { recovered: false, reason: 'user-modified' };
+      }
+    } else {
+      const wtHash = await worktreeBlobHash(repoDir, relPath);
+      if (wtHash === null || (wtHash !== origHash && wtHash !== targetHash)) {
+        return { recovered: false, reason: 'user-modified' };
+      }
+    }
+  }
+
+  // Remove ONLY addedPaths whose content matches targetSha (CRLF-safe via git hash-object --path)
+  for (const relPath of marker.addedPaths) {
+    const fullPath = join(repoDir, relPath);
+    if (!existsSync(fullPath)) continue;
+    const targetHash = await gitBlobHash(repoDir, marker.targetSha, relPath);
+    const wtHash = await worktreeBlobHash(repoDir, relPath);
+    if (targetHash !== null && wtHash === targetHash) {
+      await safeUnlink(fullPath);
+    }
+  }
+
+  await runGit(repoDir, ['reset', '--hard', marker.origHead]);
+  await safeUnlink(markerPath);
+  return { recovered: true, reason: 'restored', restoredCommit: marker.origHead };
+}
+
+export async function recoverInterruptedPluginUpdate(
+  repoDir: string,
+  opts?: { isPidAlive?: (pid: number) => boolean },
+): Promise<UpdateRecoveryResult> {
+  const resolvedDir = resolve(repoDir);
+  if (!existsSync(join(resolvedDir, '.git'))) {
+    return { recovered: false, reason: 'no-marker' };
+  }
+
+  const isPidAlive = opts?.isPidAlive ?? defaultIsPidAlive;
+  const lock = await acquireUpdateLock(resolvedDir, isPidAlive);
+  if (!lock.acquired) {
+    return { recovered: false, reason: 'in-progress' };
+  }
+
+  try {
+    return await recoverInterruptedPluginUpdateUnlocked(resolvedDir, isPidAlive);
+  } catch (err) {
+    return {
+      recovered: false,
+      reason: 'error',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    await lock.release();
+  }
 }
 
 export async function checkPluginUpdate(opts: {
@@ -379,18 +700,141 @@ export async function applyPluginUpdate(opts: {
 }): Promise<UpdateCheckResult> {
   const repoDir = resolve(opts.repoDir);
   const checkedAt = new Date().toISOString();
+  const initialVersion = await readPluginVersion(repoDir);
 
-  const check = await checkPluginUpdate(opts);
-  if (!check.ok) {
-    return check;
+  const fail = async (
+    message: string,
+    extra?: Partial<Pick<UpdateCheckResult, 'currentCommit' | 'remoteCommit' | 'commitsBehind'>>,
+  ): Promise<UpdateCheckResult> => {
+    await writeLiftSettings(opts.liftHome, {
+      lastUpdateCheckAt: checkedAt,
+      lastUpdateStatus: 'error',
+      lastUpdateMessage: message,
+    });
+    return {
+      ok: false,
+      status: 'error',
+      currentCommit: extra?.currentCommit,
+      remoteCommit: extra?.remoteCommit,
+      commitsBehind: extra?.commitsBehind ?? 0,
+      version: await readPluginVersion(repoDir),
+      checkedAt,
+      message,
+    };
+  };
+
+  if (!existsSync(join(repoDir, '.git'))) {
+    return fail('Not a git installation; automatic update is unavailable.');
   }
-  if (check.commitsBehind === 0) {
-    return check;
+
+  const lock = await acquireUpdateLock(repoDir, defaultIsPidAlive);
+  if (!lock.acquired) {
+    return fail('Another plugin update is already in progress.');
   }
+
+  let currentCommit: string | undefined;
+  let remoteCommit: string | undefined;
+  let commitsBehind = 0;
 
   try {
+    // 1. Recover any previously interrupted update before pre-flight
+    const recovery = await recoverInterruptedPluginUpdateUnlocked(repoDir, defaultIsPidAlive);
+    if (!recovery.recovered && recovery.reason !== 'no-marker') {
+      const detail = recovery.error ? `: ${recovery.error}` : '';
+      return fail(
+        `Cannot start update due to unrecovered interrupted update (${recovery.reason ?? 'unknown'}${detail}).`,
+      );
+    }
+
+    // 2. Pre-flight checks
     const branch = (await runGit(repoDir, ['rev-parse', '--abbrev-ref', 'HEAD'])) || 'main';
-    await runGit(repoDir, ['pull', '--ff-only', 'origin', branch]);
+    if (branch === 'HEAD') {
+      return fail('Repository is in detached HEAD state; switch to a branch to update.');
+    }
+
+    const porcelain = await runGit(repoDir, ['status', '--porcelain']);
+    if (porcelain.length > 0) {
+      return fail('Working tree has uncommitted changes; commit or stash them before updating.');
+    }
+
+    const origHead = await runGit(repoDir, ['rev-parse', 'HEAD']);
+    currentCommit = await runGit(repoDir, ['rev-parse', '--short', origHead]);
+
+    await runGit(repoDir, ['fetch', 'origin', branch, '--quiet']);
+    const targetSha = await runGit(repoDir, ['rev-parse', `origin/${branch}`]);
+    remoteCommit = await runGit(repoDir, ['rev-parse', '--short', targetSha]);
+
+    if (origHead === targetSha) {
+      const version = await readPluginVersion(repoDir);
+      const message = `Already up to date (${currentCommit})`;
+      await writeLiftSettings(opts.liftHome, {
+        lastUpdateCheckAt: checkedAt,
+        lastUpdateStatus: 'up-to-date',
+        lastUpdateMessage: message,
+      });
+      return {
+        ok: true,
+        status: 'up-to-date',
+        currentCommit,
+        remoteCommit,
+        commitsBehind: 0,
+        version,
+        checkedAt,
+        message,
+      };
+    }
+
+    const isAncestor =
+      (await tryRunGit(repoDir, ['merge-base', '--is-ancestor', origHead, targetSha])) !== null;
+    if (!isAncestor) {
+      return fail(
+        `Local branch "${branch}" has diverged from origin/${branch}; cannot fast-forward.`,
+        { currentCommit, remoteCommit, commitsBehind: 0 },
+      );
+    }
+
+    const behindRaw = await runGit(repoDir, ['rev-list', '--count', `${origHead}..${targetSha}`]);
+    commitsBehind = Number.parseInt(behindRaw, 10) || 0;
+
+    // 3. Compute added paths (including rename destinations via --no-renames)
+    const addedPaths = parseNulList(
+      await runGitRaw(repoDir, [
+        'diff',
+        '--no-renames',
+        '--name-only',
+        '--diff-filter=A',
+        '-z',
+        origHead,
+        targetSha,
+      ]),
+    );
+
+    // 4. Write crash-recovery marker and execute staged update
+    const markerPath = join(repoDir, '.git', UPDATE_MARKER_FILE);
+    const marker: UpdateMarker = {
+      pid: process.pid,
+      origHead,
+      targetSha,
+      phase: 'staging',
+      addedPaths,
+      startedAt: new Date().toISOString(),
+    };
+    await writeUpdateMarker(markerPath, marker);
+
+    await runGit(repoDir, ['checkout', '--no-overlay', targetSha, '--', '.', ':(exclude)plugin.json']);
+
+    marker.phase = 'manifest';
+    await writeUpdateMarker(markerPath, marker);
+    if ((await gitBlobHash(repoDir, targetSha, 'plugin.json')) !== null) {
+      await runGit(repoDir, ['checkout', targetSha, '--', 'plugin.json']);
+    }
+
+    marker.phase = 'advancing';
+    await writeUpdateMarker(markerPath, marker);
+    await runGit(repoDir, ['reset', '--soft', targetSha]);
+
+    await safeUnlink(markerPath);
+
     const newCommit = await runGit(repoDir, ['rev-parse', '--short', 'HEAD']);
     const version = await readPluginVersion(repoDir);
     const message = `Updated to ${newCommit} (restart Antigravity or reload panel to apply)`;
@@ -405,7 +849,7 @@ export async function applyPluginUpdate(opts: {
       ok: true,
       status: 'updated',
       currentCommit: newCommit,
-      remoteCommit: check.remoteCommit,
+      remoteCommit,
       commitsBehind: 0,
       version,
       checkedAt,
@@ -421,12 +865,14 @@ export async function applyPluginUpdate(opts: {
     return {
       ok: false,
       status: 'error',
-      currentCommit: check.currentCommit,
-      remoteCommit: check.remoteCommit,
-      commitsBehind: check.commitsBehind,
-      version: check.version,
+      currentCommit,
+      remoteCommit,
+      commitsBehind,
+      version: initialVersion,
       checkedAt,
       message,
     };
+  } finally {
+    await lock.release();
   }
 }
