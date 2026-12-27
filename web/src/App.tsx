@@ -9,6 +9,8 @@ import {
   fetchHistoryFolders,
   fetchInitState,
   fetchResources,
+  fetchRevision,
+  isSidecarHost,
   mountProjectFolder,
   moveMcp,
   movePlugin,
@@ -55,6 +57,7 @@ import type {
   ProjectInfo,
   ResourceScope,
   ResourcesResponse,
+  RuntimeEnvironment,
   SkillResource,
 } from './types';
 
@@ -69,6 +72,9 @@ export function App() {
   const [globalConflicts, setGlobalConflicts] = useState<GlobalConflictItem[]>([]);
   const [folderConflicts, setFolderConflicts] = useState<FolderConflictItem[]>([]);
   const [hostAppearance, setHostAppearance] = useState<HostAppearance | undefined>(undefined);
+  const [runtimeEnvironment, setRuntimeEnvironment] = useState<RuntimeEnvironment | undefined>(
+    undefined,
+  );
   const [settings, setSettings] = useState<LiftSettings>({
     locale: 'auto',
     autoUpdateWeekly: false,
@@ -86,9 +92,12 @@ export function App() {
 
   const selectedProjectIdRef = useRef<string | null>(null);
   selectedProjectIdRef.current = selectedProjectId;
+  const lastRevisionRef = useRef<string | undefined>(undefined);
+  const selectedProjectRef = useRef<string | null>(null);
 
   const selectedProjectObj = projects.find((p) => p.id === selectedProjectId) ?? null;
   const selectedProject = selectedProjectObj?.path || inspectedFolderPath || null;
+  selectedProjectRef.current = selectedProject;
   const isPathlessProject = Boolean(selectedProjectObj && !selectedProjectObj.path);
 
   const t = MESSAGES[locale];
@@ -149,6 +158,7 @@ export function App() {
         setProfiles(init.profiles);
         if (init.settings) setSettings(init.settings);
         if (init.hostAppearance) setHostAppearance(init.hostAppearance);
+        if (init.runtimeEnvironment) setRuntimeEnvironment(init.runtimeEnvironment);
         if (init.version) setVersion(init.version);
         if (init.autoUpdateResult?.status === 'updated') {
           showToast(init.autoUpdateResult.message);
@@ -225,25 +235,63 @@ export function App() {
   }, [activeTab]);
 
   useEffect(() => {
-    const handleFocus = () => {
-      void syncProjectsInBackground();
-    };
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void syncProjectsInBackground();
+    const checkRevisionAndSync = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const rev = await fetchRevision({
+          revision: lastRevisionRef.current,
+          project: selectedProjectRef.current,
+        });
+        if (!rev.unchanged) {
+          lastRevisionRef.current = rev.revision;
+          await syncProjectsInBackground();
+        }
+      } catch {
+        // ignore silent revision check errors
       }
     };
 
-    const timer = window.setInterval(() => {
+    const handleFocus = () => {
+      void checkRevisionAndSync();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkRevisionAndSync();
+      }
+    };
+
+    const revisionTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void checkRevisionAndSync();
+      }
+    }, 5000);
+
+    const fallbackTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void syncProjectsInBackground();
       }
-    }, 5000);
+    }, 30_000);
+
+    let eventSource: EventSource | null = null;
+    if (!isSidecarHost() && typeof EventSource !== 'undefined') {
+      try {
+        eventSource = new EventSource('/events');
+        eventSource.addEventListener('refresh', () => {
+          void syncProjectsInBackground();
+        });
+      } catch {
+        eventSource = null;
+      }
+    }
 
     window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
-      window.clearInterval(timer);
+      window.clearInterval(revisionTimer);
+      window.clearInterval(fallbackTimer);
+      if (eventSource) {
+        eventSource.close();
+      }
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
@@ -984,6 +1032,7 @@ export function App() {
             <SettingsTab
               settings={settings}
               hostAppearance={hostAppearance}
+              runtimeEnvironment={runtimeEnvironment}
               version={version}
               historyFolders={historyFolders}
               t={t}

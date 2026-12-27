@@ -1,7 +1,8 @@
 import { AlertTriangle, Play, Terminal, UploadCloud } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { dropInstallFiles, runLiftCommand } from '../api';
+import { dropInstallFiles, installPlugin, runLiftCommand } from '../api';
 import type { Messages } from '../i18n';
+import type { ResourceScope } from '../types';
 
 interface CommandsTabProps {
   selectedProject: string | null;
@@ -39,6 +40,14 @@ export function CommandsTab({
   const [pendingLargeDrop, setPendingLargeDrop] = useState<{
     files: Array<{ name: string; content: string; sizeBytes: number }>;
     largeFiles: Array<{ name: string; sizeBytes: number; estimatedTokens: number }>;
+  } | null>(null);
+  const [pendingHookInstall, setPendingHookInstall] = useState<{
+    command: string;
+    source: string;
+    name?: string;
+    scope: ResourceScope;
+    project: string | null;
+    hookFiles: string[];
   } | null>(null);
   const autoHelpRanRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -90,10 +99,92 @@ export function CommandsTab({
     [onNotify, onRefresh, selectedProject],
   );
 
+  const executePluginInstall = useCallback(
+    async (opts: {
+      command: string;
+      source: string;
+      name?: string;
+      scope: ResourceScope;
+      project: string | null;
+      allowPluginHooks: boolean;
+    }) => {
+      setRunningCmd(true);
+      try {
+        const res = await installPlugin({
+          source: opts.source,
+          name: opts.name,
+          scope: opts.scope,
+          project: opts.project,
+          allowPluginHooks: opts.allowPluginHooks,
+        });
+        if (res.needsConfirmHooks === true) {
+          setPendingHookInstall({
+            command: opts.command,
+            source: opts.source,
+            name: opts.name,
+            scope: opts.scope,
+            project: opts.project,
+            hookFiles: Array.isArray(res.hookFiles) ? res.hookFiles : [],
+          });
+          setLogs((prev) => [
+            {
+              id: Date.now(),
+              command: opts.command,
+              ok: false,
+              output: `此 Plugin 包含可執行 Hooks（${(res.hookFiles ?? []).join(', ') || 'hooks'}），請確認後再安裝。`,
+            },
+            ...prev.slice(0, 19),
+          ]);
+          return;
+        }
+        setPendingHookInstall(null);
+        setRunnerInput('');
+        setLogs((prev) => [
+          {
+            id: Date.now(),
+            command: opts.command,
+            ok: true,
+            output: `Installed plugin from "${opts.source}".`,
+          },
+          ...prev.slice(0, 19),
+        ]);
+        onNotify(t.toastInstalled);
+        await onRefresh();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Plugin install failed';
+        setPendingHookInstall(null);
+        setLogs((prev) => [
+          { id: Date.now(), command: opts.command, ok: false, output: msg },
+          ...prev.slice(0, 19),
+        ]);
+        onNotify(msg, true);
+      } finally {
+        setRunningCmd(false);
+      }
+    },
+    [onNotify, onRefresh, t.toastInstalled],
+  );
+
   const handleRunCommand = useCallback(
     async (cmd: string) => {
       const trimmed = cmd.trim();
       if (!trimmed) return;
+
+      const pluginInstallMatch = /^plugin\s+install\s+(\S+)(?:\s+(\S+))?$/i.exec(trimmed);
+      if (pluginInstallMatch) {
+        const source = pluginInstallMatch[1].replace(/^["']|["']$/g, '');
+        const name = pluginInstallMatch[2]?.replace(/^["']|["']$/g, '');
+        await executePluginInstall({
+          command: trimmed,
+          source,
+          name,
+          scope: selectedProject ? 'project' : 'global',
+          project: selectedProject,
+          allowPluginHooks: false,
+        });
+        return;
+      }
+
       setRunningCmd(true);
       try {
         const res = await runLiftCommand({
@@ -120,7 +211,7 @@ export function CommandsTab({
         setRunningCmd(false);
       }
     },
-    [onRefresh, selectedProject],
+    [executePluginInstall, onRefresh, selectedProject],
   );
 
   useEffect(() => {
@@ -255,6 +346,53 @@ export function CommandsTab({
             <Play size={12} aria-hidden="true" /> {t.runBtn}
           </button>
         </form>
+
+        {pendingHookInstall && (
+          <div className="global-warn-box" style={{ marginTop: 4 }}>
+            <div className="global-warn-text">
+              <AlertTriangle size={13} aria-hidden="true" />
+              <div>
+                <div style={{ fontWeight: 600 }}>
+                  此 Plugin 含有可執行 Hooks（{pendingHookInstall.source}），安裝前請確認：
+                </div>
+                {pendingHookInstall.hookFiles.length > 0 && (
+                  <ul style={{ margin: '4px 0 0', paddingLeft: 16, fontFamily: 'var(--lift-font-mono)', fontSize: 11.5 }}>
+                    {pendingHookInstall.hookFiles.map((file) => (
+                      <li key={file}>{file}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+            <div className="global-warn-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={runningCmd}
+                onClick={() => setPendingHookInstall(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                disabled={runningCmd}
+                onClick={() =>
+                  void executePluginInstall({
+                    command: pendingHookInstall.command,
+                    source: pendingHookInstall.source,
+                    name: pendingHookInstall.name,
+                    scope: pendingHookInstall.scope,
+                    project: pendingHookInstall.project,
+                    allowPluginHooks: true,
+                  })
+                }
+              >
+                確認安裝（含 Hooks）
+              </button>
+            </div>
+          </div>
+        )}
 
         {logs.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>

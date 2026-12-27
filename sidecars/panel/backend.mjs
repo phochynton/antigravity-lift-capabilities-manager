@@ -1,9 +1,10 @@
 // sidecars/panel/src/backend.ts
-import { existsSync as existsSync7 } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync as existsSync8 } from "node:fs";
 import { mkdir as mkdir8, readdir as readdir5, readFile as readFile11, rename as rename7, rm as rm5, stat as stat7, writeFile as writeFile10 } from "node:fs/promises";
 import { homedir as homedir9 } from "node:os";
-import { dirname as dirname10, join as join14, resolve as resolve9 } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname as dirname10, join as join15, resolve as resolve9 } from "node:path";
+import { fileURLToPath, pathToFileURL as pathToFileURL2 } from "node:url";
 
 // src/core/budget.ts
 var DEFAULT_CONTEXT_WINDOW_TOKENS = 2e4;
@@ -4007,6 +4008,28 @@ async function recoverInterruptedPluginUpdateUnlocked(repoDir, isPidAlive) {
   await safeUnlink(markerPath);
   return { recovered: true, reason: "restored", restoredCommit: marker.origHead };
 }
+async function recoverInterruptedPluginUpdate(repoDir, opts) {
+  const resolvedDir = resolve8(repoDir);
+  if (!existsSync3(join9(resolvedDir, ".git"))) {
+    return { recovered: false, reason: "no-marker" };
+  }
+  const isPidAlive = opts?.isPidAlive ?? defaultIsPidAlive;
+  const lock = await acquireUpdateLock(resolvedDir, isPidAlive);
+  if (!lock.acquired) {
+    return { recovered: false, reason: "in-progress" };
+  }
+  try {
+    return await recoverInterruptedPluginUpdateUnlocked(resolvedDir, isPidAlive);
+  } catch (err) {
+    return {
+      recovered: false,
+      reason: "error",
+      error: err instanceof Error ? err.message : String(err)
+    };
+  } finally {
+    await lock.release();
+  }
+}
 async function checkPluginUpdate(opts) {
   const repoDir = resolve8(opts.repoDir);
   const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
@@ -4235,6 +4258,583 @@ async function applyPluginUpdate(opts) {
   } finally {
     await lock.release();
   }
+}
+
+// src/core/environment.ts
+var STANDARD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+var REMOTE_CONTROL_ID_RE = /^rc~([A-Za-z0-9_-]{1,64})~([A-Za-z0-9_-]{1,120})$/;
+function hasNonEmptyEnv(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+function detectRuntimeEnvironment(env = process.env, _platform = process.platform) {
+  const hasSshDirect = hasNonEmptyEnv(env.SSH_CONNECTION) || hasNonEmptyEnv(env.SSH_CLIENT) || hasNonEmptyEnv(env.SSH_TTY) || env.ANTIGRAVITY_REMOTE_SSH === "1";
+  const hasRemoteContainers = hasNonEmptyEnv(env.REMOTE_CONTAINERS) && env.REMOTE_CONTAINERS !== "0" && env.REMOTE_CONTAINERS !== "false";
+  const hasAnySshVar = Object.entries(env).some(
+    ([key, val]) => key.startsWith("SSH_") && hasNonEmptyEnv(val)
+  );
+  const hasVscodeIpcPaired = hasNonEmptyEnv(env.VSCODE_IPC_HOOK_CLI) && (hasRemoteContainers || hasAnySshVar);
+  const isRemoteSsh = hasSshDirect || hasVscodeIpcPaired;
+  const isWsl = hasNonEmptyEnv(env.WSL_DISTRO_NAME) || hasNonEmptyEnv(env.WSL_INTEROP);
+  return {
+    isRemoteSsh,
+    isWsl,
+    cdpProvisionSupported: !isRemoteSsh && !isWsl,
+    cdpProbeSupported: !isRemoteSsh
+  };
+}
+function validateConversationId(id) {
+  if (typeof id !== "string") return null;
+  if (STANDARD_ID_RE.test(id) || REMOTE_CONTROL_ID_RE.test(id)) {
+    return id;
+  }
+  return null;
+}
+function parseConversationIdInfo(id) {
+  const valid = validateConversationId(id);
+  if (!valid) return null;
+  const rcMatch = REMOTE_CONTROL_ID_RE.exec(valid);
+  if (rcMatch) {
+    return {
+      raw: valid,
+      isRemoteControl: true,
+      device: rcMatch[1],
+      sessionId: rcMatch[2]
+    };
+  }
+  return {
+    raw: valid,
+    isRemoteControl: false
+  };
+}
+
+// src/core/ls-client.ts
+var DEFAULT_TIMEOUT_MS = 1500;
+var DEFAULT_TTL_MS = 1e4;
+var GET_ALL_PLUGINS_PATH = "/exa.language_server_pb.LanguageServerService/GetAllPlugins";
+var pluginsCache = /* @__PURE__ */ new Map();
+function buildCacheKey(workspaceUris) {
+  const sorted = workspaceUris && workspaceUris.length > 0 ? [...workspaceUris].sort() : [];
+  return JSON.stringify(sorted);
+}
+function buildEndpointUrl(rawAddress) {
+  const trimmed = rawAddress.trim().replace(/\/+$/, "");
+  const base = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  return `${base}${GET_ALL_PLUGINS_PATH}`;
+}
+function parsePluginsPayload(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return null;
+  }
+  const record = payload;
+  if (!Array.isArray(record.plugins)) {
+    return null;
+  }
+  const parsed = [];
+  for (const item of record.plugins) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      continue;
+    }
+    const entry = item;
+    if (typeof entry.name !== "string" || entry.name.trim().length === 0) {
+      continue;
+    }
+    const summary = { name: entry.name };
+    if (typeof entry.path === "string") {
+      summary.path = entry.path;
+    }
+    if (typeof entry.enabled === "boolean") {
+      summary.enabled = entry.enabled;
+    }
+    parsed.push(summary);
+  }
+  return parsed;
+}
+function cloneSummaries(plugins) {
+  return plugins.map((plugin) => ({ ...plugin }));
+}
+async function fetchLsPlugins(workspaceUris, opts) {
+  const env = opts?.env ?? process.env;
+  const address = env.ANTIGRAVITY_LS_ADDRESS?.trim();
+  const csrfToken = env.ANTIGRAVITY_CSRF_TOKEN?.trim();
+  if (!address || !csrfToken) {
+    return null;
+  }
+  const now = opts?.now ?? Date.now;
+  const ttlMs = opts?.ttlMs ?? DEFAULT_TTL_MS;
+  const cacheKey = buildCacheKey(workspaceUris);
+  if (ttlMs > 0) {
+    const cached = pluginsCache.get(cacheKey);
+    if (cached && now() - cached.fetchedAt < ttlMs) {
+      return cloneSummaries(cached.plugins);
+    }
+  }
+  const timeoutMs = opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const fetchImpl = opts?.fetchFn ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
+  try {
+    const body = workspaceUris && workspaceUris.length > 0 ? JSON.stringify({ workspaceUris }) : JSON.stringify({});
+    const res = await fetchImpl(buildEndpointUrl(address), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-codeium-csrf-token": csrfToken
+      },
+      body,
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const json = await res.json();
+    const parsed = parsePluginsPayload(json);
+    if (!parsed) {
+      return null;
+    }
+    if (ttlMs > 0) {
+      pluginsCache.set(cacheKey, { fetchedAt: now(), plugins: parsed });
+    }
+    return cloneSummaries(parsed);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// src/core/telemetry.ts
+import { existsSync as existsSync4 } from "node:fs";
+import { open } from "node:fs/promises";
+import { join as join10 } from "node:path";
+var DEFAULT_MAX_TRANSCRIPT_BYTES = 2 * 1024 * 1024;
+var RC_HEAD_PROBE_BYTES = 16 * 1024;
+var METADATA_ID_KEYS = [
+  "conversationId",
+  "rootConversationId",
+  "remoteControlId",
+  "conversation_id",
+  "remote_control_id"
+];
+var METADATA_ID_KEYS_LOWER = new Set(METADATA_ID_KEYS.map((k) => k.toLowerCase()));
+function asNonNegativeNumber(value) {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  return null;
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function recordMatchesExactRcId(obj, expectedRawId) {
+  if (!isRecord(obj)) return false;
+  for (const key of METADATA_ID_KEYS) {
+    if (obj[key] === expectedRawId) {
+      return true;
+    }
+  }
+  for (const nestedKey of ["metadata", "meta"]) {
+    const nested = obj[nestedKey];
+    if (isRecord(nested)) {
+      for (const key of METADATA_ID_KEYS) {
+        if (nested[key] === expectedRawId) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+function extractTurnKey(record, fallbackIndex) {
+  for (const key of ["stepId", "step_id", "turnId", "turn_id"]) {
+    const val = record[key];
+    if (typeof val === "string" && val.length > 0) return `${key}:${val}`;
+    if (typeof val === "number" && Number.isFinite(val)) return `${key}:${val}`;
+  }
+  return `line:${fallbackIndex}`;
+}
+function extractUsageFromObject(raw) {
+  const candidates = [];
+  for (const nestedKey of ["usage", "usageMetadata", "tokenUsage", "usage_json", "token_usage"]) {
+    const nested = raw[nestedKey];
+    if (isRecord(nested)) {
+      candidates.push(nested);
+    } else if (typeof nested === "string" && nested.trim().startsWith("{")) {
+      try {
+        const parsed = JSON.parse(nested);
+        if (isRecord(parsed)) {
+          candidates.push(parsed);
+        }
+      } catch {
+      }
+    }
+  }
+  candidates.push(raw);
+  for (const u of candidates) {
+    const cached = asNonNegativeNumber(u.cachedInputTokens) ?? asNonNegativeNumber(u.cached_input_tokens) ?? asNonNegativeNumber(u.cacheReadInputTokens) ?? asNonNegativeNumber(u.cache_read_input_tokens) ?? asNonNegativeNumber(u.cachedTokens) ?? asNonNegativeNumber(u.cached_tokens);
+    const inclusiveInput = asNonNegativeNumber(u.inputTokens) ?? asNonNegativeNumber(u.input_tokens) ?? asNonNegativeNumber(u.promptTokens) ?? asNonNegativeNumber(u.prompt_tokens);
+    const uncached = asNonNegativeNumber(u.uncachedInputTokens) ?? asNonNegativeNumber(u.uncached_input_tokens);
+    const output = asNonNegativeNumber(u.outputTokens) ?? asNonNegativeNumber(u.output_tokens) ?? asNonNegativeNumber(u.completionTokens) ?? asNonNegativeNumber(u.completion_tokens) ?? 0;
+    let totalInput = null;
+    if (inclusiveInput !== null) {
+      totalInput = inclusiveInput;
+    } else if (uncached !== null) {
+      totalInput = uncached + (cached ?? 0);
+    } else if (cached !== null) {
+      totalInput = cached;
+    }
+    if (totalInput !== null) {
+      return {
+        totalInput,
+        cached,
+        output
+      };
+    }
+  }
+  return null;
+}
+function computeTelemetryFromUsageMap(conversationId, source, turns) {
+  if (turns.size === 0) return null;
+  let currentContextTokens = 0;
+  let cumulativeTokens = 0;
+  let cachedSum = 0;
+  let cachedInputDenominator = 0;
+  let hasCacheInfo = false;
+  for (const turn of turns.values()) {
+    currentContextTokens = turn.totalInput;
+    cumulativeTokens += turn.totalInput + turn.output;
+    if (turn.cached !== null) {
+      hasCacheInfo = true;
+      cachedSum += turn.cached;
+      cachedInputDenominator += turn.totalInput;
+    }
+  }
+  const cacheHitRate = hasCacheInfo && cachedInputDenominator > 0 && cachedSum >= 0 && cachedSum <= cachedInputDenominator ? cachedSum / cachedInputDenominator : null;
+  return {
+    conversationId,
+    source,
+    estimated: false,
+    currentContextTokens,
+    cumulativeTokens,
+    cacheHitRate,
+    turnCount: turns.size
+  };
+}
+function extractTextForEstimation(record) {
+  const parts = [];
+  const collect = (val) => {
+    if (typeof val === "string") {
+      if (val.trim().length > 0) parts.push(val);
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        collect(item);
+      }
+      return;
+    }
+    if (isRecord(val)) {
+      for (const key of ["content", "text", "message", "prompt", "response", "parts"]) {
+        if (key in val) {
+          collect(val[key]);
+        }
+      }
+    }
+  };
+  for (const key of ["content", "text", "message", "prompt", "response", "parts"]) {
+    if (key in record) {
+      collect(record[key]);
+    }
+  }
+  return parts.join("\n");
+}
+async function readExactSlice(fh, offset, length) {
+  const buf = Buffer.allocUnsafe(length);
+  let totalRead = 0;
+  while (totalRead < length) {
+    const { bytesRead } = await fh.read(buf, totalRead, length - totalRead, offset + totalRead);
+    if (bytesRead === 0) break;
+    totalRead += bytesRead;
+  }
+  return totalRead === length ? buf : buf.subarray(0, totalRead);
+}
+async function readTranscriptCandidate(conversationId, filePath, maxBytes, requireRcMatch) {
+  if (!existsSync4(filePath)) return null;
+  let fh;
+  try {
+    fh = await open(filePath, "r");
+    const st = await fh.stat();
+    if (st.size === 0) return null;
+    const limit = Math.max(1, maxBytes);
+    const startOffset = st.size > limit ? st.size - limit : 0;
+    const bytesToRead = st.size - startOffset;
+    const tailBuf = await readExactSlice(fh, startOffset, bytesToRead);
+    const tailText = tailBuf.toString("utf8");
+    const lines = tailText.split(/\r?\n/);
+    if (startOffset > 0 && lines.length > 0) {
+      lines.shift();
+    }
+    const parsedRecords = [];
+    let rcMatched = !requireRcMatch;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (isRecord(parsed)) {
+          parsedRecords.push(parsed);
+          if (!rcMatched && recordMatchesExactRcId(parsed, conversationId)) {
+            rcMatched = true;
+          }
+        }
+      } catch {
+      }
+    }
+    if (!rcMatched && startOffset > 0) {
+      const headLen = Math.min(RC_HEAD_PROBE_BYTES, st.size);
+      const headBuf = await readExactSlice(fh, 0, headLen);
+      const headLines = headBuf.toString("utf8").split(/\r?\n/);
+      if (headLen < st.size && headLines.length > 0) {
+        headLines.pop();
+      }
+      for (const line of headLines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (recordMatchesExactRcId(parsed, conversationId)) {
+            rcMatched = true;
+            break;
+          }
+        } catch {
+        }
+      }
+    }
+    if (!rcMatched) {
+      return null;
+    }
+    const usageByTurn = /* @__PURE__ */ new Map();
+    const textByTurn = /* @__PURE__ */ new Map();
+    for (let i = 0; i < parsedRecords.length; i++) {
+      const rec = parsedRecords[i];
+      const key = extractTurnKey(rec, i);
+      const usage = extractUsageFromObject(rec);
+      if (usage) {
+        usageByTurn.delete(key);
+        usageByTurn.set(key, usage);
+      } else {
+        const text = extractTextForEstimation(rec);
+        if (text.length > 0) {
+          textByTurn.delete(key);
+          textByTurn.set(key, text);
+        }
+      }
+    }
+    if (usageByTurn.size > 0) {
+      return computeTelemetryFromUsageMap(conversationId, "transcript", usageByTurn);
+    }
+    if (textByTurn.size > 0) {
+      let totalEstimated = 0;
+      for (const text of textByTurn.values()) {
+        totalEstimated += estimateTokens(text);
+      }
+      if (totalEstimated > 0) {
+        return {
+          conversationId,
+          source: "transcript",
+          estimated: true,
+          currentContextTokens: totalEstimated,
+          cumulativeTokens: totalEstimated,
+          cacheHitRate: null,
+          turnCount: textByTurn.size
+        };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fh) {
+      try {
+        await fh.close();
+      } catch {
+      }
+    }
+  }
+}
+function escapeSqlIdent(ident) {
+  return ident.replace(/"/g, '""');
+}
+async function readSqliteCandidate(conversationId, dbPath, requireRcMatch) {
+  if (!existsSync4(dbPath)) return null;
+  let sqliteMod;
+  try {
+    sqliteMod = await import("node:sqlite");
+  } catch {
+    return null;
+  }
+  if (typeof sqliteMod.DatabaseSync !== "function") {
+    return null;
+  }
+  let db;
+  try {
+    db = new sqliteMod.DatabaseSync(dbPath, { readOnly: true });
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map((row) => row.name).filter((name) => typeof name === "string" && name.length > 0);
+    if (tables.length === 0) return null;
+    if (requireRcMatch) {
+      let rcMatched = false;
+      for (const table of tables) {
+        const safeTable = escapeSqlIdent(table);
+        const cols = db.prepare(`PRAGMA table_info("${safeTable}")`).all().map((c) => c.name).filter((name) => typeof name === "string");
+        const idCols = cols.filter((c) => METADATA_ID_KEYS_LOWER.has(c.toLowerCase()));
+        for (const col of idCols) {
+          const safeCol = escapeSqlIdent(col);
+          const rows = db.prepare(`SELECT 1 AS hit FROM "${safeTable}" WHERE "${safeCol}" = ? LIMIT 1`).all(conversationId);
+          if (rows.length > 0) {
+            rcMatched = true;
+            break;
+          }
+        }
+        if (rcMatched) break;
+        const jsonCols = cols.filter(
+          (c) => ["metadata", "meta", "data", "payload"].includes(c.toLowerCase())
+        );
+        for (const col of jsonCols) {
+          const safeCol = escapeSqlIdent(col);
+          const rows = db.prepare(`SELECT "${safeCol}" AS val FROM "${safeTable}" LIMIT 500`).all();
+          for (const row of rows) {
+            if (typeof row.val === "string" && row.val.includes(conversationId)) {
+              try {
+                const parsed = JSON.parse(row.val);
+                if (recordMatchesExactRcId(parsed, conversationId)) {
+                  rcMatched = true;
+                  break;
+                }
+              } catch {
+              }
+            }
+          }
+          if (rcMatched) break;
+        }
+        if (rcMatched) break;
+      }
+      if (!rcMatched) {
+        return null;
+      }
+    }
+    const usageColHint = /* @__PURE__ */ new Set([
+      "input_tokens",
+      "inputtokens",
+      "prompt_tokens",
+      "prompttokens",
+      "uncached_input_tokens",
+      "uncachedinputtokens",
+      "cached_input_tokens",
+      "cachedinputtokens",
+      "cache_read_input_tokens",
+      "cachereadinputtokens",
+      "cached_tokens",
+      "cachedtokens",
+      "output_tokens",
+      "outputtokens",
+      "completion_tokens",
+      "completiontokens",
+      "usage",
+      "usage_json",
+      "usagemetadata",
+      "token_usage",
+      "tokenusage"
+    ]);
+    for (const table of tables) {
+      const safeTable = escapeSqlIdent(table);
+      const cols = db.prepare(`PRAGMA table_info("${safeTable}")`).all().map((c) => c.name).filter((name) => typeof name === "string");
+      const hasUsageCol = cols.some((c) => usageColHint.has(c.toLowerCase()));
+      if (!hasUsageCol) continue;
+      const rows = db.prepare(`SELECT * FROM "${safeTable}"`).all();
+      const usageByTurn = /* @__PURE__ */ new Map();
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const usage = extractUsageFromObject(row);
+        if (!usage) continue;
+        const key = extractTurnKey(row, i);
+        usageByTurn.delete(key);
+        usageByTurn.set(key, usage);
+      }
+      if (usageByTurn.size > 0) {
+        return computeTelemetryFromUsageMap(conversationId, "sqlite", usageByTurn);
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+      }
+    }
+  }
+}
+async function readConversationTelemetry(opts) {
+  const validId = validateConversationId(opts.conversationId);
+  const info = parseConversationIdInfo(validId);
+  if (!info) {
+    throw new Error(`Invalid conversationId: ${String(opts.conversationId)}`);
+  }
+  const maxTranscriptBytes = opts.maxTranscriptBytes ?? DEFAULT_MAX_TRANSCRIPT_BYTES;
+  if (!opts.disableSqlite && opts.appDataDir) {
+    const exactDbPath = join10(opts.appDataDir, "conversations", `${info.raw}.db`);
+    const exactSqlite = await readSqliteCandidate(info.raw, exactDbPath, false);
+    if (exactSqlite) return exactSqlite;
+    if (info.isRemoteControl && info.sessionId) {
+      const fallbackDbPath = join10(opts.appDataDir, "conversations", `${info.sessionId}.db`);
+      const fallbackSqlite = await readSqliteCandidate(info.raw, fallbackDbPath, true);
+      if (fallbackSqlite) return fallbackSqlite;
+    }
+  }
+  const exactTranscriptPath = join10(
+    opts.geminiHome,
+    "antigravity",
+    "brain",
+    info.raw,
+    ".system_generated",
+    "logs",
+    "transcript.jsonl"
+  );
+  const exactTranscript = await readTranscriptCandidate(
+    info.raw,
+    exactTranscriptPath,
+    maxTranscriptBytes,
+    false
+  );
+  if (exactTranscript) return exactTranscript;
+  if (info.isRemoteControl && info.sessionId) {
+    const fallbackTranscriptPath = join10(
+      opts.geminiHome,
+      "antigravity",
+      "brain",
+      info.sessionId,
+      ".system_generated",
+      "logs",
+      "transcript.jsonl"
+    );
+    const fallbackTranscript = await readTranscriptCandidate(
+      info.raw,
+      fallbackTranscriptPath,
+      maxTranscriptBytes,
+      true
+    );
+    if (fallbackTranscript) return fallbackTranscript;
+  }
+  return {
+    conversationId: info.raw,
+    source: "unavailable",
+    estimated: false,
+    currentContextTokens: null,
+    cumulativeTokens: null,
+    cacheHitRate: null,
+    turnCount: 0
+  };
 }
 
 // sidecars/panel/src/marketplace-and-commands.ts
@@ -4633,7 +5233,7 @@ async function executeLiftCommand(opts) {
 import {
   closeSync,
   copyFileSync,
-  existsSync as existsSync4,
+  existsSync as existsSync5,
   mkdirSync,
   openSync,
   readFileSync,
@@ -4642,14 +5242,14 @@ import {
   unlinkSync,
   writeFileSync
 } from "node:fs";
-import { basename as basename6, dirname as dirname9, extname, join as join10 } from "node:path";
+import { basename as basename6, dirname as dirname9, extname, join as join11 } from "node:path";
 import { homedir as homedir5 } from "node:os";
 var DEFAULT_DRAFT_TTL_MS = 5 * 60 * 1e3;
 var LOCK_STALE_MS = 1e4;
 var LOCK_MAX_WAIT_MS = 3e3;
 var LOCK_RETRY_MS = 15;
 function getDefaultPolicyStatePath() {
-  return join10(homedir5(), ".lift", "policy-state.json");
+  return join11(homedir5(), ".lift", "policy-state.json");
 }
 function createEmptyPolicyLayer() {
   return { skills: {}, plugins: {}, mcps: {} };
@@ -4706,12 +5306,12 @@ function normalizeStateFile(raw) {
 }
 function backupCorruptFile(statePath) {
   try {
-    if (!existsSync4(statePath)) return;
+    if (!existsSync5(statePath)) return;
     const dir = dirname9(statePath);
     const ext = extname(statePath);
     const stem = basename6(statePath, ext);
     const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
-    const backupPath = join10(dir, `${stem}.corrupt.${stamp}${ext || ".json"}`);
+    const backupPath = join11(dir, `${stem}.corrupt.${stamp}${ext || ".json"}`);
     copyFileSync(statePath, backupPath);
   } catch {
   }
@@ -4769,7 +5369,7 @@ function writePolicyStateAtomic(state, statePath) {
   renameSync(tmpPath, statePath);
 }
 function loadPolicyState(statePath = getDefaultPolicyStatePath()) {
-  if (!existsSync4(statePath)) {
+  if (!existsSync5(statePath)) {
     return createEmptyPolicyState();
   }
   try {
@@ -4913,7 +5513,7 @@ function resetConversationToProjectDefault(state, projectId, conversationId) {
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
-  existsSync as existsSync5,
+  existsSync as existsSync6,
   mkdirSync as mkdirSync2,
   readdirSync as readdirSync2,
   readFileSync as readFileSync2,
@@ -4923,15 +5523,15 @@ import {
   writeFileSync as writeFileSync2
 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import { isAbsolute as isAbsolute4, join as join11, relative as relative2 } from "node:path";
+import { isAbsolute as isAbsolute4, join as join12, relative as relative2 } from "node:path";
 function getDefaultGlobalConfigDir() {
-  return join11(homedir6(), ".gemini", "config");
+  return join12(homedir6(), ".gemini", "config");
 }
 function getDefaultBackupRoot() {
-  return join11(homedir6(), ".lift", "backups");
+  return join12(homedir6(), ".lift", "backups");
 }
 function readMcpServersMap(configPath) {
-  if (!existsSync5(configPath)) return {};
+  if (!existsSync6(configPath)) return {};
   try {
     const parsed = JSON.parse(readFileSync2(configPath, "utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -4945,9 +5545,9 @@ function readMcpServersMap(configPath) {
   }
 }
 function writeMcpServersMap(configPath, servers) {
-  mkdirSync2(join11(configPath, ".."), { recursive: true });
+  mkdirSync2(join12(configPath, ".."), { recursive: true });
   let root = { mcpServers: servers };
-  if (existsSync5(configPath)) {
+  if (existsSync6(configPath)) {
     try {
       const parsed = JSON.parse(readFileSync2(configPath, "utf8"));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -4998,23 +5598,23 @@ function scanLegacyProjectAssets(projectId, projectDir, globalConfigDir = getDef
   if (!projectId || !projectId.trim()) {
     throw new Error("projectId is required");
   }
-  const projectPluginsDir = join11(projectDir, ".agents", "plugins");
-  const globalPluginsDir = join11(globalConfigDir, "plugins");
-  const globalMcpPath = join11(globalConfigDir, "mcp_config.json");
+  const projectPluginsDir = join12(projectDir, ".agents", "plugins");
+  const globalPluginsDir = join12(globalConfigDir, "plugins");
+  const globalMcpPath = join12(globalConfigDir, "mcp_config.json");
   const globalServers = readMcpServersMap(globalMcpPath);
   const plugins = [];
   const mcps = [];
-  if (existsSync5(projectPluginsDir)) {
+  if (existsSync6(projectPluginsDir)) {
     for (const entry of readdirSync2(projectPluginsDir).sort()) {
       if (entry.startsWith(".")) continue;
-      const fullPath = join11(projectPluginsDir, entry);
+      const fullPath = join12(projectPluginsDir, entry);
       try {
         if (!statSync3(fullPath).isDirectory()) continue;
       } catch {
         continue;
       }
       if (entry === "local-mcps") {
-        const localMcpPath = join11(fullPath, "mcp_config.json");
+        const localMcpPath = join12(fullPath, "mcp_config.json");
         const localServers = readMcpServersMap(localMcpPath);
         const tracked = isPathGitTracked(projectDir, localMcpPath);
         for (const [serverName, serverDef] of Object.entries(localServers)) {
@@ -5031,7 +5631,7 @@ function scanLegacyProjectAssets(projectId, projectDir, globalConfigDir = getDef
       plugins.push({
         name: entry,
         path: fullPath,
-        globalConflict: existsSync5(join11(globalPluginsDir, entry)),
+        globalConflict: existsSync6(join12(globalPluginsDir, entry)),
         gitTracked: isPathGitTracked(projectDir, fullPath)
       });
     }
@@ -5049,18 +5649,18 @@ function migrateProjectAssetsToGlobal(projectId, projectDir, opts = {}) {
   const scan = scanLegacyProjectAssets(projectId, projectDir, globalConfigDir);
   const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
   const safeProjId = projectId.replace(/[^A-Za-z0-9._-]/g, "_");
-  const backupPath = join11(backupRoot, `migration-${safeProjId}-${stamp}`);
+  const backupPath = join12(backupRoot, `migration-${safeProjId}-${stamp}`);
   mkdirSync2(backupPath, { recursive: true });
-  const projectPluginsDir = join11(projectDir, ".agents", "plugins");
-  const globalPluginsDir = join11(globalConfigDir, "plugins");
-  const globalMcpPath = join11(globalConfigDir, "mcp_config.json");
-  const hadProjectPluginsDir = existsSync5(projectPluginsDir);
-  const hadGlobalMcpConfig = existsSync5(globalMcpPath);
+  const projectPluginsDir = join12(projectDir, ".agents", "plugins");
+  const globalPluginsDir = join12(globalConfigDir, "plugins");
+  const globalMcpPath = join12(globalConfigDir, "mcp_config.json");
+  const hadProjectPluginsDir = existsSync6(projectPluginsDir);
+  const hadGlobalMcpConfig = existsSync6(globalMcpPath);
   if (hadProjectPluginsDir) {
-    cpSync(projectPluginsDir, join11(backupPath, "project-plugins"), { recursive: true });
+    cpSync(projectPluginsDir, join12(backupPath, "project-plugins"), { recursive: true });
   }
   if (hadGlobalMcpConfig) {
-    cpSync(globalMcpPath, join11(backupPath, "global-mcp_config.json"));
+    cpSync(globalMcpPath, join12(backupPath, "global-mcp_config.json"));
   }
   const movedPlugins = [];
   const movedMcps = [];
@@ -5074,13 +5674,13 @@ function migrateProjectAssetsToGlobal(projectId, projectDir, opts = {}) {
     if (plugin.gitTracked) {
       warnings.push(`Plugin "${plugin.name}" was tracked in Git; review git status after migration.`);
     }
-    const destDir = join11(globalPluginsDir, plugin.name);
+    const destDir = join12(globalPluginsDir, plugin.name);
     if (plugin.globalConflict) {
       if (conflictStrategy === "skip") {
         skippedConflicts.push(`plugin:${plugin.name}`);
         continue;
       }
-      cpSync(destDir, join11(backupPath, "overwritten-global-plugins", plugin.name), { recursive: true });
+      cpSync(destDir, join12(backupPath, "overwritten-global-plugins", plugin.name), { recursive: true });
       overwrittenGlobalPlugins.push(plugin.name);
       rmSync(destDir, { recursive: true, force: true });
     } else {
@@ -5095,8 +5695,8 @@ function migrateProjectAssetsToGlobal(projectId, projectDir, opts = {}) {
     }
   }
   if (scan.mcps.length > 0) {
-    const localMcpsDir = join11(projectPluginsDir, "local-mcps");
-    const localMcpPath = join11(localMcpsDir, "mcp_config.json");
+    const localMcpsDir = join12(projectPluginsDir, "local-mcps");
+    const localMcpPath = join12(localMcpsDir, "mcp_config.json");
     const localServers = readMcpServersMap(localMcpPath);
     const globalServers = readMcpServersMap(globalMcpPath);
     const remainingLocal = {};
@@ -5135,7 +5735,7 @@ function migrateProjectAssetsToGlobal(projectId, projectDir, opts = {}) {
     addedGlobalPlugins,
     overwrittenGlobalPlugins
   };
-  writeFileSync2(join11(backupPath, "rollback-manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+  writeFileSync2(join12(backupPath, "rollback-manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
   if (movedPlugins.length > 0 || movedMcps.length > 0) {
     const syntheticConv = `__migration_${Date.now()}`;
     updatePolicyState((state) => {
@@ -5153,37 +5753,37 @@ function migrateProjectAssetsToGlobal(projectId, projectDir, opts = {}) {
   return { backupPath, movedPlugins, movedMcps, skippedConflicts, warnings, errors };
 }
 function rollbackMigration(backupPath) {
-  const manifestPath = join11(backupPath, "rollback-manifest.json");
-  if (!existsSync5(manifestPath)) {
+  const manifestPath = join12(backupPath, "rollback-manifest.json");
+  if (!existsSync6(manifestPath)) {
     return { restored: false, errors: [`Missing rollback manifest: ${manifestPath}`] };
   }
   const errors = [];
   const manifest = JSON.parse(readFileSync2(manifestPath, "utf8"));
-  const projectPluginsDir = join11(manifest.projectDir, ".agents", "plugins");
-  const globalPluginsDir = join11(manifest.globalConfigDir, "plugins");
-  const globalMcpPath = join11(manifest.globalConfigDir, "mcp_config.json");
+  const projectPluginsDir = join12(manifest.projectDir, ".agents", "plugins");
+  const globalPluginsDir = join12(manifest.globalConfigDir, "plugins");
+  const globalMcpPath = join12(manifest.globalConfigDir, "mcp_config.json");
   try {
     for (const name of manifest.addedGlobalPlugins) {
-      rmSync(join11(globalPluginsDir, name), { recursive: true, force: true });
+      rmSync(join12(globalPluginsDir, name), { recursive: true, force: true });
     }
     for (const name of manifest.overwrittenGlobalPlugins) {
-      const saved = join11(backupPath, "overwritten-global-plugins", name);
-      if (existsSync5(saved)) {
-        const dest = join11(globalPluginsDir, name);
+      const saved = join12(backupPath, "overwritten-global-plugins", name);
+      if (existsSync6(saved)) {
+        const dest = join12(globalPluginsDir, name);
         rmSync(dest, { recursive: true, force: true });
         cpSync(saved, dest, { recursive: true });
       }
     }
-    const savedGlobalMcp = join11(backupPath, "global-mcp_config.json");
-    if (manifest.hadGlobalMcpConfig && existsSync5(savedGlobalMcp)) {
+    const savedGlobalMcp = join12(backupPath, "global-mcp_config.json");
+    if (manifest.hadGlobalMcpConfig && existsSync6(savedGlobalMcp)) {
       cpSync(savedGlobalMcp, globalMcpPath);
-    } else if (!manifest.hadGlobalMcpConfig && existsSync5(globalMcpPath)) {
+    } else if (!manifest.hadGlobalMcpConfig && existsSync6(globalMcpPath)) {
       rmSync(globalMcpPath, { force: true });
     }
-    const savedProjPlugins = join11(backupPath, "project-plugins");
+    const savedProjPlugins = join12(backupPath, "project-plugins");
     rmSync(projectPluginsDir, { recursive: true, force: true });
-    if (manifest.hadProjectPluginsDir && existsSync5(savedProjPlugins)) {
-      mkdirSync2(join11(manifest.projectDir, ".agents"), { recursive: true });
+    if (manifest.hadProjectPluginsDir && existsSync6(savedProjPlugins)) {
+      mkdirSync2(join12(manifest.projectDir, ".agents"), { recursive: true });
       cpSync(savedProjPlugins, projectPluginsDir, { recursive: true });
     }
   } catch (err) {
@@ -5195,26 +5795,26 @@ function rollbackMigration(backupPath) {
 // src/cdp/topbar-bridge.ts
 import { readFile as readFile9 } from "node:fs/promises";
 import { homedir as homedir7 } from "node:os";
-import { join as join12 } from "node:path";
+import { join as join13 } from "node:path";
 function getDefaultElectronUserDataDirs(platform = process.platform, home = homedir7(), env = process.env) {
   if (platform === "win32") {
-    const appData = env.APPDATA || join12(home, "AppData", "Roaming");
-    const localAppData = env.LOCALAPPDATA || join12(home, "AppData", "Local");
+    const appData = env.APPDATA || join13(home, "AppData", "Roaming");
+    const localAppData = env.LOCALAPPDATA || join13(home, "AppData", "Local");
     return [
-      join12(appData, "Antigravity"),
-      join12(localAppData, "Antigravity"),
-      join12(appData, "Antigravity IDE")
+      join13(appData, "Antigravity"),
+      join13(localAppData, "Antigravity"),
+      join13(appData, "Antigravity IDE")
     ];
   }
   if (platform === "darwin") {
     return [
-      join12(home, "Library", "Application Support", "Antigravity"),
-      join12(home, "Library", "Application Support", "Antigravity IDE")
+      join13(home, "Library", "Application Support", "Antigravity"),
+      join13(home, "Library", "Application Support", "Antigravity IDE")
     ];
   }
   return [
-    join12(home, ".config", "Antigravity"),
-    join12(home, ".config", "Antigravity IDE")
+    join13(home, ".config", "Antigravity"),
+    join13(home, ".config", "Antigravity IDE")
   ];
 }
 async function discoverDevToolsActivePorts(userDataDirs) {
@@ -5223,7 +5823,7 @@ async function discoverDevToolsActivePorts(userDataDirs) {
   const seen = /* @__PURE__ */ new Set();
   for (const dir of dirs) {
     try {
-      const raw = await readFile9(join12(dir, "DevToolsActivePort"), "utf8");
+      const raw = await readFile9(join13(dir, "DevToolsActivePort"), "utf8");
       const firstLine = raw.split(/\r?\n/)[0]?.trim() ?? "";
       const port = Number.parseInt(firstLine, 10);
       if (Number.isFinite(port) && port >= 1 && port <= 65535 && !seen.has(port)) {
@@ -5652,10 +6252,10 @@ var TopbarBridge = class {
 
 // src/cdp/provision.ts
 import { execFile as execFile5 } from "node:child_process";
-import { existsSync as existsSync6 } from "node:fs";
+import { existsSync as existsSync7 } from "node:fs";
 import { readFile as readFile10, writeFile as writeFile9 } from "node:fs/promises";
 import { homedir as homedir8 } from "node:os";
-import { join as join13 } from "node:path";
+import { join as join14 } from "node:path";
 import { promisify as promisify3 } from "node:util";
 var execFileAsync3 = promisify3(execFile5);
 var CDP_DYNAMIC_PORT_FLAGS = "--remote-debugging-port=0 --remote-allow-origins=http://127.0.0.1";
@@ -5705,10 +6305,10 @@ function patchLaunchArguments(existingArgs, enable) {
 }
 async function provisionWindowsShortcuts(enable, home, appData) {
   const dirs = [
-    join13(appData, "Microsoft", "Windows", "Start Menu", "Programs"),
-    join13(home, "Desktop"),
-    join13(appData, "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar")
-  ].filter((d) => existsSync6(d));
+    join14(appData, "Microsoft", "Windows", "Start Menu", "Programs"),
+    join14(home, "Desktop"),
+    join14(appData, "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar")
+  ].filter((d) => existsSync7(d));
   if (dirs.length === 0) return [];
   const dirsJson = JSON.stringify(dirs);
   const psScript = `
@@ -5754,15 +6354,15 @@ async function provisionCdpLaunch(opts) {
   const action = opts.enable ? "enable" : "disable";
   const platform = opts.platform ?? process.platform;
   const home = opts.homeDir ?? homedir8();
-  const appData = opts.appDataDir ?? process.env.APPDATA ?? join13(home, "AppData", "Roaming");
+  const appData = opts.appDataDir ?? process.env.APPDATA ?? join14(home, "AppData", "Roaming");
   const updatedTargets = [];
   if (platform === "win32") {
     const shortcuts = await provisionWindowsShortcuts(opts.enable, home, appData);
     updatedTargets.push(...shortcuts);
   }
-  const ideDir = join13(home, ".antigravity-ide");
-  if (existsSync6(ideDir)) {
-    const argvPath = join13(ideDir, "argv.json");
+  const ideDir = join14(home, ".antigravity-ide");
+  if (existsSync7(ideDir)) {
+    const argvPath = join14(ideDir, "argv.json");
     let raw = "{}";
     try {
       raw = await readFile10(argvPath, "utf8");
@@ -5776,8 +6376,8 @@ async function provisionCdpLaunch(opts) {
     }
   }
   if (platform === "linux") {
-    const desktopPath = join13(home, ".local", "share", "applications", "antigravity.desktop");
-    if (existsSync6(desktopPath)) {
+    const desktopPath = join14(home, ".local", "share", "applications", "antigravity.desktop");
+    if (existsSync7(desktopPath)) {
       const raw = await readFile10(desktopPath, "utf8");
       const updated = raw.replace(/^(Exec=)(.+)$/m, (_m, prefix, cmd) => {
         const patched = patchLaunchArguments(cmd, opts.enable);
@@ -5861,7 +6461,112 @@ async function syncTopbarBridge(settings) {
   await bridge.start();
   return bridge.getStatus();
 }
-var PROTECTED_API_PREFIXES = ["/api/switcher/", "/api/migration/", "/api/cdp/"];
+var PROTECTED_API_PREFIXES = [
+  "/api/switcher/",
+  "/api/migration/",
+  "/api/cdp/",
+  "/api/command/run",
+  "/api/telemetry/conversation"
+];
+var mutationCounter = 0;
+var READ_ONLY_ROUTES = /* @__PURE__ */ new Set([
+  "/api/init",
+  "/api/projects/rescan",
+  "/api/settings/get",
+  "/api/history/list",
+  "/api/update/check",
+  "/api/resources",
+  "/api/skills/content",
+  "/api/marketplace/search",
+  "/api/switcher/state",
+  "/api/migration/scan",
+  "/api/cdp/status",
+  "/api/cdp/guide",
+  "/api/telemetry/conversation",
+  "/api/revision"
+]);
+async function statFingerprint(targetPath) {
+  try {
+    const st = await stat7(targetPath);
+    return `${targetPath}:${Math.trunc(st.mtimeMs)}:${st.size}`;
+  } catch {
+    return `${targetPath}:missing`;
+  }
+}
+async function dirFingerprint(dirPath, keyFiles = []) {
+  const parts = [await statFingerprint(dirPath)];
+  try {
+    const entries = await readdir5(dirPath, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const childPath = join15(dirPath, entry.name);
+      parts.push(await statFingerprint(childPath));
+      if (entry.isDirectory() && keyFiles.length > 0) {
+        for (const kf of keyFiles) {
+          parts.push(await statFingerprint(join15(childPath, kf)));
+        }
+      }
+    }
+  } catch {
+  }
+  return parts.join("|");
+}
+async function computeBackendRevision(pathsArg, projectDir) {
+  const p = pathsArg ?? getEnvPaths();
+  const fileTargets = [
+    join15(p.liftHome, "policy-state.json"),
+    join15(p.liftHome, "settings.json"),
+    p.mcpConfigPath,
+    join15(p.geminiHome, "config", "mcp_config.json"),
+    join15(p.geminiHome, "config", "config.json")
+  ];
+  const dirTargets = [
+    { dir: join15(p.geminiHome, "config", "skills"), keyFiles: ["SKILL.md"] },
+    { dir: join15(p.geminiHome, "config", "disabled-skills"), keyFiles: ["SKILL.md"] },
+    { dir: join15(p.geminiHome, "config", "plugins"), keyFiles: ["plugin.json", "mcp_config.json"] },
+    { dir: join15(p.geminiHome, "config", "projects") },
+    { dir: join15(p.liftHome, "disabled", "plugins") },
+    { dir: join15(p.liftHome, "disabled", "mcps") }
+  ];
+  if (projectDir && projectDir !== "global") {
+    const resolvedProj = resolve9(projectDir);
+    dirTargets.push(
+      { dir: join15(resolvedProj, ".agents", "skills"), keyFiles: ["SKILL.md"] },
+      { dir: join15(resolvedProj, ".agents", "plugins"), keyFiles: ["plugin.json", "mcp_config.json"] },
+      { dir: join15(resolvedProj, ".agents", "disabled-skills"), keyFiles: ["SKILL.md"] }
+    );
+    fileTargets.push(join15(resolvedProj, ".agents", "plugins", "local-mcps", "mcp_config.json"));
+  }
+  const [fileParts, dirParts] = await Promise.all([
+    Promise.all(fileTargets.map((f) => statFingerprint(f))),
+    Promise.all(dirTargets.map((d) => dirFingerprint(d.dir, d.keyFiles)))
+  ]);
+  const hash = createHash("sha256");
+  hash.update(`m:${mutationCounter}
+`);
+  for (const fp of fileParts) hash.update(`${fp}
+`);
+  for (const dp of dirParts) hash.update(`${dp}
+`);
+  return hash.digest("hex").slice(0, 16);
+}
+function resolveSwitcherMutationConversationId(payload, caller) {
+  const targetMode = typeof payload.targetMode === "string" ? payload.targetMode : void 0;
+  const hasPayloadConv = typeof payload.conversationId === "string" && payload.conversationId.trim().length > 0;
+  const wantsConversation = targetMode === "conversation" || targetMode !== "projectDefault" && hasPayloadConv;
+  if (!wantsConversation) {
+    return { ok: true, conversationId: null };
+  }
+  const trustedConv = caller?.trustedConversationId ? validateConversationId(caller.trustedConversationId.trim()) : null;
+  if (!trustedConv) {
+    return {
+      ok: false,
+      status: 403,
+      error: "Per-conversation override requires a host-verified conversationId"
+    };
+  }
+  return { ok: true, conversationId: trustedConv };
+}
 function validateLocalRequestAuth(pathname, headers, expectedToken) {
   if (!PROTECTED_API_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
     return { ok: true };
@@ -5897,7 +6602,7 @@ function inferTransport3(raw) {
   return "stdio";
 }
 async function listProfiles(liftHome) {
-  const profilesDir = join14(liftHome, "profiles");
+  const profilesDir = join15(liftHome, "profiles");
   let entries;
   try {
     entries = await readdir5(profilesDir);
@@ -5926,8 +6631,8 @@ async function scanDisabledSkillsDir(dir, scope) {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     if (entry.name === "global" || entry.name === "projects") continue;
-    const skillPath = join14(dir, entry.name);
-    const skillMdPath = join14(skillPath, "SKILL.md");
+    const skillPath = join15(dir, entry.name);
+    const skillMdPath = join15(skillPath, "SKILL.md");
     let hasSkillMd = false;
     let description;
     let disableModelInvocation = false;
@@ -5986,7 +6691,7 @@ async function listDisabledSkills(liftHome, projectDir, geminiHome) {
   return result;
 }
 async function listDisabledMcps(liftHome) {
-  const stashRoot = join14(liftHome, "disabled", "mcps");
+  const stashRoot = join15(liftHome, "disabled", "mcps");
   let entries;
   try {
     entries = await readdir5(stashRoot);
@@ -5997,7 +6702,7 @@ async function listDisabledMcps(liftHome) {
   for (const entry of entries.sort()) {
     if (!entry.endsWith(".json")) continue;
     try {
-      const raw = await readFile11(join14(stashRoot, entry), "utf8");
+      const raw = await readFile11(join15(stashRoot, entry), "utf8");
       const parsed = JSON.parse(raw);
       const name = parsed.name ?? entry.slice(0, -".json".length);
       const server = parsed.server ?? parsed;
@@ -6008,10 +6713,10 @@ async function listDisabledMcps(liftHome) {
   return results;
 }
 async function ensureLocalMcpsPluginConfig(projectDir) {
-  const pluginDir = join14(resolve9(projectDir), ".agents", "plugins", "local-mcps");
+  const pluginDir = join15(resolve9(projectDir), ".agents", "plugins", "local-mcps");
   await mkdir8(pluginDir, { recursive: true });
-  const pluginJsonPath = join14(pluginDir, "plugin.json");
-  if (!existsSync7(pluginJsonPath)) {
+  const pluginJsonPath = join15(pluginDir, "plugin.json");
+  if (!existsSync8(pluginJsonPath)) {
     await writeFile10(
       pluginJsonPath,
       `${JSON.stringify({ name: "local-mcps", displayName: "Local MCPs", version: "1.0.0" }, null, 2)}
@@ -6019,13 +6724,13 @@ async function ensureLocalMcpsPluginConfig(projectDir) {
       "utf8"
     );
   }
-  return join14(pluginDir, "mcp_config.json");
+  return join15(pluginDir, "mcp_config.json");
 }
 function getEnvPaths() {
   const liftHome = getLiftHome(process.env.LIFT_HOME);
-  const geminiHome = process.env.GEMINI_HOME?.trim() || join14(homedir9(), ".gemini");
-  const agentsHome = join14(homedir9(), ".agents");
-  const mcpConfigPath = process.env.LIFT_MCP_CONFIG?.trim() || join14(geminiHome, "config", "mcp_config.json");
+  const geminiHome = process.env.GEMINI_HOME?.trim() || join15(homedir9(), ".gemini");
+  const agentsHome = join15(homedir9(), ".agents");
+  const mcpConfigPath = process.env.LIFT_MCP_CONFIG?.trim() || join15(geminiHome, "config", "mcp_config.json");
   const pluginsRoot = process.env.LIFT_PLUGINS_ROOT?.trim() || DEFAULT_PLUGINS_ROOT;
   const builtinSkillsRoot = DEFAULT_BUILTIN_SKILLS_ROOT;
   return {
@@ -6048,7 +6753,7 @@ function resolvePluginRepoRoot() {
     process.cwd()
   ];
   for (const candidate of candidates) {
-    if (existsSync7(join14(candidate, "plugin.json"))) {
+    if (existsSync8(join15(candidate, "plugin.json"))) {
       return candidate;
     }
   }
@@ -6064,7 +6769,7 @@ function isSafeProjectCwd(candidate) {
   if (resolved === repoRoot || resolved.startsWith(`${repoRoot}/sidecars`)) {
     return false;
   }
-  return existsSync7(join14(resolved, ".git")) || existsSync7(join14(resolved, ".antigravity")) || existsSync7(join14(resolved, ".agents")) || existsSync7(join14(resolved, ".agent")) || existsSync7(join14(resolved, ".gemini")) || existsSync7(join14(resolved, ".mcp.json"));
+  return existsSync8(join15(resolved, ".git")) || existsSync8(join15(resolved, ".antigravity")) || existsSync8(join15(resolved, ".agents")) || existsSync8(join15(resolved, ".agent")) || existsSync8(join15(resolved, ".gemini")) || existsSync8(join15(resolved, ".mcp.json"));
 }
 function normalizeWorkspaceEntries(rawList) {
   if (!Array.isArray(rawList)) return [];
@@ -6094,7 +6799,7 @@ function parseWorkspaceHints(payload) {
 }
 async function extractSkillVersion(skillPath) {
   try {
-    const mdPath = skillPath.endsWith(".md") ? skillPath : join14(skillPath, "SKILL.md");
+    const mdPath = skillPath.endsWith(".md") ? skillPath : join15(skillPath, "SKILL.md");
     const content = await readFile11(mdPath, "utf8");
     const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     if (!fmMatch) return void 0;
@@ -6180,7 +6885,7 @@ async function computeScopeSummary(paths, projectDirs, includeGlobal) {
     }
   };
   for (const plugin of activePlugins) {
-    addMcpPath(join14(plugin.path, "mcp_config.json"));
+    addMcpPath(join15(plugin.path, "mcp_config.json"));
   }
   if (includeGlobal) {
     for (const p of resolveMcpConfigPaths(paths.geminiHome, void 0, process.env.LIFT_MCP_CONFIG)) {
@@ -6248,7 +6953,7 @@ async function enrichProjectsWithSummaries(paths, projects) {
   const folderSet = /* @__PURE__ */ new Set();
   for (const p of projects) {
     for (const dir of p.paths) {
-      if (dir && existsSync7(dir)) folderSet.add(dir);
+      if (dir && existsSync8(dir)) folderSet.add(dir);
     }
   }
   const folderEntries = await Promise.all(
@@ -6259,7 +6964,7 @@ async function enrichProjectsWithSummaries(paths, projects) {
     computeScopeSummary(paths, [], true),
     Promise.all(
       projects.map(async (p) => {
-        const existingDirs = p.paths.filter((d) => d && existsSync7(d));
+        const existingDirs = p.paths.filter((d) => d && existsSync8(d));
         const summary = existingDirs.length > 0 ? await computeScopeSummary(paths, existingDirs, true) : await computeScopeSummary(paths, [], true);
         const folderSummaries = {};
         for (const dir of p.paths) {
@@ -6280,30 +6985,41 @@ async function syncRecordedFolders(liftHome, workspaceHints, projects) {
   const recentEntries = await readAntigravityRecentProjectEntries().catch(() => []);
   const allPaths = /* @__PURE__ */ new Set();
   for (const ws of workspaceHints) {
-    if (ws && existsSync7(ws)) allPaths.add(ws);
+    if (ws && existsSync8(ws)) allPaths.add(ws);
   }
   for (const p of projects) {
     for (const dir of p.paths) {
-      if (dir && existsSync7(dir)) allPaths.add(dir);
+      if (dir && existsSync8(dir)) allPaths.add(dir);
     }
   }
   for (const r of recentEntries) {
-    if (r.path && existsSync7(r.path)) allPaths.add(r.path);
+    if (r.path && existsSync8(r.path)) allPaths.add(r.path);
   }
   if (allPaths.size > 0) {
     await recordHistoryFolders(liftHome, Array.from(allPaths)).catch(() => {
     });
   }
 }
-async function dispatchApi(pathname, payload = {}, acceptLanguage) {
+async function dispatchApi(pathname, payload = {}, acceptLanguage, caller) {
+  const res = await dispatchApiInner(pathname, payload, acceptLanguage, caller);
+  if (res.status >= 200 && res.status < 300 && !READ_ONLY_ROUTES.has(pathname)) {
+    mutationCounter += 1;
+  }
+  return res;
+}
+async function dispatchApiInner(pathname, payload = {}, acceptLanguage, caller) {
   const paths = getEnvPaths();
   try {
     switch (pathname) {
       case "/api/init": {
         const workspaceHints = parseWorkspaceHints(payload);
         const hasHostWorkspace = payload?.hasHostWorkspace === true;
-        let settings = await readLiftSettings(paths.liftHome);
         const repoDir = resolvePluginRepoRoot();
+        await recoverInterruptedPluginUpdate(repoDir).catch(() => {
+        });
+        const runtimeEnvironment = detectRuntimeEnvironment();
+        const hostConversationId = caller?.trustedConversationId ? validateConversationId(caller.trustedConversationId.trim()) : null;
+        let settings = await readLiftSettings(paths.liftHome);
         let autoUpdateResult = null;
         if (isWeeklyUpdateDue(settings)) {
           autoUpdateResult = await applyPluginUpdate({ repoDir, liftHome: paths.liftHome });
@@ -6320,7 +7036,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         ]);
         await syncRecordedFolders(paths.liftHome, workspaceHints, rawProjects);
         const { projects, globalSummary } = await enrichProjectsWithSummaries(paths, rawProjects);
-        if (settings.cdpEnabled) {
+        if (settings.cdpEnabled && runtimeEnvironment.cdpProbeSupported) {
           void syncTopbarBridge(settings).catch(() => {
           });
         }
@@ -6338,7 +7054,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             settings,
             hostAppearance,
             version,
-            autoUpdateResult
+            autoUpdateResult,
+            runtimeEnvironment,
+            ...hostConversationId ? { hostConversationId } : {}
           }
         };
       }
@@ -6459,10 +7177,10 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         );
         const globalMcpSet = new Set(Object.keys(globalMcps));
         for (const gp of globalPlugins) {
-          const gpMcps = await readMcpConfig(join14(gp.path, "mcp_config.json")).catch(() => ({}));
+          const gpMcps = await readMcpConfig(join15(gp.path, "mcp_config.json")).catch(() => ({}));
           for (const k of Object.keys(gpMcps)) globalMcpSet.add(k);
         }
-        const incomingPluginRoot = join14(mounted.folderPath, ".agents", "plugins");
+        const incomingPluginRoot = join15(mounted.folderPath, ".agents", "plugins");
         const incomingPlugins = await scanPluginsFromRoots([incomingPluginRoot]);
         const incomingAllSkills = await listAllCallableSkills({
           projectDir: mounted.folderPath,
@@ -6478,7 +7196,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         );
         const incomingMcpEntries = [];
         for (const ip of incomingPlugins) {
-          const cfgPath = join14(ip.path, "mcp_config.json");
+          const cfgPath = join15(ip.path, "mcp_config.json");
           const mcpsInPlugin = await readMcpConfig(cfgPath).catch(() => ({}));
           for (const mcpName of Object.keys(mcpsInPlugin)) {
             incomingMcpEntries.push({ name: mcpName, configPath: cfgPath, pluginName: ip.name });
@@ -6523,7 +7241,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
               pluginPath: plugin.path,
               liftHome: paths.liftHome,
               enable: false,
-              defaultTargetRoot: join14(paths.geminiHome, "config", "plugins")
+              defaultTargetRoot: join15(paths.geminiHome, "config", "plugins")
             });
             disabledIncomingKeys.add(`plugin:${plugin.name}`);
             const newerInFolder = Boolean(plugin.version) && compareVersions(plugin.version, globalMatch.version) > 0;
@@ -6554,11 +7272,11 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           }
         }
         const otherFolders = mounted.paths.filter(
-          (p) => normalizePath(p) !== normalizePath(mounted.folderPath) && existsSync7(p)
+          (p) => normalizePath(p) !== normalizePath(mounted.folderPath) && existsSync8(p)
         );
         const folderConflicts = [];
         for (const otherDir of otherFolders) {
-          const otherPluginRoot = join14(otherDir, ".agents", "plugins");
+          const otherPluginRoot = join15(otherDir, ".agents", "plugins");
           const otherPlugins = await scanPluginsFromRoots([otherPluginRoot]);
           const otherAllSkills = await listAllCallableSkills({
             projectDir: otherDir,
@@ -6576,7 +7294,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           const otherPluginMap = new Map(otherPlugins.map((p) => [p.name, p]));
           const otherMcpMap = /* @__PURE__ */ new Map();
           for (const op of otherPlugins) {
-            const cfgPath = join14(op.path, "mcp_config.json");
+            const cfgPath = join15(op.path, "mcp_config.json");
             const mcpsInPlugin = await readMcpConfig(cfgPath).catch(() => ({}));
             for (const mcpName of Object.keys(mcpsInPlugin)) {
               otherMcpMap.set(mcpName, cfgPath);
@@ -6702,7 +7420,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         };
         const replaceGlobalDirSafely = async (globalDir, moveFn) => {
           const backupDir = `${globalDir}.bak-${process.pid}-${Date.now()}`;
-          const hadGlobal = existsSync7(globalDir);
+          const hadGlobal = existsSync8(globalDir);
           if (hadGlobal) {
             await rename7(globalDir, backupDir);
           }
@@ -6712,7 +7430,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
               await rm5(backupDir, { recursive: true, force: true });
             }
           } catch (err) {
-            if (hadGlobal && existsSync7(backupDir) && !existsSync7(globalDir)) {
+            if (hadGlobal && existsSync8(backupDir) && !existsSync8(globalDir)) {
               await rename7(backupDir, globalDir).catch(() => {
               });
             }
@@ -6730,7 +7448,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           }
           if (kind === "skill") {
             const safeName = validateSkillName(name);
-            const activeRoot = join14(resolvedFolder, ".agents", "skills");
+            const activeRoot = join15(resolvedFolder, ".agents", "skills");
             await toggleSkill({
               name: safeName,
               activeRoot,
@@ -6740,40 +7458,40 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
               projectDir: resolvedFolder,
               geminiHome: paths.geminiHome
             });
-            const sourcePath = join14(activeRoot, safeName);
-            if (!existsSync7(sourcePath)) {
+            const sourcePath = join15(activeRoot, safeName);
+            if (!existsSync8(sourcePath)) {
               return { status: 404, body: { error: `Skill not found at ${sourcePath}` } };
             }
-            const globalSkillDir = join14(paths.geminiHome, "config", "skills", safeName);
+            const globalSkillDir = join15(paths.geminiHome, "config", "skills", safeName);
             await replaceGlobalDirSafely(
               globalSkillDir,
               () => moveSkill({
                 name: safeName,
                 sourcePath,
-                targetRoot: join14(paths.geminiHome, "config", "skills")
+                targetRoot: join15(paths.geminiHome, "config", "skills")
               })
             );
           } else if (kind === "plugin") {
             const safeName = validateSafeDirName(name, "plugin");
-            const activeRoot = join14(resolvedFolder, ".agents", "plugins");
-            const pluginPath = join14(activeRoot, safeName);
+            const activeRoot = join15(resolvedFolder, ".agents", "plugins");
+            const pluginPath = join15(activeRoot, safeName);
             await togglePlugin({
               name: safeName,
               pluginPath,
               liftHome: paths.liftHome,
               enable: true,
-              defaultTargetRoot: join14(paths.geminiHome, "config", "plugins")
+              defaultTargetRoot: join15(paths.geminiHome, "config", "plugins")
             });
-            if (!existsSync7(pluginPath)) {
+            if (!existsSync8(pluginPath)) {
               return { status: 404, body: { error: `Plugin not found at ${pluginPath}` } };
             }
-            const globalPluginDir = join14(paths.geminiHome, "config", "plugins", safeName);
+            const globalPluginDir = join15(paths.geminiHome, "config", "plugins", safeName);
             await replaceGlobalDirSafely(
               globalPluginDir,
               () => movePlugin({
                 name: safeName,
                 sourcePath: pluginPath,
-                targetRoot: join14(paths.geminiHome, "config", "plugins")
+                targetRoot: join15(paths.geminiHome, "config", "plugins")
               })
             );
           } else {
@@ -6790,7 +7508,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           }
           if (kind === "skill") {
             const safeName = validateSkillName(name);
-            const skillsRoot = join14(resolvedLoserFolder, ".agents", "skills");
+            const skillsRoot = join15(resolvedLoserFolder, ".agents", "skills");
             await toggleSkill({
               name: safeName,
               activeRoot: skillsRoot,
@@ -6802,13 +7520,13 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             });
           } else if (kind === "plugin") {
             const safeName = validateSafeDirName(name, "plugin");
-            const pluginPath = join14(resolvedLoserFolder, ".agents", "plugins", safeName);
+            const pluginPath = join15(resolvedLoserFolder, ".agents", "plugins", safeName);
             await togglePlugin({
               name: safeName,
               pluginPath,
               liftHome: paths.liftHome,
               enable: false,
-              defaultTargetRoot: join14(paths.geminiHome, "config", "plugins")
+              defaultTargetRoot: join15(paths.geminiHome, "config", "plugins")
             });
           } else if (kind === "mcp" && loser.configPath) {
             const pluginsRoot = resolve9(resolvedLoserFolder, ".agents", "plugins");
@@ -7104,7 +7822,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         };
         const pluginMcpConfigMap = /* @__PURE__ */ new Map();
         for (const plugin of activePlugins) {
-          const pluginMcpPath = join14(plugin.path, "mcp_config.json");
+          const pluginMcpPath = join15(plugin.path, "mcp_config.json");
           pluginMcpConfigMap.set(normalizePath(pluginMcpPath), plugin.name);
           addMcpPath(pluginMcpPath);
         }
@@ -7176,7 +7894,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             const agLabel = agEntries.find((e) => e.path === projectDir)?.label;
             const customName = matchedCfg?.name || saved?.customName?.trim() || void 0;
             const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || void 0;
-            const existingDirs = projectDirs.filter((d) => existsSync7(d));
+            const existingDirs = projectDirs.filter((d) => existsSync8(d));
             const baseInfo = existingDirs.length > 0 ? await inspectProjectConfig(existingDirs[0], "workspace", {
               customName,
               antigravityLabel: agLabel,
@@ -7245,7 +7963,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           combinedSkills.map(async (s) => {
             if (!s.hasSkillMd || !s.path) return s;
             try {
-              const mdPath = s.path.endsWith(".md") ? s.path : join14(s.path, "SKILL.md");
+              const mdPath = s.path.endsWith(".md") ? s.path : join15(s.path, "SKILL.md");
               const content = await readFile11(mdPath, "utf8");
               return { ...s, expandedTokens: estimateTokens(content) };
             } catch {
@@ -7356,14 +8074,26 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             ...associatedSkills.length > 0 ? { associatedSkills } : {}
           };
         }).sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
-        const [globalDisabledPlugins, worktreeInfo] = await Promise.all([
+        const lsWorkspaceUris = projectDirs.length > 0 ? projectDirs.map((d) => pathToFileURL2(d).href) : void 0;
+        const [globalDisabledPlugins, worktreeInfo, lsPlugins] = await Promise.all([
           readGlobalConfigDisabledPlugins(paths.geminiHome),
-          projectDir && existsSync7(projectDir) ? detectGitWorktree(projectDir) : Promise.resolve(void 0)
+          projectDir && existsSync8(projectDir) ? detectGitWorktree(projectDir) : Promise.resolve(void 0),
+          fetchLsPlugins(lsWorkspaceUris).catch(() => null)
         ]);
+        const lsVerifiedNames = /* @__PURE__ */ new Set();
+        const lsVerifiedPaths = /* @__PURE__ */ new Set();
+        if (lsPlugins) {
+          for (const lp of lsPlugins) {
+            if (lp.enabled === false) continue;
+            lsVerifiedNames.add(lp.name);
+            if (lp.path) lsVerifiedPaths.add(normalizePath(lp.path));
+          }
+        }
         const enrichedProjectInfo = projectInfo && worktreeInfo?.isWorktree ? { ...projectInfo, worktreeInfo } : projectInfo;
         const plugins = rawPlugins.filter((p) => p.name !== "local-mcps").map((p) => {
           const blockedByGlobalConfig = globalDisabledPlugins.has(p.name);
           const isEffectivelyDisabled = p.enabled === false || p.scope !== "project" && blockedByGlobalConfig;
+          const isLsVerified = lsPlugins !== null && !isEffectivelyDisabled && (lsVerifiedNames.has(p.name) || lsVerifiedPaths.has(normalizePath(p.path)));
           const associatedSkills = skills.filter((s) => s.pluginName === p.name).map(toAssociatedSummary);
           if (isEffectivelyDisabled) {
             return {
@@ -7386,7 +8116,8 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             budgetPercent: toPct(estimatedTokens),
             bundledMcpCount: bundledMcps.length,
             associatedSkills,
-            ...blockedByGlobalConfig ? { blockedByGlobalConfig: true } : {}
+            ...blockedByGlobalConfig ? { blockedByGlobalConfig: true } : {},
+            ...isLsVerified ? { lsVerified: true } : {}
           };
         }).sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
         const activeAutoSkills = skills.filter(
@@ -7436,15 +8167,15 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       case "/api/skills/content": {
         const skillPath = typeof payload.path === "string" ? payload.path : void 0;
         if (skillPath) {
-          const targetFile = skillPath.endsWith(".md") ? skillPath : join14(skillPath, "SKILL.md");
+          const targetFile = skillPath.endsWith(".md") ? skillPath : join15(skillPath, "SKILL.md");
           const content = await readFile11(targetFile, "utf8");
           return { status: 200, body: { name: String(payload.name ?? ""), content } };
         }
         const safeName = validateSkillName(String(payload.name ?? ""));
         const candidates = [
-          join14(paths.geminiHome, "antigravity", "skills", safeName, "SKILL.md"),
-          join14(paths.geminiHome, "skills", safeName, "SKILL.md"),
-          join14(paths.agentsHome, "skills", safeName, "SKILL.md")
+          join15(paths.geminiHome, "antigravity", "skills", safeName, "SKILL.md"),
+          join15(paths.geminiHome, "skills", safeName, "SKILL.md"),
+          join15(paths.agentsHome, "skills", safeName, "SKILL.md")
         ];
         for (const c of candidates) {
           try {
@@ -7461,7 +8192,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const hasProject = Boolean(projectParam && projectParam !== "global");
         const scope = payload.scope === "global" || !hasProject ? "global" : "project";
         const resolvedProject = hasProject ? resolve9(projectParam) : void 0;
-        let activeRoot = scope === "project" && resolvedProject ? join14(resolvedProject, ".agents", "skills") : join14(paths.geminiHome, "config", "skills");
+        let activeRoot = scope === "project" && resolvedProject ? join15(resolvedProject, ".agents", "skills") : join15(paths.geminiHome, "config", "skills");
         if (!enable && typeof payload.path === "string") {
           activeRoot = resolve9(payload.path, "..");
         }
@@ -7498,7 +8229,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           pluginPath,
           liftHome: paths.liftHome,
           enable,
-          defaultTargetRoot: join14(paths.geminiHome, "config", "plugins"),
+          defaultTargetRoot: join15(paths.geminiHome, "config", "plugins"),
           geminiHome: paths.geminiHome
         });
         return { status: 200, body: { ok: true } };
@@ -7510,7 +8241,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         }
         const projectParam = typeof payload.project === "string" ? payload.project : null;
         const hasProject = Boolean(projectParam && projectParam !== "global");
-        const targetRoot = payload.scope === "project" && hasProject ? join14(resolve9(projectParam), ".agents", "plugins") : join14(paths.geminiHome, "config", "plugins");
+        const targetRoot = payload.scope === "project" && hasProject ? join15(resolve9(projectParam), ".agents", "plugins") : join15(paths.geminiHome, "config", "plugins");
         try {
           const plugin = await installPluginFromSource({
             source,
@@ -7548,7 +8279,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const projectParam = typeof payload.project === "string" ? payload.project : null;
         const hasProject = Boolean(projectParam && projectParam !== "global");
         const scope = payload.scope === "project" && hasProject ? "project" : "global";
-        const targetRoot = scope === "project" ? join14(resolve9(projectParam), ".agents", "skills") : join14(paths.geminiHome, "config", "skills");
+        const targetRoot = scope === "project" ? join15(resolve9(projectParam), ".agents", "skills") : join15(paths.geminiHome, "config", "skills");
         const installed = await installSkillFromGitHub({
           source,
           targetRoot,
@@ -7603,7 +8334,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (toScope === "project" && (!projectParam || projectParam === "global")) {
           return { status: 400, body: { error: "Project is required to move to project scope" } };
         }
-        const targetRoot = toScope === "project" && projectParam ? join14(resolve9(projectParam), ".agents", "skills") : join14(paths.geminiHome, "config", "skills");
+        const targetRoot = toScope === "project" && projectParam ? join15(resolve9(projectParam), ".agents", "skills") : join15(paths.geminiHome, "config", "skills");
         const result = await moveSkill({ name, sourcePath, targetRoot });
         return { status: 200, body: { ok: true, path: result.path } };
       }
@@ -7618,7 +8349,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (toScope === "project" && (!projectParam || projectParam === "global")) {
           return { status: 400, body: { error: "Project is required to move to project scope" } };
         }
-        const targetRoot = toScope === "project" && projectParam ? join14(resolve9(projectParam), ".agents", "plugins") : join14(paths.geminiHome, "config", "plugins");
+        const targetRoot = toScope === "project" && projectParam ? join15(resolve9(projectParam), ".agents", "plugins") : join15(paths.geminiHome, "config", "plugins");
         const result = await movePlugin({ name, sourcePath, targetRoot });
         return { status: 200, body: { ok: true, path: result.path } };
       }
@@ -7636,7 +8367,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const targetConfigPath = toScope === "project" && projectParam ? await ensureLocalMcpsPluginConfig(projectParam) : paths.mcpConfigPath;
         await moveMcpServer({ name, sourceConfigPath, targetConfigPath });
         if (toScope === "global" && projectParam) {
-          const localMcpsConfig = join14(resolve9(projectParam), ".agents", "plugins", "local-mcps", "mcp_config.json");
+          const localMcpsConfig = join15(resolve9(projectParam), ".agents", "plugins", "local-mcps", "mcp_config.json");
           if (normalizePath(sourceConfigPath) === normalizePath(localMcpsConfig)) {
             const remaining = await readMcpConfig(sourceConfigPath).catch(() => ({}));
             if (Object.keys(remaining).length === 0) {
@@ -7660,7 +8391,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const result = await executeLiftCommand({
           command,
           project,
-          dispatch: (nextPath, nextPayload) => dispatchApi(nextPath, nextPayload ?? {}, acceptLanguage)
+          dispatch: (nextPath, nextPayload) => dispatchApi(nextPath, nextPayload ?? {}, acceptLanguage, caller)
         });
         return { status: 200, body: result };
       }
@@ -7706,9 +8437,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             const fm = parseSkillFrontmatter(file.content);
             const fallbackName = file.name.replace(/\.md$/i, "") || "dropped-skill";
             const skillName = validateSkillName(fm.name?.trim() || fallbackName);
-            const skillsRoot = scope === "project" && project ? join14(resolve9(project), ".agents", "skills") : join14(paths.geminiHome, "config", "skills");
-            const targetDir = join14(skillsRoot, skillName);
-            const targetFile = join14(targetDir, "SKILL.md");
+            const skillsRoot = scope === "project" && project ? join15(resolve9(project), ".agents", "skills") : join15(paths.geminiHome, "config", "skills");
+            const targetDir = join15(skillsRoot, skillName);
+            const targetFile = join15(targetDir, "SKILL.md");
             assertSafeWriteDestination(targetFile, [skillsRoot]);
             await mkdir8(targetDir, { recursive: true });
             assertSafeWriteDestination(targetFile, [skillsRoot]);
@@ -7729,9 +8460,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             if (json.mcpServers && typeof json.mcpServers === "object" && !Array.isArray(json.mcpServers)) {
               let targetConfigPath;
               if (scope === "project" && project) {
-                const pluginsAllowedRoot = join14(resolve9(project), ".agents", "plugins");
-                const localMcpsDir = join14(pluginsAllowedRoot, "local-mcps");
-                const localMcpsConfig = join14(localMcpsDir, "mcp_config.json");
+                const pluginsAllowedRoot = join15(resolve9(project), ".agents", "plugins");
+                const localMcpsDir = join15(pluginsAllowedRoot, "local-mcps");
+                const localMcpsConfig = join15(localMcpsDir, "mcp_config.json");
                 assertSafeWriteDestination(localMcpsDir, [pluginsAllowedRoot]);
                 assertSafeWriteDestination(localMcpsConfig, [pluginsAllowedRoot]);
                 targetConfigPath = await ensureLocalMcpsPluginConfig(project);
@@ -7760,9 +8491,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             }
             if (typeof json.name === "string" && json.name.trim()) {
               const pluginName = validateSkillName(json.name.trim());
-              const pluginsRoot = scope === "project" && project ? join14(resolve9(project), ".agents", "plugins") : join14(paths.geminiHome, "config", "plugins");
-              const pluginDir = join14(pluginsRoot, pluginName);
-              const pluginJsonPath = join14(pluginDir, "plugin.json");
+              const pluginsRoot = scope === "project" && project ? join15(resolve9(project), ".agents", "plugins") : join15(paths.geminiHome, "config", "plugins");
+              const pluginDir = join15(pluginsRoot, pluginName);
+              const pluginJsonPath = join15(pluginDir, "plugin.json");
               assertSafeWriteDestination(pluginJsonPath, [pluginsRoot]);
               await mkdir8(pluginDir, { recursive: true });
               assertSafeWriteDestination(pluginJsonPath, [pluginsRoot]);
@@ -7834,7 +8565,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!wt.isWorktree || !wt.mainRepoPath) {
           return { status: 400, body: { error: "Target project is not a linked git worktree" } };
         }
-        const sourceAgentsDir = join14(wt.mainRepoPath, ".agents");
+        const sourceAgentsDir = join15(wt.mainRepoPath, ".agents");
         const report = await syncAgentsDirectory({
           sourceAgentsDir,
           targetProjectDir: resolvedProject,
@@ -7928,8 +8659,10 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       }
       case "/api/switcher/state": {
         const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
-        const conversationId = typeof payload.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
-        const policyPath = join14(paths.liftHome, "policy-state.json");
+        const trustedConv = caller?.trustedConversationId ? validateConversationId(caller.trustedConversationId.trim()) : null;
+        const payloadConv = typeof payload.conversationId === "string" && payload.conversationId.trim() ? validateConversationId(payload.conversationId.trim()) : null;
+        const conversationId = trustedConv ?? payloadConv;
+        const policyPath = join15(paths.liftHome, "policy-state.json");
         const state = loadPolicyState(policyPath);
         const rawInv = payload.inventory && typeof payload.inventory === "object" ? payload.inventory : { skills: [], plugins: [], mcps: [] };
         const effective = resolveEffectivePolicy(state, projectId, conversationId, rawInv);
@@ -7948,14 +8681,18 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       }
       case "/api/switcher/toggle": {
         const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
-        const conversationId = typeof payload.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
+        const convAuth = resolveSwitcherMutationConversationId(payload, caller);
+        if (!convAuth.ok) {
+          return { status: convAuth.status, body: { error: convAuth.error } };
+        }
+        const conversationId = convAuth.conversationId;
         const kind = String(payload.kind ?? "");
         const id = String(payload.id ?? "").trim();
         const value = String(payload.value ?? "").trim();
         if (!id || !value || kind !== "skill" && kind !== "plugin" && kind !== "mcp") {
           return { status: 400, body: { error: "Invalid toggle payload (requires kind, id, value)" } };
         }
-        const policyPath = join14(paths.liftHome, "policy-state.json");
+        const policyPath = join15(paths.liftHome, "policy-state.json");
         const next = updatePolicyState(
           (s) => {
             const updated = setTargetItemState(
@@ -7976,8 +8713,12 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       }
       case "/api/switcher/apply-default": {
         const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
-        const conversationId = typeof payload.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
-        const policyPath = join14(paths.liftHome, "policy-state.json");
+        const convAuth = resolveSwitcherMutationConversationId(payload, caller);
+        if (!convAuth.ok) {
+          return { status: convAuth.status, body: { error: convAuth.error } };
+        }
+        const conversationId = convAuth.conversationId;
+        const policyPath = join15(paths.liftHome, "policy-state.json");
         const next = updatePolicyState(
           (s) => {
             const updated = applyConversationToProjectDefault(s, projectId, conversationId);
@@ -7994,8 +8735,12 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       }
       case "/api/switcher/reset-default": {
         const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
-        const conversationId = typeof payload.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
-        const policyPath = join14(paths.liftHome, "policy-state.json");
+        const convAuth = resolveSwitcherMutationConversationId(payload, caller);
+        if (!convAuth.ok) {
+          return { status: convAuth.status, body: { error: convAuth.error } };
+        }
+        const conversationId = convAuth.conversationId;
+        const policyPath = join15(paths.liftHome, "policy-state.json");
         const next = updatePolicyState(
           (s) => {
             const updated = resetConversationToProjectDefault(s, projectId, conversationId);
@@ -8016,7 +8761,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!projectId || !projectDir) {
           return { status: 400, body: { error: "Missing projectId or projectDir" } };
         }
-        const scan = scanLegacyProjectAssets(projectId, resolve9(projectDir), join14(paths.geminiHome, "config"));
+        const scan = scanLegacyProjectAssets(projectId, resolve9(projectDir), join15(paths.geminiHome, "config"));
         return { status: 200, body: { ok: true, scan } };
       }
       case "/api/migration/apply": {
@@ -8027,9 +8772,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         }
         const conflictStrategy = payload.conflictStrategy === "overwrite" ? "overwrite" : "skip";
         const result = migrateProjectAssetsToGlobal(projectId, resolve9(projectDir), {
-          globalConfigDir: join14(paths.geminiHome, "config"),
-          statePath: join14(paths.liftHome, "policy-state.json"),
-          backupRoot: join14(paths.liftHome, "backups"),
+          globalConfigDir: join15(paths.geminiHome, "config"),
+          statePath: join15(paths.liftHome, "policy-state.json"),
+          backupRoot: join15(paths.liftHome, "backups"),
           conflictStrategy
         });
         return { status: 200, body: { ok: result.errors.length === 0, result } };
@@ -8062,6 +8807,17 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         };
       }
       case "/api/cdp/provision": {
+        const runtimeEnv = detectRuntimeEnvironment();
+        if (!runtimeEnv.cdpProvisionSupported) {
+          return {
+            status: 400,
+            body: {
+              ok: false,
+              error: runtimeEnv.isRemoteSsh ? "CDP provisioning is not supported in Remote SSH environments" : "CDP provisioning is not supported in WSL environments",
+              runtimeEnvironment: runtimeEnv
+            }
+          };
+        }
         const enable = payload.enable !== false;
         const result = await provisionCdpLaunch({ enable });
         const settings = await writeLiftSettings(paths.liftHome, { cdpEnabled: enable });
@@ -8077,6 +8833,43 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             settings,
             status: bridgeState.status,
             ..."activePort" in bridgeState && bridgeState.activePort ? { activePort: bridgeState.activePort } : {}
+          }
+        };
+      }
+      case "/api/telemetry/conversation": {
+        const rawTrusted = caller?.trustedConversationId;
+        const rawId = typeof rawTrusted === "string" && rawTrusted.trim().length > 0 ? rawTrusted.trim() : typeof payload.conversationId === "string" ? payload.conversationId.trim() : "";
+        const validId = validateConversationId(rawId);
+        if (!validId) {
+          return {
+            status: 400,
+            body: { error: "Invalid or missing conversationId" }
+          };
+        }
+        const appDataDir = process.env.LIFT_APPDATA_DIR?.trim() || join15(paths.geminiHome, "antigravity");
+        const telemetry = await readConversationTelemetry({
+          conversationId: validId,
+          geminiHome: paths.geminiHome,
+          appDataDir
+        });
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            ...telemetry
+          }
+        };
+      }
+      case "/api/revision": {
+        const projectParam = typeof payload.project === "string" && payload.project.trim().length > 0 && payload.project.trim() !== "global" ? payload.project.trim() : Array.isArray(payload.projectPaths) && typeof payload.projectPaths[0] === "string" && payload.projectPaths[0].trim().length > 0 ? payload.projectPaths[0].trim() : void 0;
+        const clientRevision = typeof payload.revision === "string" ? payload.revision.trim() : void 0;
+        const revision = await computeBackendRevision(paths, projectParam);
+        const unchanged = Boolean(clientRevision && clientRevision === revision);
+        return {
+          status: 200,
+          body: {
+            revision,
+            unchanged
           }
         };
       }
@@ -8107,6 +8900,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
   }
 }
 export {
+  computeBackendRevision,
   dispatchApi,
   validateLocalRequestAuth
 };

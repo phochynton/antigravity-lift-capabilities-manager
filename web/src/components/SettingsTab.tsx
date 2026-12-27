@@ -7,6 +7,7 @@ import type {
   HistoryFolderEntry,
   HostAppearance,
   LiftSettings,
+  RuntimeEnvironment,
   ThemePreference,
   UpdateCheckResult,
 } from '../types';
@@ -15,6 +16,7 @@ import { CapabilityBadges } from './CapabilityBadges';
 interface SettingsTabProps {
   settings: LiftSettings;
   hostAppearance?: HostAppearance;
+  runtimeEnvironment?: RuntimeEnvironment;
   version: string;
   historyFolders: HistoryFolderEntry[];
   t: Messages;
@@ -28,6 +30,7 @@ interface SettingsTabProps {
 export function SettingsTab({
   settings,
   hostAppearance,
+  runtimeEnvironment,
   version,
   historyFolders,
   t,
@@ -412,37 +415,49 @@ export function SettingsTab({
             <span>啟用本機 CDP 連線（自動偵測 DevToolsActivePort，備用埠 {settings.cdpPort ?? 9222}）</span>
           </label>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => void handleProvisionCdp(true)}
-              disabled={cdpProvisioning}
-            >
-              <span>{cdpProvisioning ? '設定中…' : '一鍵設定啟動捷徑（自動開啟 CDP）'}</span>
-            </button>
+          {runtimeEnvironment?.cdpProvisionSupported === false ? (
+            <div className="card-meta" style={{ fontSize: 12, color: 'var(--lift-warning)' }}>
+              目前偵測為{' '}
+              {runtimeEnvironment.isRemoteSsh
+                ? 'Remote SSH'
+                : runtimeEnvironment.isWsl
+                  ? 'WSL'
+                  : '遠端'}{' '}
+              環境，不支援自動修改桌面啟動捷徑（CDP 捷徑佈建已隱藏；若需使用請在本機端桌面環境手動設定）。
+            </div>
+          ) : (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void handleProvisionCdp(true)}
+                disabled={cdpProvisioning}
+              >
+                <span>{cdpProvisioning ? '設定中…' : '一鍵設定啟動捷徑（自動開啟 CDP）'}</span>
+              </button>
 
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => void handleProvisionCdp(false)}
-              disabled={cdpProvisioning}
-            >
-              <span>還原捷徑</span>
-            </button>
-
-            {settings.cdpEnabled && (
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => void refreshCdpInfo()}
-                disabled={cdpChecking}
+                onClick={() => void handleProvisionCdp(false)}
+                disabled={cdpProvisioning}
               >
-                <RefreshCw size={12} className={cdpChecking ? 'spin' : ''} />
-                <span>{cdpChecking ? '檢查中…' : '重新檢查連線'}</span>
+                <span>還原捷徑</span>
               </button>
-            )}
-          </div>
+
+              {settings.cdpEnabled && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void refreshCdpInfo()}
+                  disabled={cdpChecking}
+                >
+                  <RefreshCw size={12} className={cdpChecking ? 'spin' : ''} />
+                  <span>{cdpChecking ? '檢查中…' : '重新檢查連線'}</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {cdpNotice && (
             <div className="card-meta" style={{ fontSize: 12, color: 'var(--lift-accent)' }}>

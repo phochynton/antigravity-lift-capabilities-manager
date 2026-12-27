@@ -7,6 +7,7 @@ import {
   Globe,
   Info,
   Puzzle,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -106,6 +107,11 @@ export function PluginsTab({
                 {plugin.blockedByGlobalConfig && (
                   <span className="badge danger">
                     <AlertTriangle size={11} aria-hidden="true" /> {t.blockedByGlobalBadge}
+                  </span>
+                )}
+                {plugin.lsVerified === true && (
+                  <span className="badge success" title="Verified by Antigravity Language Server">
+                    <ShieldCheck size={11} aria-hidden="true" /> LS Verified
                   </span>
                 )}
                 {plugin.version && <span className="badge">v{plugin.version}</span>}
