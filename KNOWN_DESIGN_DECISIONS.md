@@ -33,6 +33,26 @@ Concise SAE record of irreversible or non-obvious architectural choices in **Ant
 - **Owner**: `src/core/migration.ts`.
 
 ## KDD-007: Ephemeral Local Token & Loopback Origin Auth on Sidecar APIs
-- **Decision**: Guard `/api/switcher/*`, `/api/migration/*`, and `/api/cdp/*` with per-boot random `X-Lift-Token` and loopback `Origin` (`127.0.0.1`, `localhost`, `sidecar://`) validation.
-- **Reason**: Prevents cross-origin local browser tabs from mutating Lift policy or triggering migrations.
+- **Decision**: Guard `/api/switcher/*`, `/api/migration/*`, `/api/cdp/*`, `/api/telemetry/*`, and `/api/command/run` with per-boot random `X-Lift-Token` and loopback `Origin` (`127.0.0.1`, `localhost`, `sidecar://`) validation.
+- **Reason**: Prevents cross-origin local browser tabs from mutating Lift policy, triggering migrations, or invoking commands.
 - **Owner**: `sidecars/panel/src/backend.ts`, `sidecars/panel/main.mjs`.
+
+## KDD-008: Dual-Entry Sidecar (`AUX_PANE` + `SIDEBAR`) & Backend-Verified Write Identity
+- **Decision**: Register `/` (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`, compact `AuxQuickPane`) and `/full` (`SIDECAR_UI_ENTRYPOINT_SIDEBAR`, full Admin Console) in `sidecar.json`. Separate display identity (`app.config.conversationId` > `window.sidecar.conversationId` > `?conversationId=`) from write identity; per-conversation mutations require backend-trusted host identity (`app.config.conversationId`, MCP `_meta`, or Hook `stdin`) and fail closed (`403`) without it.
+- **Reason**: Keeps narrow `AUX_PANE` uncluttered while preventing untrusted URL params or standalone browsers from mutating another conversation's policy.
+- **Owner**: `sidecars/panel/sidecar.json`, `sidecars/panel/main.mjs`, `sidecars/panel/src/backend.ts`, `web/src/routing.ts`.
+
+## KDD-009: Authenticated `lift serve` Session/CSRF Isolation & Dynamic Backend Loading
+- **Decision**: `lift serve` separates startup `bootstrapToken` from per-session `csrfToken` bound to an `HttpOnly; SameSite=Strict` cookie (12h TTL, in-memory), enforces `Host`/`Origin` allowlists (supporting `--allowed-host` and SSH `-L` port forwarding), streams SSE on `GET /events`, and dynamically loads `sidecars/panel/backend.mjs` via `pathToFileURL`.
+- **Reason**: Enables headless VM and Tailscale/SSH-tunnel access without leaking tokens to unauthenticated requests or violating `tsconfig.json` `rootDir: "src"`.
+- **Owner**: `src/cli/serve.ts`, `package.json`.
+
+## KDD-010: Lock-Safe Staged Self-Update & Symlink-Aware Path Guard
+- **Decision**: Stage git updates under `.git/lift-update.lock` + `.git/lift-update-in-progress.json` using `--no-overlay` excluding `plugin.json`, writing `plugin.json` last before `git reset --soft` (with CRLF-safe rollback without `git clean -fd`). Guard all file writes with `assertSafeWriteDestination` / `assertSafeDirectoryTree` (blocking `.ssh`, `.env`, `.git/hooks`, escaping symlinks/junctions, and unconfirmed plugin hooks).
+- **Reason**: Prevents Antigravity hot-reload mid-update, protects user files during crash recovery, and blocks symlink/junction escapes on Windows and POSIX.
+- **Owner**: `src/core/settings.ts`, `src/core/guard.ts`.
+
+## KDD-011: Strictly Read-Only Live Telemetry & Windows Plugin Disable Fallback
+- **Decision**: Read live conversation telemetry via optional dynamic `node:sqlite` (`{ readOnly: true }`) and bounded 2 MB `transcript.jsonl` tail-reads with strict `conversationId` allowlist and `rc~` ownership verification. When Windows directory locks (`EPERM`/`EBUSY`/`EACCES`) block stashing a Global plugin, fall back to Antigravity's native `~/.gemini/config/config.json` `plugins.<name>.enabled = false`.
+- **Reason**: Preserves `engines.node >= 22.0.0` compatibility without mutating host DBs, prevents cross-device `rc~` leakage, and avoids Windows `EPERM` failures when disabling active plugins.
+- **Owner**: `src/core/telemetry.ts`, `src/core/plugins.ts`.
