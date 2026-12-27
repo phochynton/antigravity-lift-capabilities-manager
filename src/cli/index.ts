@@ -60,6 +60,7 @@ import {
   runTui as defaultRunTui,
   type TuiOptions,
 } from './tui.js';
+import { startLiftServe } from './serve.js';
 
 export interface CliContext {
   cwd: string;
@@ -680,6 +681,41 @@ export async function runCli(
         throw new Error(report.errors.map((e) => `${e.kind}:${e.name}: ${e.error}`).join('; '));
       }
     });
+
+  program
+    .command('serve')
+    .description('Start authenticated standalone Web Dashboard server with SSE live refresh')
+    .option('--port <port>', 'Port to listen on', '4173')
+    .option('--host <host>', 'Host address to bind', '127.0.0.1')
+    .option('--allowed-host <host...>', 'Additional allowed Host header hostnames')
+    .action(
+      async (opts: { port?: string; host?: string; allowedHost?: string[] }) => {
+        const parsedPort = Number.parseInt(opts.port ?? '4173', 10);
+        if (!Number.isFinite(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+          throw new Error(`Invalid port: ${opts.port}`);
+        }
+        const handle = await startLiftServe({
+          host: opts.host ?? '127.0.0.1',
+          port: parsedPort,
+          allowedHosts: opts.allowedHost ?? [],
+          onWarning: (msg) => ctx.writeErr(`${msg}\n`),
+        });
+        ctx.writeOut(
+          `Lift Web Dashboard listening on ${handle.url}\n` +
+            `Open: ${handle.url}/?token=${handle.bootstrapToken}\n`,
+        );
+
+        await new Promise<void>((resolveStop) => {
+          const shutdown = () => {
+            process.off('SIGINT', shutdown);
+            process.off('SIGTERM', shutdown);
+            handle.close().finally(resolveStop);
+          };
+          process.on('SIGINT', shutdown);
+          process.on('SIGTERM', shutdown);
+        });
+      },
+    );
 
   if (argv.length <= 2) {
     if (ctx.isTTY) {
