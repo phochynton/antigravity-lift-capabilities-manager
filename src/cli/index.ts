@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command, CommanderError } from 'commander';
 import {
@@ -49,6 +49,7 @@ import {
 import {
   addManagedMcpForProject,
   getLiftHome,
+  getManagedMcpsForProject,
   loadProfile,
   registerProject,
   removeManagedMcpForProject,
@@ -251,12 +252,20 @@ export async function runCli(
             .map((p) => p.name);
           const installedMcpNames = new Set(Object.keys(mcps));
           const declaredMcpNames = new Set(bundle.mcps.map((m) => m.name));
+          const resolvedMcpPath = resolve(ctx.mcpConfigPath);
+          const resolvedProjectPath = resolve(projectDir);
+          const isProjectLocalMcpConfig =
+            resolvedMcpPath === resolvedProjectPath ||
+            resolvedMcpPath.startsWith(resolvedProjectPath + sep);
+          const managedMcps = new Set(await getManagedMcpsForProject(ctx.liftHome, projectDir));
           const mcpsToInstall = bundle.mcps
             .filter((m) => !installedMcpNames.has(m.name))
             .map((m) => m.name);
           const mcpsToStash = opts.additive
             ? []
-            : Array.from(installedMcpNames).filter((n) => !declaredMcpNames.has(n));
+            : Array.from(installedMcpNames).filter(
+                (n) => !declaredMcpNames.has(n) && (isProjectLocalMcpConfig || managedMcps.has(n)),
+              );
 
           ctx.writeOut(
             `Sync dry-run preview for ${projectDir} (no files modified):\n` +

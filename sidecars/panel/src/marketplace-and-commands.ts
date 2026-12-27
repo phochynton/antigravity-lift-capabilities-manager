@@ -417,15 +417,15 @@ export async function executeLiftCommand(opts: {
     return { ok: true, refresh: false, output: lines.join('\n') };
   }
 
-  if (head === 'sync') {
+  const runSync = async (syncArgs: string[]): Promise<{ ok: boolean; output: string; refresh: boolean }> => {
     let apply = false;
     let dryRun = false;
     let additive = false;
     let allowMissingEnv = true;
     let flagProject: string | null = null;
 
-    for (let i = 1; i < tokens.length; i += 1) {
-      const tok = tokens[i];
+    for (let i = 0; i < syncArgs.length; i += 1) {
+      const tok = syncArgs[i];
       if (tok === '--apply') {
         apply = true;
       } else if (tok === '--dry-run') {
@@ -436,8 +436,8 @@ export async function executeLiftCommand(opts: {
         allowMissingEnv = true;
       } else if (tok === '--strict-env') {
         allowMissingEnv = false;
-      } else if ((tok === '--project' || tok === '-p') && tokens[i + 1]) {
-        flagProject = tokens[i + 1];
+      } else if ((tok === '--project' || tok === '-p') && syncArgs[i + 1]) {
+        flagProject = syncArgs[i + 1];
         i += 1;
       }
     }
@@ -531,6 +531,10 @@ export async function executeLiftCommand(opts: {
       refresh: true,
       output: JSON.stringify(body.report ?? body, null, 2),
     };
+  };
+
+  if (head === 'sync') {
+    return runSync(tokens.slice(1));
   }
 
   if (head === 'status') {
@@ -679,6 +683,56 @@ export async function executeLiftCommand(opts: {
         refresh: false,
       };
     }
+
+    if (caller?.source !== 'cli') {
+      const trustedConv = caller?.trustedConversationId?.trim();
+      if (!trustedConv) {
+        return {
+          ok: false,
+          refresh: false,
+          output: `Refused: mutating skill "${name}" requires a host-verified conversationId (per-conversation override) or explicit CLI scope (--global / --project). No changes were made.`,
+        };
+      }
+      if (sub === 'enable' || sub === 'disable') {
+        const value = sub === 'enable' ? 'auto' : 'off';
+        const res = await opts.dispatch('/api/switcher/toggle', {
+          projectId: project,
+          targetMode: 'conversation',
+          kind: 'skill',
+          id: name,
+          value,
+        });
+        if (res.status >= 400) {
+          return { ok: false, output: (res.body as { error?: string })?.error ?? 'Per-conversation override failed', refresh: false };
+        }
+        return {
+          ok: true,
+          refresh: true,
+          output: `Per-conversation override applied: skill "${name}" -> ${value} (conversation ${trustedConv}; disk/global config untouched).`,
+        };
+      }
+      if (sub === 'mode') {
+        const mode = tokens[3] === 'manual' ? 'manual' : tokens[3] === 'auto' ? 'auto' : null;
+        if (!mode) return { ok: false, output: 'Usage: skill mode <name> <auto|manual>', refresh: false };
+        const res = await opts.dispatch('/api/switcher/toggle', {
+          projectId: project,
+          targetMode: 'conversation',
+          kind: 'skill',
+          id: name,
+          value: mode,
+        });
+        if (res.status >= 400) {
+          return { ok: false, output: (res.body as { error?: string })?.error ?? 'Per-conversation override failed', refresh: false };
+        }
+        return {
+          ok: true,
+          refresh: true,
+          output: `Per-conversation override applied: skill "${name}" -> ${mode} (conversation ${trustedConv}; disk/global config untouched).`,
+        };
+      }
+      return { ok: false, refresh: false, output: `Refused: unsupported skill action "${sub}".` };
+    }
+
     const r = await getResources();
     const found = r.skills.find((s) => s.name === name);
     if (!found) return { ok: false, output: `Skill "${name}" not found.`, refresh: false };
@@ -715,6 +769,40 @@ export async function executeLiftCommand(opts: {
   if (head === 'plugin') {
     const arg = tokens[2];
     if (!arg) return { ok: false, output: 'Usage: plugin <install|enable|disable|remove> <target>', refresh: false };
+
+    if (caller?.source !== 'cli') {
+      if (sub === 'enable' || sub === 'disable') {
+        const trustedConv = caller?.trustedConversationId?.trim();
+        if (!trustedConv) {
+          return {
+            ok: false,
+            refresh: false,
+            output: `Refused: mutating plugin "${arg}" requires a host-verified conversationId (per-conversation override) or explicit CLI scope. No changes were made.`,
+          };
+        }
+        const value = sub === 'enable' ? 'on' : 'off';
+        const res = await opts.dispatch('/api/switcher/toggle', {
+          projectId: project,
+          targetMode: 'conversation',
+          kind: 'plugin',
+          id: arg,
+          value,
+        });
+        if (res.status >= 400) {
+          return { ok: false, output: (res.body as { error?: string })?.error ?? 'Per-conversation override failed', refresh: false };
+        }
+        return {
+          ok: true,
+          refresh: true,
+          output: `Per-conversation override applied: plugin "${arg}" -> ${value} (conversation ${trustedConv}; disk/global config untouched).`,
+        };
+      }
+      return {
+        ok: false,
+        refresh: false,
+        output: `Refused: plugin "${sub}" modifies disk config and is not allowed from chat/panel \`/lift\` commands. Use the \`lift\` CLI.`,
+      };
+    }
 
     if (sub === 'install') {
       const res = await opts.dispatch('/api/plugins/install', {
@@ -852,6 +940,40 @@ export async function executeLiftCommand(opts: {
       };
     }
 
+    if (caller?.source !== 'cli') {
+      if (sub === 'enable' || sub === 'disable') {
+        const trustedConv = caller?.trustedConversationId?.trim();
+        if (!trustedConv) {
+          return {
+            ok: false,
+            refresh: false,
+            output: `Refused: mutating MCP "${name}" requires a host-verified conversationId (per-conversation override) or explicit CLI scope (--global / --project). No changes were made.`,
+          };
+        }
+        const value = sub === 'enable' ? 'on' : 'off';
+        const res = await opts.dispatch('/api/switcher/toggle', {
+          projectId: project,
+          targetMode: 'conversation',
+          kind: 'mcp',
+          id: name,
+          value,
+        });
+        if (res.status >= 400) {
+          return { ok: false, output: (res.body as { error?: string })?.error ?? 'Per-conversation override failed', refresh: false };
+        }
+        return {
+          ok: true,
+          refresh: true,
+          output: `Per-conversation override applied: MCP "${name}" -> ${value} (conversation ${trustedConv}; disk/global config untouched).`,
+        };
+      }
+      return {
+        ok: false,
+        refresh: false,
+        output: `Refused: mcp "${sub}" modifies disk config and is not allowed from chat/panel \`/lift\` commands. Use the \`lift\` CLI.`,
+      };
+    }
+
     if (sub === 'add') {
       const target = tokens[3];
       if (!target) return { ok: false, output: 'Usage: mcp add <name> <commandOrUrl> [args...]', refresh: false };
@@ -900,6 +1022,9 @@ export async function executeLiftCommand(opts: {
   }
 
   if (head === 'bundle') {
+    if (sub === 'sync') {
+      return runSync(tokens.slice(2));
+    }
     if (!opts.project || opts.project === 'global') {
       return { ok: false, output: 'Select a project first to run bundle commands.', refresh: false };
     }
@@ -909,21 +1034,6 @@ export async function executeLiftCommand(opts: {
         return { ok: false, output: (res.body as { error?: string })?.error ?? 'Export failed', refresh: false };
       }
       return { ok: true, refresh: true, output: `Exported .antigravity/bundle.json for ${opts.project}` };
-    }
-    if (sub === 'sync') {
-      const res = await opts.dispatch('/api/bundle/sync', {
-        project: opts.project,
-        additive: true,
-        allowMissingEnv: true,
-      });
-      if (res.status >= 400) {
-        return { ok: false, output: (res.body as { error?: string })?.error ?? 'Sync failed', refresh: false };
-      }
-      return {
-        ok: true,
-        refresh: true,
-        output: JSON.stringify((res.body as { report?: unknown })?.report ?? res.body, null, 2),
-      };
     }
   }
 

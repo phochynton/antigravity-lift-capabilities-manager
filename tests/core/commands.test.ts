@@ -196,6 +196,25 @@ describe('fail-closed /lift commands', () => {
     expect((globalFlagRes.body as { ok: boolean; output: string }).ok).toBe(false);
     expect((globalFlagRes.body as { ok: boolean; output: string }).output).toMatch(/Refused/i);
 
+    // Legacy syntax bypass regression: `skill disable`, `skill mode`, `mcp disable`, `mcp remove`, `plugin disable`, `bundle sync` (no --apply)
+    for (const legacyCmd of [
+      'skill disable my-skill',
+      'skill mode my-skill manual',
+      'mcp disable my-mcp',
+      'mcp remove my-mcp',
+      'plugin disable some-plugin',
+    ]) {
+      const legacyRes = await dispatchApi(
+        '/api/command/run',
+        { command: legacyCmd, project: projectDir, source: 'cli' },
+        undefined,
+        { source: 'sidecar' },
+      );
+      expect(legacyRes.status).toBe(200);
+      expect((legacyRes.body as { ok: boolean; output: string }).ok, `Expected ${legacyCmd} to fail closed`).toBe(false);
+      expect((legacyRes.body as { ok: boolean; output: string }).output).toMatch(/Refused/i);
+    }
+
     // Zero disk, global, or policy mutations
     expect(existsSync(join(projectDir, '.agents', 'skills', 'my-skill', 'SKILL.md'))).toBe(true);
     expect(await readFile(mcpConfigPath, 'utf8')).toBe(mcpBefore);
@@ -272,6 +291,18 @@ describe('fail-closed /lift commands', () => {
     // Verify zero disk writes
     expect(await readFile(mcpConfigPath, 'utf8')).toBe(mcpBefore);
     expect(existsSync(join(extraSkillDir, 'SKILL.md'))).toBe(true);
+
+    // 1b. Legacy `bundle sync` without --apply -> also defaults to read-only dry-run preview (zero disk writes)
+    const legacyBundleSyncRes = await executeLiftCommand({
+      command: 'bundle sync',
+      project: projectDir,
+      caller: { source: 'sidecar' },
+      dispatch: (path, payload) => dispatchApi(path, payload ?? {}, undefined, { source: 'sidecar' }),
+    });
+    expect(legacyBundleSyncRes.ok).toBe(true);
+    expect(legacyBundleSyncRes.refresh).toBe(false);
+    expect(legacyBundleSyncRes.output.toLowerCase()).toContain('dry-run');
+    expect(await readFile(mcpConfigPath, 'utf8')).toBe(mcpBefore);
 
     // 2. `lift sync --apply --additive --project <dir>` -> executes additive sync
     const applyRes = await executeLiftCommand({

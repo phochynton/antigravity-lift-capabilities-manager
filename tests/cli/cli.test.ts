@@ -417,7 +417,21 @@ describe('lift CLI', () => {
     expect(updatedMcp.mcpServers['my-mcp']).toBeUndefined();
   });
 
-  it('`lift sync --dry-run` previews changes without modifying disk', async () => {
+  it('`lift sync --dry-run` previews changes accurately without modifying disk', async () => {
+    const { addManagedMcpForProject } = await import('../../src/core/state.js');
+    const initialMcp = JSON.stringify(
+      {
+        mcpServers: {
+          'unrelated-global-mcp': { command: 'node', args: ['global.js'] },
+          'managed-extra-mcp': { command: 'node', args: ['extra.js'] },
+        },
+      },
+      null,
+      2,
+    );
+    await writeFile(mcpConfigPath, initialMcp, 'utf8');
+    await addManagedMcpForProject(liftHome, projectDir, 'managed-extra-mcp');
+
     const bundle: BundleManifest = {
       version: 1,
       skills: [],
@@ -436,5 +450,10 @@ describe('lift CLI', () => {
     expect(code).toBe(0);
     expect(dryIo.stdout().toLowerCase()).toContain('dry-run');
     expect(dryIo.stdout()).toContain('preview-mcp');
+    expect(dryIo.stdout()).toContain('managed-extra-mcp');
+    // Unrelated Global MCP must NOT be listed as a stash candidate
+    expect(dryIo.stdout()).not.toContain('unrelated-global-mcp');
+    // Zero disk mutations
+    expect(await readFile(mcpConfigPath, 'utf8')).toBe(initialMcp);
   });
 });
