@@ -14,13 +14,16 @@ async function readAsset(filename) {
 
 const app = new SidecarApp();
 
-app.page('/', async () => {
+async function renderIndexHtml() {
   const html = await readAsset('index.html');
   return html.replace(
     '</head>',
     `  <meta name="lift-token" content="${LIFT_SESSION_TOKEN}" />\n</head>`,
   );
-});
+}
+
+app.page('/', renderIndexHtml);
+app.page('/full', renderIndexHtml);
 app.page('/app.js', async () => readAsset('app.js'));
 app.page('/styles.css', async () => readAsset('styles.css'));
 
@@ -75,6 +78,8 @@ const ROUTES = [
   { path: '/api/cdp/status', method: 'POST' },
   { path: '/api/cdp/guide', method: 'POST' },
   { path: '/api/cdp/provision', method: 'POST' },
+  { path: '/api/telemetry/conversation', method: 'POST' },
+  { path: '/api/revision', method: 'POST' },
 ];
 
 for (const route of ROUTES) {
@@ -90,7 +95,15 @@ for (const route of ROUTES) {
         req?.headers?.['Accept-Language'] ||
         undefined;
       const payload = data && typeof data === 'object' ? data : {};
-      const res = await dispatchApi(route.path, payload, acceptLanguage);
+      const hostConv =
+        typeof app.config?.conversationId === 'string' && app.config.conversationId.trim()
+          ? app.config.conversationId.trim()
+          : undefined;
+      const caller = {
+        source: 'sidecar',
+        ...(hostConv ? { trustedConversationId: hostConv } : {}),
+      };
+      const res = await dispatchApi(route.path, payload, acceptLanguage, caller);
       const updatedFromApply =
         route.path === '/api/update/apply' && res.body?.result?.status === 'updated';
       const updatedFromInit =

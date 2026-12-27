@@ -64,22 +64,33 @@ describe('Task 5: Switcher/Migration/CDP Backend API & Route Parity', () => {
       mcps: [{ id: 'github', defaultState: 'on' }],
     };
 
-    const t1 = await dispatchApi('/api/switcher/toggle', {
-      projectId: 'proj-1',
-      conversationId: 'conv-1',
-      kind: 'mcp',
-      id: 'github',
-      value: 'off',
-      inventory: inv,
-    });
+    const trustedCaller = { source: 'sidecar' as const, trustedConversationId: 'conv-1' };
+    const t1 = await dispatchApi(
+      '/api/switcher/toggle',
+      {
+        projectId: 'proj-1',
+        conversationId: 'conv-1',
+        kind: 'mcp',
+        id: 'github',
+        value: 'off',
+        inventory: inv,
+      },
+      undefined,
+      trustedCaller,
+    );
     expect(t1.status).toBe(200);
     expect((t1.body as { isDirty: boolean }).isDirty).toBe(true);
 
-    const applied = await dispatchApi('/api/switcher/apply-default', {
-      projectId: 'proj-1',
-      conversationId: 'conv-1',
-      inventory: inv,
-    });
+    const applied = await dispatchApi(
+      '/api/switcher/apply-default',
+      {
+        projectId: 'proj-1',
+        conversationId: 'conv-1',
+        inventory: inv,
+      },
+      undefined,
+      trustedCaller,
+    );
     expect(applied.status).toBe(200);
     expect((applied.body as { isDirty: boolean }).isDirty).toBe(false);
 

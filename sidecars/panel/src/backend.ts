@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   buildContextBudget,
   estimateMcpTokens,
@@ -75,8 +76,15 @@ import {
   readLiftSettings,
   readPluginVersion,
   recordHistoryFolders,
+  recoverInterruptedPluginUpdate,
   writeLiftSettings,
 } from '../../../src/core/settings.js';
+import {
+  detectRuntimeEnvironment,
+  validateConversationId,
+} from '../../../src/core/environment.js';
+import { fetchLsPlugins } from '../../../src/core/ls-client.js';
+import { readConversationTelemetry } from '../../../src/core/telemetry.js';
 import {
   DEFAULT_BUILTIN_SKILLS_ROOT,
   getSkillStashRoot,
@@ -203,7 +211,135 @@ async function syncTopbarBridge(settings: {
   return bridge.getStatus();
 }
 
-const PROTECTED_API_PREFIXES = ['/api/switcher/', '/api/migration/', '/api/cdp/'];
+export interface ApiCallerContext {
+  source: 'sidecar' | 'serve' | 'cli';
+  trustedConversationId?: string;
+}
+
+const PROTECTED_API_PREFIXES = [
+  '/api/switcher/',
+  '/api/migration/',
+  '/api/cdp/',
+  '/api/command/run',
+  '/api/telemetry/conversation',
+];
+
+let mutationCounter = 0;
+
+const READ_ONLY_ROUTES = new Set<string>([
+  '/api/init',
+  '/api/projects/rescan',
+  '/api/settings/get',
+  '/api/history/list',
+  '/api/update/check',
+  '/api/resources',
+  '/api/skills/content',
+  '/api/marketplace/search',
+  '/api/switcher/state',
+  '/api/migration/scan',
+  '/api/cdp/status',
+  '/api/cdp/guide',
+  '/api/telemetry/conversation',
+  '/api/revision',
+]);
+
+async function statFingerprint(targetPath: string): Promise<string> {
+  try {
+    const st = await stat(targetPath);
+    return `${targetPath}:${Math.trunc(st.mtimeMs)}:${st.size}`;
+  } catch {
+    return `${targetPath}:missing`;
+  }
+}
+
+async function dirFingerprint(dirPath: string, keyFiles: string[] = []): Promise<string> {
+  const parts: string[] = [await statFingerprint(dirPath)];
+  try {
+    const entries = await readdir(dirPath, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const childPath = join(dirPath, entry.name);
+      parts.push(await statFingerprint(childPath));
+      if (entry.isDirectory() && keyFiles.length > 0) {
+        for (const kf of keyFiles) {
+          parts.push(await statFingerprint(join(childPath, kf)));
+        }
+      }
+    }
+  } catch {
+    // Directory missing or unreadable
+  }
+  return parts.join('|');
+}
+
+export async function computeBackendRevision(
+  pathsArg?: ReturnType<typeof getEnvPaths>,
+  projectDir?: string,
+): Promise<string> {
+  const p = pathsArg ?? getEnvPaths();
+  const fileTargets = [
+    join(p.liftHome, 'policy-state.json'),
+    join(p.liftHome, 'settings.json'),
+    p.mcpConfigPath,
+    join(p.geminiHome, 'config', 'mcp_config.json'),
+    join(p.geminiHome, 'config', 'config.json'),
+  ];
+  const dirTargets: Array<{ dir: string; keyFiles?: string[] }> = [
+    { dir: join(p.geminiHome, 'config', 'skills'), keyFiles: ['SKILL.md'] },
+    { dir: join(p.geminiHome, 'config', 'disabled-skills'), keyFiles: ['SKILL.md'] },
+    { dir: join(p.geminiHome, 'config', 'plugins'), keyFiles: ['plugin.json', 'mcp_config.json'] },
+    { dir: join(p.geminiHome, 'config', 'projects') },
+    { dir: join(p.liftHome, 'disabled', 'plugins') },
+    { dir: join(p.liftHome, 'disabled', 'mcps') },
+  ];
+  if (projectDir && projectDir !== 'global') {
+    const resolvedProj = resolve(projectDir);
+    dirTargets.push(
+      { dir: join(resolvedProj, '.agents', 'skills'), keyFiles: ['SKILL.md'] },
+      { dir: join(resolvedProj, '.agents', 'plugins'), keyFiles: ['plugin.json', 'mcp_config.json'] },
+      { dir: join(resolvedProj, '.agents', 'disabled-skills'), keyFiles: ['SKILL.md'] },
+    );
+    fileTargets.push(join(resolvedProj, '.agents', 'plugins', 'local-mcps', 'mcp_config.json'));
+  }
+
+  const [fileParts, dirParts] = await Promise.all([
+    Promise.all(fileTargets.map((f) => statFingerprint(f))),
+    Promise.all(dirTargets.map((d) => dirFingerprint(d.dir, d.keyFiles))),
+  ]);
+
+  const hash = createHash('sha256');
+  hash.update(`m:${mutationCounter}\n`);
+  for (const fp of fileParts) hash.update(`${fp}\n`);
+  for (const dp of dirParts) hash.update(`${dp}\n`);
+  return hash.digest('hex').slice(0, 16);
+}
+
+function resolveSwitcherMutationConversationId(
+  payload: Record<string, unknown>,
+  caller?: ApiCallerContext,
+): { ok: true; conversationId: string | null } | { ok: false; status: 403; error: string } {
+  const targetMode = typeof payload.targetMode === 'string' ? payload.targetMode : undefined;
+  const hasPayloadConv =
+    typeof payload.conversationId === 'string' && payload.conversationId.trim().length > 0;
+  const wantsConversation =
+    targetMode === 'conversation' || (targetMode !== 'projectDefault' && hasPayloadConv);
+
+  if (!wantsConversation) {
+    return { ok: true, conversationId: null };
+  }
+
+  const trustedConv = caller?.trustedConversationId
+    ? validateConversationId(caller.trustedConversationId.trim())
+    : null;
+  if (!trustedConv) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Per-conversation override requires a host-verified conversationId',
+    };
+  }
+  return { ok: true, conversationId: trustedConv };
+}
 
 export function validateLocalRequestAuth(
   pathname: string,
@@ -736,6 +872,20 @@ export async function dispatchApi(
   pathname: string,
   payload: Record<string, unknown> = {},
   acceptLanguage?: string,
+  caller?: ApiCallerContext,
+): Promise<{ status: number; body: unknown }> {
+  const res = await dispatchApiInner(pathname, payload, acceptLanguage, caller);
+  if (res.status >= 200 && res.status < 300 && !READ_ONLY_ROUTES.has(pathname)) {
+    mutationCounter += 1;
+  }
+  return res;
+}
+
+async function dispatchApiInner(
+  pathname: string,
+  payload: Record<string, unknown> = {},
+  acceptLanguage?: string,
+  caller?: ApiCallerContext,
 ): Promise<{ status: number; body: unknown }> {
   const paths = getEnvPaths();
 
@@ -744,8 +894,13 @@ export async function dispatchApi(
       case '/api/init': {
         const workspaceHints = parseWorkspaceHints(payload);
         const hasHostWorkspace = payload?.hasHostWorkspace === true;
-        let settings = await readLiftSettings(paths.liftHome);
         const repoDir = resolvePluginRepoRoot();
+        await recoverInterruptedPluginUpdate(repoDir).catch(() => {});
+        const runtimeEnvironment = detectRuntimeEnvironment();
+        const hostConversationId = caller?.trustedConversationId
+          ? validateConversationId(caller.trustedConversationId.trim())
+          : null;
+        let settings = await readLiftSettings(paths.liftHome);
         let autoUpdateResult = null;
         if (isWeeklyUpdateDue(settings)) {
           autoUpdateResult = await applyPluginUpdate({ repoDir, liftHome: paths.liftHome });
@@ -762,7 +917,7 @@ export async function dispatchApi(
         ]);
         await syncRecordedFolders(paths.liftHome, workspaceHints, rawProjects);
         const { projects, globalSummary } = await enrichProjectsWithSummaries(paths, rawProjects);
-        if (settings.cdpEnabled) {
+        if (settings.cdpEnabled && runtimeEnvironment.cdpProbeSupported) {
           void syncTopbarBridge(settings).catch(() => {});
         }
         const locale: SupportedLocale =
@@ -781,6 +936,8 @@ export async function dispatchApi(
             hostAppearance,
             version,
             autoUpdateResult,
+            runtimeEnvironment,
+            ...(hostConversationId ? { hostConversationId } : {}),
           },
         };
       }
@@ -2003,12 +2160,25 @@ export async function dispatchApi(
           })
           .sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
 
-        const [globalDisabledPlugins, worktreeInfo] = await Promise.all([
+        const lsWorkspaceUris =
+          projectDirs.length > 0 ? projectDirs.map((d) => pathToFileURL(d).href) : undefined;
+        const [globalDisabledPlugins, worktreeInfo, lsPlugins] = await Promise.all([
           readGlobalConfigDisabledPlugins(paths.geminiHome),
           projectDir && existsSync(projectDir)
             ? detectGitWorktree(projectDir)
             : Promise.resolve(undefined),
+          fetchLsPlugins(lsWorkspaceUris).catch(() => null),
         ]);
+
+        const lsVerifiedNames = new Set<string>();
+        const lsVerifiedPaths = new Set<string>();
+        if (lsPlugins) {
+          for (const lp of lsPlugins) {
+            if (lp.enabled === false) continue;
+            lsVerifiedNames.add(lp.name);
+            if (lp.path) lsVerifiedPaths.add(normalizePath(lp.path));
+          }
+        }
 
         const enrichedProjectInfo =
           projectInfo && worktreeInfo?.isWorktree
@@ -2021,6 +2191,10 @@ export async function dispatchApi(
             const blockedByGlobalConfig = globalDisabledPlugins.has(p.name);
             const isEffectivelyDisabled =
               p.enabled === false || (p.scope !== 'project' && blockedByGlobalConfig);
+            const isLsVerified =
+              lsPlugins !== null &&
+              !isEffectivelyDisabled &&
+              (lsVerifiedNames.has(p.name) || lsVerifiedPaths.has(normalizePath(p.path)));
             const associatedSkills = skills
               .filter((s) => s.pluginName === p.name)
               .map(toAssociatedSummary);
@@ -2048,6 +2222,7 @@ export async function dispatchApi(
               bundledMcpCount: bundledMcps.length,
               associatedSkills,
               ...(blockedByGlobalConfig ? { blockedByGlobalConfig: true } : {}),
+              ...(isLsVerified ? { lsVerified: true } : {}),
             };
           })
           .sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
@@ -2383,7 +2558,8 @@ export async function dispatchApi(
         const result = await executeLiftCommand({
           command,
           project,
-          dispatch: (nextPath, nextPayload) => dispatchApi(nextPath, nextPayload ?? {}, acceptLanguage),
+          dispatch: (nextPath, nextPayload) =>
+            dispatchApi(nextPath, nextPayload ?? {}, acceptLanguage, caller),
         });
         return { status: 200, body: result };
       }
@@ -2681,10 +2857,14 @@ export async function dispatchApi(
 
       case '/api/switcher/state': {
         const projectId = String(payload.projectId ?? payload.project ?? 'global').trim() || 'global';
-        const conversationId =
+        const trustedConv = caller?.trustedConversationId
+          ? validateConversationId(caller.trustedConversationId.trim())
+          : null;
+        const payloadConv =
           typeof payload.conversationId === 'string' && payload.conversationId.trim()
-            ? payload.conversationId.trim()
+            ? validateConversationId(payload.conversationId.trim())
             : null;
+        const conversationId = trustedConv ?? payloadConv;
         const policyPath = join(paths.liftHome, 'policy-state.json');
         const state = loadPolicyState(policyPath);
         const rawInv = (payload.inventory && typeof payload.inventory === 'object'
@@ -2707,10 +2887,11 @@ export async function dispatchApi(
 
       case '/api/switcher/toggle': {
         const projectId = String(payload.projectId ?? payload.project ?? 'global').trim() || 'global';
-        const conversationId =
-          typeof payload.conversationId === 'string' && payload.conversationId.trim()
-            ? payload.conversationId.trim()
-            : null;
+        const convAuth = resolveSwitcherMutationConversationId(payload, caller);
+        if (!convAuth.ok) {
+          return { status: convAuth.status, body: { error: convAuth.error } };
+        }
+        const conversationId = convAuth.conversationId;
         const kind = String(payload.kind ?? '');
         const id = String(payload.id ?? '').trim();
         const value = String(payload.value ?? '').trim();
@@ -2741,10 +2922,11 @@ export async function dispatchApi(
 
       case '/api/switcher/apply-default': {
         const projectId = String(payload.projectId ?? payload.project ?? 'global').trim() || 'global';
-        const conversationId =
-          typeof payload.conversationId === 'string' && payload.conversationId.trim()
-            ? payload.conversationId.trim()
-            : null;
+        const convAuth = resolveSwitcherMutationConversationId(payload, caller);
+        if (!convAuth.ok) {
+          return { status: convAuth.status, body: { error: convAuth.error } };
+        }
+        const conversationId = convAuth.conversationId;
         const policyPath = join(paths.liftHome, 'policy-state.json');
         const next = updatePolicyState(
           (s) => {
@@ -2765,10 +2947,11 @@ export async function dispatchApi(
 
       case '/api/switcher/reset-default': {
         const projectId = String(payload.projectId ?? payload.project ?? 'global').trim() || 'global';
-        const conversationId =
-          typeof payload.conversationId === 'string' && payload.conversationId.trim()
-            ? payload.conversationId.trim()
-            : null;
+        const convAuth = resolveSwitcherMutationConversationId(payload, caller);
+        if (!convAuth.ok) {
+          return { status: convAuth.status, body: { error: convAuth.error } };
+        }
+        const conversationId = convAuth.conversationId;
         const policyPath = join(paths.liftHome, 'policy-state.json');
         const next = updatePolicyState(
           (s) => {
@@ -2843,6 +3026,19 @@ export async function dispatchApi(
       }
 
       case '/api/cdp/provision': {
+        const runtimeEnv = detectRuntimeEnvironment();
+        if (!runtimeEnv.cdpProvisionSupported) {
+          return {
+            status: 400,
+            body: {
+              ok: false,
+              error: runtimeEnv.isRemoteSsh
+                ? 'CDP provisioning is not supported in Remote SSH environments'
+                : 'CDP provisioning is not supported in WSL environments',
+              runtimeEnvironment: runtimeEnv,
+            },
+          };
+        }
         const enable = payload.enable !== false;
         const result = await provisionCdpLaunch({ enable });
         const settings = await writeLiftSettings(paths.liftHome, { cdpEnabled: enable });
@@ -2860,6 +3056,62 @@ export async function dispatchApi(
             ...('activePort' in bridgeState && bridgeState.activePort
               ? { activePort: bridgeState.activePort }
               : {}),
+          },
+        };
+      }
+
+      case '/api/telemetry/conversation': {
+        const rawTrusted = caller?.trustedConversationId;
+        const rawId =
+          typeof rawTrusted === 'string' && rawTrusted.trim().length > 0
+            ? rawTrusted.trim()
+            : typeof payload.conversationId === 'string'
+              ? payload.conversationId.trim()
+              : '';
+        const validId = validateConversationId(rawId);
+        if (!validId) {
+          return {
+            status: 400,
+            body: { error: 'Invalid or missing conversationId' },
+          };
+        }
+        const appDataDir =
+          process.env.LIFT_APPDATA_DIR?.trim() ||
+          join(paths.geminiHome, 'antigravity');
+        const telemetry = await readConversationTelemetry({
+          conversationId: validId,
+          geminiHome: paths.geminiHome,
+          appDataDir,
+        });
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            ...telemetry,
+          },
+        };
+      }
+
+      case '/api/revision': {
+        const projectParam =
+          typeof payload.project === 'string' &&
+          payload.project.trim().length > 0 &&
+          payload.project.trim() !== 'global'
+            ? payload.project.trim()
+            : Array.isArray(payload.projectPaths) &&
+                typeof payload.projectPaths[0] === 'string' &&
+                payload.projectPaths[0].trim().length > 0
+              ? payload.projectPaths[0].trim()
+              : undefined;
+        const clientRevision =
+          typeof payload.revision === 'string' ? payload.revision.trim() : undefined;
+        const revision = await computeBackendRevision(paths, projectParam);
+        const unchanged = Boolean(clientRevision && clientRevision === revision);
+        return {
+          status: 200,
+          body: {
+            revision,
+            unchanged,
           },
         };
       }

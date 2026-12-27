@@ -1,8 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { dispatchApi } from '../../sidecars/panel/src/backend.js';
+import {
+  computeBackendRevision,
+  dispatchApi,
+  validateLocalRequestAuth,
+  type ApiCallerContext,
+} from '../../sidecars/panel/src/backend.js';
+import { clearLsPluginsCache } from '../../src/core/ls-client.js';
 
 describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)', () => {
   const createdDirs: string[] = [];
@@ -1307,6 +1314,357 @@ describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)
       readFileSync(join(geminiHome, 'config', 'config.json'), 'utf8'),
     ) as { plugins: Record<string, { enabled?: boolean }> };
     expect(cfgAfterEnable.plugins['locked-plugin'].enabled).toBe(true);
+  });
+
+  it('POST /api/telemetry/conversation rejects invalid/traversal conversationId with 400 and prioritizes caller.trustedConversationId', async () => {
+    const { geminiHome } = setupIsolatedEnv();
+
+    const badRes = await dispatchApi(
+      '/api/telemetry/conversation',
+      { conversationId: '../bad' },
+      undefined,
+      { source: 'sidecar' },
+    );
+    expect(badRes.status).toBe(400);
+
+    // Create a transcript for trusted-conv-1 and another for untrusted-conv-2
+    const trustedLogDir = join(
+      geminiHome,
+      'antigravity',
+      'brain',
+      'trusted-conv-1',
+      '.system_generated',
+      'logs',
+    );
+    const untrustedLogDir = join(
+      geminiHome,
+      'antigravity',
+      'brain',
+      'untrusted-conv-2',
+      '.system_generated',
+      'logs',
+    );
+    mkdirSync(trustedLogDir, { recursive: true });
+    mkdirSync(untrustedLogDir, { recursive: true });
+    writeFileSync(
+      join(trustedLogDir, 'transcript.jsonl'),
+      `${JSON.stringify({ stepId: 's1', usage: { inputTokens: 1200, cachedInputTokens: 600, outputTokens: 300 } })}\n`,
+      'utf8',
+    );
+    writeFileSync(
+      join(untrustedLogDir, 'transcript.jsonl'),
+      `${JSON.stringify({ stepId: 's1', usage: { inputTokens: 9999, outputTokens: 1 } })}\n`,
+      'utf8',
+    );
+
+    const caller: ApiCallerContext = {
+      source: 'sidecar',
+      trustedConversationId: 'trusted-conv-1',
+    };
+    const okRes = await dispatchApi(
+      '/api/telemetry/conversation',
+      { conversationId: 'untrusted-conv-2' },
+      undefined,
+      caller,
+    );
+    expect(okRes.status).toBe(200);
+    const body = okRes.body as {
+      ok: boolean;
+      conversationId: string;
+      source: string;
+      currentContextTokens: number;
+      cumulativeTokens: number;
+      cacheHitRate: number;
+    };
+    expect(body.ok).toBe(true);
+    expect(body.conversationId).toBe('trusted-conv-1');
+    expect(body.source).toBe('transcript');
+    expect(body.currentContextTokens).toBe(1200);
+    expect(body.cumulativeTokens).toBe(1500);
+    expect(body.cacheHitRate).toBe(0.5);
+  });
+
+  it('enforces host identity trust boundary on per-conversation switcher mutations while allowing projectDefault', async () => {
+    setupIsolatedEnv();
+    const inv = {
+      skills: [{ id: 'global:s1', defaultState: 'manual' }],
+      plugins: [],
+      mcps: [{ id: 'github', defaultState: 'on' }],
+    };
+
+    // Fail closed for source: 'serve' without trustedConversationId
+    const serveRes = await dispatchApi(
+      '/api/switcher/toggle',
+      {
+        projectId: 'proj-1',
+        conversationId: 'spoofed-conv',
+        targetMode: 'conversation',
+        kind: 'mcp',
+        id: 'github',
+        value: 'off',
+        inventory: inv,
+      },
+      undefined,
+      { source: 'serve' },
+    );
+    expect(serveRes.status).toBe(403);
+    expect((serveRes.body as { error: string }).error).toMatch(/host-verified conversationId/i);
+
+    // Fail closed for source: 'sidecar' without trustedConversationId
+    const sidecarNoConv = await dispatchApi(
+      '/api/switcher/toggle',
+      {
+        projectId: 'proj-1',
+        conversationId: 'spoofed-conv',
+        targetMode: 'conversation',
+        kind: 'mcp',
+        id: 'github',
+        value: 'off',
+        inventory: inv,
+      },
+      undefined,
+      { source: 'sidecar' },
+    );
+    expect(sidecarNoConv.status).toBe(403);
+
+    // apply-default & reset-default also fail closed without trustedConversationId
+    const applyBlocked = await dispatchApi(
+      '/api/switcher/apply-default',
+      { projectId: 'proj-1', conversationId: 'spoofed-conv', targetMode: 'conversation', inventory: inv },
+      undefined,
+      { source: 'serve' },
+    );
+    expect(applyBlocked.status).toBe(403);
+
+    const resetBlocked = await dispatchApi(
+      '/api/switcher/reset-default',
+      { projectId: 'proj-1', conversationId: 'spoofed-conv', targetMode: 'conversation', inventory: inv },
+      undefined,
+      { source: 'sidecar' },
+    );
+    expect(resetBlocked.status).toBe(403);
+
+    // Succeeds when trustedConversationId is provided
+    const trustedRes = await dispatchApi(
+      '/api/switcher/toggle',
+      {
+        projectId: 'proj-1',
+        conversationId: 'spoofed-conv',
+        targetMode: 'conversation',
+        kind: 'mcp',
+        id: 'github',
+        value: 'off',
+        inventory: inv,
+      },
+      undefined,
+      { source: 'sidecar', trustedConversationId: 'verified-conv-1' },
+    );
+    expect(trustedRes.status).toBe(200);
+    expect((trustedRes.body as { conversationId: string; isDirty: boolean })).toMatchObject({
+      conversationId: 'verified-conv-1',
+      isDirty: true,
+    });
+
+    // projectDefault succeeds without trustedConversationId
+    const projDefaultRes = await dispatchApi(
+      '/api/switcher/toggle',
+      {
+        projectId: 'proj-1',
+        targetMode: 'projectDefault',
+        kind: 'mcp',
+        id: 'github',
+        value: 'off',
+        inventory: inv,
+      },
+      undefined,
+      { source: 'serve' },
+    );
+    expect(projDefaultRes.status).toBe(200);
+    expect((projDefaultRes.body as { ok: boolean; conversationId: string | null })).toMatchObject({
+      ok: true,
+      conversationId: null,
+    });
+  });
+
+  it('protects /api/command/run and /api/telemetry/conversation with X-Lift-Token and loopback Origin', () => {
+    expect(validateLocalRequestAuth('/api/command/run', {}, 'tok-1').ok).toBe(false);
+    expect(validateLocalRequestAuth('/api/command/run', {}, 'tok-1').status).toBe(403);
+    expect(
+      validateLocalRequestAuth('/api/command/run', { 'x-lift-token': 'wrong' }, 'tok-1').ok,
+    ).toBe(false);
+    expect(
+      validateLocalRequestAuth(
+        '/api/command/run',
+        { 'x-lift-token': 'tok-1', origin: 'https://evil.example' },
+        'tok-1',
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateLocalRequestAuth(
+        '/api/command/run',
+        { 'x-lift-token': 'tok-1', origin: 'http://127.0.0.1:4321' },
+        'tok-1',
+      ).ok,
+    ).toBe(true);
+
+    expect(validateLocalRequestAuth('/api/telemetry/conversation', {}, 'tok-1').ok).toBe(false);
+    expect(validateLocalRequestAuth('/api/telemetry/conversation', {}, 'tok-1').status).toBe(403);
+    expect(
+      validateLocalRequestAuth(
+        '/api/telemetry/conversation',
+        { 'x-lift-token': 'tok-1', origin: 'http://127.0.0.1:4321' },
+        'tok-1',
+      ).ok,
+    ).toBe(true);
+  });
+
+  it('integrates fetchLsPlugins in /api/resources and attaches lsVerified only when LS responds', async () => {
+    const { geminiHome } = setupIsolatedEnv();
+    clearLsPluginsCache();
+
+    const verifiedDir = join(geminiHome, 'config', 'plugins', 'verified-plugin');
+    const unverifiedDir = join(geminiHome, 'config', 'plugins', 'other-plugin');
+    mkdirSync(verifiedDir, { recursive: true });
+    mkdirSync(unverifiedDir, { recursive: true });
+    writeFileSync(
+      join(verifiedDir, 'plugin.json'),
+      JSON.stringify({ name: 'verified-plugin', version: '1.0.0' }),
+    );
+    writeFileSync(
+      join(unverifiedDir, 'plugin.json'),
+      JSON.stringify({ name: 'other-plugin', version: '1.0.0' }),
+    );
+
+    const server = createServer((req, res) => {
+      if (
+        req.url === '/exa.language_server_pb.LanguageServerService/GetAllPlugins' &&
+        req.headers['x-codeium-csrf-token'] === 'test-csrf'
+      ) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            plugins: [{ name: 'verified-plugin', path: verifiedDir, enabled: true }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen()));
+    try {
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') throw new Error('Failed to bind mock LS server');
+      process.env.ANTIGRAVITY_LS_ADDRESS = `127.0.0.1:${addr.port}`;
+      process.env.ANTIGRAVITY_CSRF_TOKEN = 'test-csrf';
+      clearLsPluginsCache();
+
+      const resWithLs = await dispatchApi('/api/resources', { project: 'global' });
+      expect(resWithLs.status).toBe(200);
+      const pluginsWithLs = (resWithLs.body as {
+        plugins: Array<{ name: string; lsVerified?: boolean }>;
+      }).plugins;
+      expect(pluginsWithLs.find((p) => p.name === 'verified-plugin')?.lsVerified).toBe(true);
+      expect(pluginsWithLs.find((p) => p.name === 'other-plugin')?.lsVerified).toBeUndefined();
+    } finally {
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    }
+
+    // When LS is unavailable, lsVerified is omitted
+    delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+    clearLsPluginsCache();
+
+    const resNoLs = await dispatchApi('/api/resources', { project: 'global' });
+    expect(resNoLs.status).toBe(200);
+    const pluginsNoLs = (resNoLs.body as {
+      plugins: Array<{ name: string; lsVerified?: boolean }>;
+    }).plugins;
+    expect(pluginsNoLs.find((p) => p.name === 'verified-plugin')?.lsVerified).toBeUndefined();
+  });
+
+  it('POST /api/revision detects external filesystem changes and returns unchanged=true on match', async () => {
+    const { root, geminiHome } = setupIsolatedEnv();
+    const projDir = join(root, 'rev-proj');
+    mkdirSync(join(projDir, '.agents', 'skills'), { recursive: true });
+
+    const r1 = await dispatchApi('/api/revision', { project: projDir });
+    expect(r1.status).toBe(200);
+    const body1 = r1.body as { revision: string; unchanged: boolean };
+    expect(typeof body1.revision).toBe('string');
+    expect(body1.revision.length).toBeGreaterThan(0);
+    expect(body1.unchanged).toBe(false);
+
+    // Passing matching revision returns unchanged: true
+    const r2 = await dispatchApi('/api/revision', { project: projDir, revision: body1.revision });
+    expect(r2.status).toBe(200);
+    expect(r2.body).toEqual({ revision: body1.revision, unchanged: true });
+
+    // Direct helper matches too
+    const directRev = await computeBackendRevision(undefined, projDir);
+    expect(directRev).toBe(body1.revision);
+
+    // External change on disk in global skills produces a new revision
+    const extSkillDir = join(geminiHome, 'config', 'skills', 'ext-skill');
+    mkdirSync(extSkillDir, { recursive: true });
+    writeFileSync(join(extSkillDir, 'SKILL.md'), '---\nname: ext-skill\n---\nhello', 'utf8');
+
+    const r3 = await dispatchApi('/api/revision', { project: projDir, revision: body1.revision });
+    expect(r3.status).toBe(200);
+    const body3 = r3.body as { revision: string; unchanged: boolean };
+    expect(body3.unchanged).toBe(false);
+    expect(body3.revision).not.toBe(body1.revision);
+  });
+
+  it('POST /api/init returns runtimeEnvironment, hostConversationId when trusted, and runs recovery safely', async () => {
+    const { root } = setupIsolatedEnv();
+    process.env.LIFT_PLUGIN_ROOT = root; // non-git dir: recoverInterruptedPluginUpdate returns safely
+    delete process.env.SSH_CONNECTION;
+    delete process.env.SSH_CLIENT;
+    delete process.env.SSH_TTY;
+    delete process.env.ANTIGRAVITY_REMOTE_SSH;
+    delete process.env.WSL_DISTRO_NAME;
+    delete process.env.WSL_INTEROP;
+    delete process.env.VSCODE_IPC_HOOK_CLI;
+
+    const res = await dispatchApi(
+      '/api/init',
+      {},
+      undefined,
+      { source: 'sidecar', trustedConversationId: 'host-conv-42' },
+    );
+    expect(res.status).toBe(200);
+    const body = res.body as {
+      hostConversationId?: string;
+      runtimeEnvironment: {
+        isRemoteSsh: boolean;
+        isWsl: boolean;
+        cdpProvisionSupported: boolean;
+        cdpProbeSupported: boolean;
+      };
+    };
+    expect(body.hostConversationId).toBe('host-conv-42');
+    expect(body.runtimeEnvironment).toEqual({
+      isRemoteSsh: false,
+      isWsl: false,
+      cdpProvisionSupported: true,
+      cdpProbeSupported: true,
+    });
+  });
+
+  it('POST /api/cdp/provision returns 400 when Remote SSH or WSL disables CDP provisioning', async () => {
+    setupIsolatedEnv();
+    process.env.SSH_CONNECTION = '10.0.0.1 12345 10.0.0.2 22';
+    const sshRes = await dispatchApi('/api/cdp/provision', { enable: true });
+    expect(sshRes.status).toBe(400);
+    expect((sshRes.body as { error: string }).error).toMatch(/Remote SSH/i);
+
+    delete process.env.SSH_CONNECTION;
+    process.env.WSL_DISTRO_NAME = 'Ubuntu';
+    const wslRes = await dispatchApi('/api/cdp/provision', { enable: true });
+    expect(wslRes.status).toBe(400);
+    expect((wslRes.body as { error: string }).error).toMatch(/WSL/i);
   });
 });
 
