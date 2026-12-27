@@ -342,6 +342,7 @@ export async function runCli(
           telemetry = await readConversationTelemetry({
             conversationId: opts.conversation,
             geminiHome: ctx.geminiHome,
+            appDataDir: ctx.env.ANTIGRAVITY_DATA_DIR?.trim() || join(ctx.geminiHome, 'antigravity'),
           });
         } catch {
           telemetry = null;

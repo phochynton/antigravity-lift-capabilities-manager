@@ -3030,6 +3030,112 @@ import { readdir as readdir4, readFile as readFile7, rename as rename6, stat as 
 import { homedir as homedir4 } from "node:os";
 import { basename as basename5, join as join8, resolve as resolve7 } from "node:path";
 import { pathToFileURL } from "node:url";
+
+// src/core/environment.ts
+var STANDARD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+var REMOTE_CONTROL_ID_RE = /^rc~([A-Za-z0-9_-]{1,64})~([A-Za-z0-9_-]{1,120})$/;
+var URI_WITH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)(.*)$/;
+function hasNonEmptyEnv(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+function normalizeUriPath(rawPath) {
+  let decoded = safeDecode(rawPath);
+  if (/^\/[A-Za-z]:/.test(decoded)) {
+    decoded = decoded.slice(1);
+  }
+  return decoded;
+}
+function detectRuntimeEnvironment(env = process.env, _platform = process.platform) {
+  const hasSshDirect = hasNonEmptyEnv(env.SSH_CONNECTION) || hasNonEmptyEnv(env.SSH_CLIENT) || hasNonEmptyEnv(env.SSH_TTY) || env.ANTIGRAVITY_REMOTE_SSH === "1";
+  const hasRemoteContainers = hasNonEmptyEnv(env.REMOTE_CONTAINERS) && env.REMOTE_CONTAINERS !== "0" && env.REMOTE_CONTAINERS !== "false";
+  const hasAnySshVar = Object.entries(env).some(
+    ([key, val]) => key.startsWith("SSH_") && hasNonEmptyEnv(val)
+  );
+  const hasVscodeIpcPaired = hasNonEmptyEnv(env.VSCODE_IPC_HOOK_CLI) && (hasRemoteContainers || hasAnySshVar);
+  const isRemoteSsh = hasSshDirect || hasVscodeIpcPaired;
+  const isWsl = hasNonEmptyEnv(env.WSL_DISTRO_NAME) || hasNonEmptyEnv(env.WSL_INTEROP);
+  return {
+    isRemoteSsh,
+    isWsl,
+    cdpProvisionSupported: !isRemoteSsh && !isWsl,
+    cdpProbeSupported: !isRemoteSsh
+  };
+}
+function validateConversationId(id) {
+  if (typeof id !== "string") return null;
+  if (STANDARD_ID_RE.test(id) || REMOTE_CONTROL_ID_RE.test(id)) {
+    return id;
+  }
+  return null;
+}
+function parseConversationIdInfo(id) {
+  const valid = validateConversationId(id);
+  if (!valid) return null;
+  const rcMatch = REMOTE_CONTROL_ID_RE.exec(valid);
+  if (rcMatch) {
+    return {
+      raw: valid,
+      isRemoteControl: true,
+      device: rcMatch[1],
+      sessionId: rcMatch[2]
+    };
+  }
+  return {
+    raw: valid,
+    isRemoteControl: false
+  };
+}
+function parseWorkspaceUri(uri) {
+  const trimmed = uri.trim();
+  if (!trimmed) {
+    return { raw: uri, scheme: "" };
+  }
+  const match = URI_WITH_SCHEME_RE.exec(trimmed);
+  if (!match) {
+    return {
+      raw: uri,
+      scheme: "file",
+      localPath: trimmed
+    };
+  }
+  const scheme = match[1].toLowerCase();
+  const rawAuthority = match[2];
+  const rawPath = (match[3] ?? "").split(/[?#]/)[0] ?? "";
+  if (scheme === "file") {
+    let localPath = normalizeUriPath(rawPath);
+    if (rawAuthority && rawAuthority.toLowerCase() !== "localhost") {
+      localPath = `//${safeDecode(rawAuthority)}${localPath}`;
+    }
+    return {
+      raw: uri,
+      scheme,
+      ...localPath ? { localPath } : {}
+    };
+  }
+  if (scheme === "vscode-remote") {
+    const remoteAuthority = safeDecode(rawAuthority);
+    const localPath = normalizeUriPath(rawPath);
+    return {
+      raw: uri,
+      scheme,
+      ...remoteAuthority ? { remoteAuthority } : {},
+      ...localPath ? { localPath } : {}
+    };
+  }
+  return {
+    raw: uri,
+    scheme
+  };
+}
+
+// src/core/projects.ts
 function normalizePath(targetPath) {
   const trimmed = targetPath.trim();
   if (!trimmed) return "";
@@ -3132,6 +3238,9 @@ function uriToLocalPath(rawUri) {
   if (!trimmed) return null;
   if (!trimmed.includes("://")) {
     return trimmed;
+  }
+  if (trimmed.startsWith("vscode-remote://") || trimmed.startsWith("antigravity://")) {
+    return parseWorkspaceUri(trimmed).localPath ?? null;
   }
   if (!trimmed.startsWith("file://")) {
     return null;
@@ -4140,6 +4249,7 @@ async function applyPluginUpdate(opts) {
   let currentCommit;
   let remoteCommit;
   let commitsBehind = 0;
+  let rollbackState = null;
   try {
     const recovery = await recoverInterruptedPluginUpdateUnlocked(repoDir, defaultIsPidAlive);
     if (!recovery.recovered && recovery.reason !== "no-marker") {
@@ -4210,15 +4320,20 @@ async function applyPluginUpdate(opts) {
       startedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
     await writeUpdateMarker(markerPath, marker);
+    rollbackState = { origHead, targetSha, addedPaths, markerPath };
+    await opts.onPhase?.("staging");
     await runGit(repoDir, ["checkout", "--no-overlay", targetSha, "--", ".", ":(exclude)plugin.json"]);
     marker.phase = "manifest";
     await writeUpdateMarker(markerPath, marker);
+    await opts.onPhase?.("manifest");
     if (await gitBlobHash(repoDir, targetSha, "plugin.json") !== null) {
       await runGit(repoDir, ["checkout", targetSha, "--", "plugin.json"]);
     }
     marker.phase = "advancing";
     await writeUpdateMarker(markerPath, marker);
+    await opts.onPhase?.("advancing");
     await runGit(repoDir, ["reset", "--soft", targetSha]);
+    rollbackState = null;
     await safeUnlink(markerPath);
     const newCommit = await runGit(repoDir, ["rev-parse", "--short", "HEAD"]);
     const version = await readPluginVersion(repoDir);
@@ -4239,6 +4354,27 @@ async function applyPluginUpdate(opts) {
       message
     };
   } catch (err) {
+    if (rollbackState) {
+      try {
+        const headNow = await tryRunGit(repoDir, ["rev-parse", "HEAD"]);
+        if (headNow === rollbackState.targetSha) {
+          await safeUnlink(rollbackState.markerPath);
+        } else {
+          for (const relPath of rollbackState.addedPaths) {
+            const fullPath = join9(repoDir, relPath);
+            if (!existsSync3(fullPath)) continue;
+            const targetHash = await gitBlobHash(repoDir, rollbackState.targetSha, relPath);
+            const wtHash = await worktreeBlobHash(repoDir, relPath);
+            if (targetHash !== null && wtHash === targetHash) {
+              await safeUnlink(fullPath);
+            }
+          }
+          await runGit(repoDir, ["reset", "--hard", rollbackState.origHead]);
+          await safeUnlink(rollbackState.markerPath);
+        }
+      } catch {
+      }
+    }
     const message = err instanceof Error ? err.message : String(err);
     await writeLiftSettings(opts.liftHome, {
       lastUpdateCheckAt: checkedAt,
@@ -4258,53 +4394,6 @@ async function applyPluginUpdate(opts) {
   } finally {
     await lock.release();
   }
-}
-
-// src/core/environment.ts
-var STANDARD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-var REMOTE_CONTROL_ID_RE = /^rc~([A-Za-z0-9_-]{1,64})~([A-Za-z0-9_-]{1,120})$/;
-function hasNonEmptyEnv(value) {
-  return typeof value === "string" && value.trim().length > 0;
-}
-function detectRuntimeEnvironment(env = process.env, _platform = process.platform) {
-  const hasSshDirect = hasNonEmptyEnv(env.SSH_CONNECTION) || hasNonEmptyEnv(env.SSH_CLIENT) || hasNonEmptyEnv(env.SSH_TTY) || env.ANTIGRAVITY_REMOTE_SSH === "1";
-  const hasRemoteContainers = hasNonEmptyEnv(env.REMOTE_CONTAINERS) && env.REMOTE_CONTAINERS !== "0" && env.REMOTE_CONTAINERS !== "false";
-  const hasAnySshVar = Object.entries(env).some(
-    ([key, val]) => key.startsWith("SSH_") && hasNonEmptyEnv(val)
-  );
-  const hasVscodeIpcPaired = hasNonEmptyEnv(env.VSCODE_IPC_HOOK_CLI) && (hasRemoteContainers || hasAnySshVar);
-  const isRemoteSsh = hasSshDirect || hasVscodeIpcPaired;
-  const isWsl = hasNonEmptyEnv(env.WSL_DISTRO_NAME) || hasNonEmptyEnv(env.WSL_INTEROP);
-  return {
-    isRemoteSsh,
-    isWsl,
-    cdpProvisionSupported: !isRemoteSsh && !isWsl,
-    cdpProbeSupported: !isRemoteSsh
-  };
-}
-function validateConversationId(id) {
-  if (typeof id !== "string") return null;
-  if (STANDARD_ID_RE.test(id) || REMOTE_CONTROL_ID_RE.test(id)) {
-    return id;
-  }
-  return null;
-}
-function parseConversationIdInfo(id) {
-  const valid = validateConversationId(id);
-  if (!valid) return null;
-  const rcMatch = REMOTE_CONTROL_ID_RE.exec(valid);
-  if (rcMatch) {
-    return {
-      raw: valid,
-      isRemoteControl: true,
-      device: rcMatch[1],
-      sessionId: rcMatch[2]
-    };
-  }
-  return {
-    raw: valid,
-    isRemoteControl: false
-  };
 }
 
 // src/core/ls-client.ts
@@ -8052,8 +8141,10 @@ async function dispatchApiInner(pathname, payload = {}, acceptLanguage, caller) 
         }
         const settings = await writeLiftSettings(paths.liftHome, patch);
         if (patch.cdpEnabled !== void 0 || patch.cdpPort !== void 0 || patch.autoOpenOnNewChat !== void 0) {
-          await syncTopbarBridge(settings).catch(() => {
-          });
+          if (detectRuntimeEnvironment().cdpProbeSupported) {
+            await syncTopbarBridge(settings).catch(() => {
+            });
+          }
         }
         const locale = settings.locale === "auto" ? resolveLocale(acceptLanguage) : settings.locale;
         return { status: 200, body: { settings, locale } };
@@ -9229,6 +9320,20 @@ async function dispatchApiInner(pathname, payload = {}, acceptLanguage, caller) 
         const settings = await readLiftSettings(paths.liftHome);
         const enabled = Boolean(settings.cdpEnabled);
         const port = settings.cdpPort ?? 9222;
+        const runtimeEnv = detectRuntimeEnvironment();
+        if (!runtimeEnv.cdpProbeSupported) {
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              enabled,
+              port,
+              autoOpenOnNewChat: settings.autoOpenOnNewChat ?? true,
+              status: enabled ? "unavailable" : "disabled",
+              injected: false
+            }
+          };
+        }
         const bridgeState = await syncTopbarBridge(settings);
         return {
           status: 200,

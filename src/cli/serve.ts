@@ -282,6 +282,7 @@ export async function startLiftServe(opts: ServeOptions = {}): Promise<ServeHand
   const sessions = new Map<string, SessionRecord>();
 
   let lastRevision: string | null = null;
+  let lastWatchedProjectDir: string | undefined;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let pollInFlight = false;
@@ -348,7 +349,7 @@ export async function startLiftServe(opts: ServeOptions = {}): Promise<ServeHand
         if (pollInFlight) return;
         pollInFlight = true;
         backend
-          .computeBackendRevision()
+          .computeBackendRevision(undefined, lastWatchedProjectDir)
           .then((rev) => {
             if (lastRevision === null) {
               lastRevision = rev;
@@ -484,6 +485,14 @@ export async function startLiftServe(opts: ServeOptions = {}): Promise<ServeHand
         return;
       }
 
+      if (method === 'GET' && pathname === '/full/') {
+        applySecurityHeaders(res);
+        res.statusCode = 302;
+        res.setHeader('Location', reqUrl.search ? `/full${reqUrl.search}` : '/full');
+        res.end();
+        return;
+      }
+
       if (method === 'GET' && pathname === '/full') {
         const html = await renderHtmlWithCsrf(session.csrfToken);
         applySecurityHeaders(res);
@@ -521,7 +530,9 @@ export async function startLiftServe(opts: ServeOptions = {}): Promise<ServeHand
 
       if (method === 'GET' && pathname === '/events') {
         if (lastRevision === null) {
-          lastRevision = await backend.computeBackendRevision().catch(() => null);
+          lastRevision = await backend
+            .computeBackendRevision(undefined, lastWatchedProjectDir)
+            .catch(() => null);
         }
         applySecurityHeaders(res);
         res.statusCode = 200;
@@ -557,6 +568,21 @@ export async function startLiftServe(opts: ServeOptions = {}): Promise<ServeHand
           return;
         }
 
+        if (pathname === '/api/resources' || pathname === '/api/revision') {
+          const proj = parsedBody.payload.project;
+          if (typeof proj === 'string' && proj.trim().length > 0 && proj.trim() !== 'global') {
+            lastWatchedProjectDir = proj.trim();
+          } else if (
+            Array.isArray(parsedBody.payload.projectPaths) &&
+            typeof parsedBody.payload.projectPaths[0] === 'string' &&
+            parsedBody.payload.projectPaths[0].trim().length > 0
+          ) {
+            lastWatchedProjectDir = parsedBody.payload.projectPaths[0].trim();
+          } else if (proj === null || proj === 'global') {
+            lastWatchedProjectDir = undefined;
+          }
+        }
+
         const acceptLanguage = getHeaderString(req.headers, 'accept-language');
         const apiRes = await backend.dispatchApi(
           pathname,
@@ -573,7 +599,9 @@ export async function startLiftServe(opts: ServeOptions = {}): Promise<ServeHand
           !READ_ONLY_API_ROUTES.has(pathname) &&
           totalSseClients() > 0
         ) {
-          const nextRev = await backend.computeBackendRevision().catch(() => null);
+          const nextRev = await backend
+            .computeBackendRevision(undefined, lastWatchedProjectDir)
+            .catch(() => null);
           if (nextRev !== null) {
             lastRevision = nextRev;
             broadcastSse(`event: refresh\ndata: ${JSON.stringify({ revision: nextRev })}\n\n`);

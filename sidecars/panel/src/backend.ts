@@ -1603,7 +1603,9 @@ async function dispatchApiInner(
           patch.cdpPort !== undefined ||
           patch.autoOpenOnNewChat !== undefined
         ) {
-          await syncTopbarBridge(settings).catch(() => {});
+          if (detectRuntimeEnvironment().cdpProbeSupported) {
+            await syncTopbarBridge(settings).catch(() => {});
+          }
         }
         const locale: SupportedLocale =
           settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
@@ -3012,6 +3014,20 @@ async function dispatchApiInner(
         const settings = await readLiftSettings(paths.liftHome);
         const enabled = Boolean(settings.cdpEnabled);
         const port = settings.cdpPort ?? 9222;
+        const runtimeEnv = detectRuntimeEnvironment();
+        if (!runtimeEnv.cdpProbeSupported) {
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              enabled,
+              port,
+              autoOpenOnNewChat: settings.autoOpenOnNewChat ?? true,
+              status: enabled ? 'unavailable' : 'disabled',
+              injected: false,
+            },
+          };
+        }
         const bridgeState = await syncTopbarBridge(settings);
         return {
           status: 200,

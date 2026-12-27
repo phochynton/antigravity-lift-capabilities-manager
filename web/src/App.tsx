@@ -94,10 +94,13 @@ export function App() {
   selectedProjectIdRef.current = selectedProjectId;
   const lastRevisionRef = useRef<string | undefined>(undefined);
   const selectedProjectRef = useRef<string | null>(null);
+  const selectedProjectPathsRef = useRef<string[] | undefined>(undefined);
 
   const selectedProjectObj = projects.find((p) => p.id === selectedProjectId) ?? null;
   const selectedProject = selectedProjectObj?.path || inspectedFolderPath || null;
   selectedProjectRef.current = selectedProject;
+  selectedProjectPathsRef.current =
+    selectedProjectObj?.paths ?? (inspectedFolderPath ? [inspectedFolderPath] : undefined);
   const isPathlessProject = Boolean(selectedProjectObj && !selectedProjectObj.path);
 
   const t = MESSAGES[locale];
@@ -235,6 +238,19 @@ export function App() {
   }, [activeTab]);
 
   useEffect(() => {
+    const refreshActiveView = async () => {
+      await syncProjectsInBackground();
+      try {
+        await loadResources(
+          selectedProjectRef.current,
+          selectedProjectIdRef.current,
+          selectedProjectPathsRef.current,
+        );
+      } catch {
+        // ignore silent background resource refresh errors
+      }
+    };
+
     const checkRevisionAndSync = async () => {
       if (document.visibilityState !== 'visible') return;
       try {
@@ -244,7 +260,7 @@ export function App() {
         });
         if (!rev.unchanged) {
           lastRevisionRef.current = rev.revision;
-          await syncProjectsInBackground();
+          await refreshActiveView();
         }
       } catch {
         // ignore silent revision check errors
@@ -277,7 +293,7 @@ export function App() {
       try {
         eventSource = new EventSource('/events');
         eventSource.addEventListener('refresh', () => {
-          void syncProjectsInBackground();
+          void refreshActiveView();
         });
       } catch {
         eventSource = null;
@@ -295,7 +311,7 @@ export function App() {
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [syncProjectsInBackground]);
+  }, [loadResources, syncProjectsInBackground]);
 
   const handleSelectProject = async (projectId: string | null) => {
     setSelectedProjectId(projectId);

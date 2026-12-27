@@ -546,4 +546,36 @@ describe('Staged applyPluginUpdate & crash recovery', { timeout: 30000 }, () => 
     expect(existsSync(indexLockPath)).toBe(false);
     expect(existsSync(markerPath)).toBe(false);
   });
+
+  it('10. in-process error during staged update rolls back to origHead, removes marker, and preserves unrelated untracked files', async () => {
+    const { clientDir, liftHome, origHead } = createFixtureRepos();
+    // Place an unrelated untracked user file ignored via .git/info/exclude so pre-flight porcelain is clean
+    writeFileSync(join(clientDir, '.git', 'info', 'exclude'), 'notes.tmp\n', 'utf8');
+    writeFileSync(join(clientDir, 'notes.tmp'), 'user personal notes\n', 'utf8');
+
+    const result = await applyPluginUpdate({
+      repoDir: clientDir,
+      liftHome,
+      onPhase: (phase) => {
+        if (phase === 'manifest') {
+          throw new Error('Simulated failure during manifest checkout');
+        }
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe('error');
+    expect(result.message).toContain('Simulated failure during manifest checkout');
+    expect(git(clientDir, ['rev-parse', 'HEAD'])).toBe(origHead);
+    expect(git(clientDir, ['status', '--porcelain'])).toBe('');
+    expect(readFileSync(join(clientDir, 'keep.txt'), 'utf8')).toContain('original');
+    expect(existsSync(join(clientDir, 'added.txt'))).toBe(false);
+    expect(existsSync(join(clientDir, 'renamed.txt'))).toBe(false);
+    expect(existsSync(join(clientDir, 'to-rename.txt'))).toBe(true);
+    expect(existsSync(join(clientDir, 'to-delete.txt'))).toBe(true);
+    expect(JSON.parse(readFileSync(join(clientDir, 'plugin.json'), 'utf8')).version).toBe('1.0.0');
+    expect(existsSync(join(clientDir, '.git', 'lift-update-in-progress.json'))).toBe(false);
+    expect(existsSync(join(clientDir, '.git', 'lift-update.lock'))).toBe(false);
+    expect(readFileSync(join(clientDir, 'notes.tmp'), 'utf8')).toBe('user personal notes\n');
+  });
 });

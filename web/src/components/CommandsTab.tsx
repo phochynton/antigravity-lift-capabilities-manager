@@ -26,6 +26,30 @@ const RUNNER_PRESETS = [
   'help',
 ];
 
+function parsePluginInstallCommand(input: string): { source: string; name?: string } | null {
+  const prefixMatch = /^(?:\/?lift\s+)?plugin\s+install\s+(.+)$/i.exec(input.trim());
+  if (!prefixMatch) return null;
+  const rest = prefixMatch[1].trim();
+  const tokens: string[] = [];
+  const tokenRe = /"([^"]+)"|'([^']+)'|([^\s"']+)/g;
+  let match: RegExpExecArray | null;
+  let lastIndex = 0;
+  while ((match = tokenRe.exec(rest)) !== null) {
+    if (rest.slice(lastIndex, match.index).trim().length > 0) {
+      return null;
+    }
+    tokens.push(match[1] ?? match[2] ?? match[3]);
+    lastIndex = tokenRe.lastIndex;
+  }
+  if (rest.slice(lastIndex).trim().length > 0) {
+    return null;
+  }
+  if (tokens.length < 1 || tokens.length > 2) {
+    return null;
+  }
+  return { source: tokens[0], name: tokens[1] };
+}
+
 export function CommandsTab({
   selectedProject,
   t,
@@ -170,14 +194,12 @@ export function CommandsTab({
       const trimmed = cmd.trim();
       if (!trimmed) return;
 
-      const pluginInstallMatch = /^plugin\s+install\s+(\S+)(?:\s+(\S+))?$/i.exec(trimmed);
-      if (pluginInstallMatch) {
-        const source = pluginInstallMatch[1].replace(/^["']|["']$/g, '');
-        const name = pluginInstallMatch[2]?.replace(/^["']|["']$/g, '');
+      const parsedPluginInstall = parsePluginInstallCommand(trimmed);
+      if (parsedPluginInstall) {
         await executePluginInstall({
           command: trimmed,
-          source,
-          name,
+          source: parsedPluginInstall.source,
+          name: parsedPluginInstall.name,
           scope: selectedProject ? 'project' : 'global',
           project: selectedProject,
           allowPluginHooks: false,

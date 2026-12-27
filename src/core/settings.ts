@@ -697,6 +697,7 @@ export async function checkPluginUpdate(opts: {
 export async function applyPluginUpdate(opts: {
   repoDir: string;
   liftHome: string;
+  onPhase?: (phase: 'staging' | 'manifest' | 'advancing') => void | Promise<void>;
 }): Promise<UpdateCheckResult> {
   const repoDir = resolve(opts.repoDir);
   const checkedAt = new Date().toISOString();
@@ -735,6 +736,12 @@ export async function applyPluginUpdate(opts: {
   let currentCommit: string | undefined;
   let remoteCommit: string | undefined;
   let commitsBehind = 0;
+  let rollbackState: {
+    origHead: string;
+    targetSha: string;
+    addedPaths: string[];
+    markerPath: string;
+  } | null = null;
 
   try {
     // 1. Recover any previously interrupted update before pre-flight
@@ -820,19 +827,24 @@ export async function applyPluginUpdate(opts: {
       startedAt: new Date().toISOString(),
     };
     await writeUpdateMarker(markerPath, marker);
+    rollbackState = { origHead, targetSha, addedPaths, markerPath };
 
+    await opts.onPhase?.('staging');
     await runGit(repoDir, ['checkout', '--no-overlay', targetSha, '--', '.', ':(exclude)plugin.json']);
 
     marker.phase = 'manifest';
     await writeUpdateMarker(markerPath, marker);
+    await opts.onPhase?.('manifest');
     if ((await gitBlobHash(repoDir, targetSha, 'plugin.json')) !== null) {
       await runGit(repoDir, ['checkout', targetSha, '--', 'plugin.json']);
     }
 
     marker.phase = 'advancing';
     await writeUpdateMarker(markerPath, marker);
+    await opts.onPhase?.('advancing');
     await runGit(repoDir, ['reset', '--soft', targetSha]);
 
+    rollbackState = null;
     await safeUnlink(markerPath);
 
     const newCommit = await runGit(repoDir, ['rev-parse', '--short', 'HEAD']);
@@ -856,6 +868,29 @@ export async function applyPluginUpdate(opts: {
       message,
     };
   } catch (err) {
+    if (rollbackState) {
+      try {
+        const headNow = await tryRunGit(repoDir, ['rev-parse', 'HEAD']);
+        if (headNow === rollbackState.targetSha) {
+          await safeUnlink(rollbackState.markerPath);
+        } else {
+          for (const relPath of rollbackState.addedPaths) {
+            const fullPath = join(repoDir, relPath);
+            if (!existsSync(fullPath)) continue;
+            const targetHash = await gitBlobHash(repoDir, rollbackState.targetSha, relPath);
+            const wtHash = await worktreeBlobHash(repoDir, relPath);
+            if (targetHash !== null && wtHash === targetHash) {
+              await safeUnlink(fullPath);
+            }
+          }
+          await runGit(repoDir, ['reset', '--hard', rollbackState.origHead]);
+          await safeUnlink(rollbackState.markerPath);
+        }
+      } catch {
+        // Leave marker on disk so next startup crash-recovery can reconcile
+      }
+    }
+
     const message = err instanceof Error ? err.message : String(err);
     await writeLiftSettings(opts.liftHome, {
       lastUpdateCheckAt: checkedAt,
