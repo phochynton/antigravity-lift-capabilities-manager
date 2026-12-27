@@ -1,11 +1,23 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
+  discoverDevToolsActivePorts,
   mountLiftTopbar,
   TopbarBridge,
+  TOPBAR_RPC_BINDING,
   type MinimalDocument,
   type MinimalElement,
   type MinimalEvent,
+  type MinimalWebSocket,
 } from '../../src/cdp/topbar-bridge.js';
+import {
+  patchArgvJsonContent,
+  patchLaunchArguments,
+} from '../../src/cdp/provision.js';
 
 function createMockElement(tagName: string): MinimalElement & { dispatch(type: string, ev?: Partial<MinimalEvent>): void } {
   const listeners = new Map<string, Set<(ev: MinimalEvent) => void>>();
@@ -180,5 +192,146 @@ describe('Task 7: Opt-in Electron CDP ShadowDOM Topbar Bridge', () => {
 
     h1.unmount();
     expect(doc.querySelectorAll('[data-lift-topbar-btn]')).toHaveLength(0);
+  });
+
+  it('connects to CDP target WebSocket, registers Runtime.addBinding, injects ShadowDOM script, and handles RPC calls', async () => {
+    const server = createServer((req, res) => {
+      if (req.url === '/json/list') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify([
+            {
+              type: 'page',
+              url: 'file:///app/index.html',
+              webSocketDebuggerUrl: 'ws://127.0.0.1/devtools/page/1',
+            },
+          ]),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const { port } = server.address() as AddressInfo;
+
+    const sent: Array<{ id: number; method: string; params?: Record<string, unknown> }> = [];
+    const wsListeners = new Map<string, Array<(ev: { data?: unknown }) => void>>();
+    const mockWs: MinimalWebSocket = {
+      readyState: 1,
+      send(data: string) {
+        sent.push(JSON.parse(data));
+      },
+      close() {
+        this.readyState = 3;
+      },
+      addEventListener(type, listener) {
+        const arr = wsListeners.get(type) ?? [];
+        arr.push(listener);
+        wsListeners.set(type, arr);
+        if (type === 'open') {
+          queueMicrotask(() => listener({}));
+        }
+      },
+    };
+
+    const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const bridge = new TopbarBridge({
+      cdpEnabled: true,
+      port,
+      autoOpenOnNewChat: false,
+      probeTimeoutMs: 1000,
+      webSocketFactory: () => mockWs,
+      onRpc: async (method, params) => {
+        rpcCalls.push({ method, params });
+        return { ok: true, skills: [] };
+      },
+    });
+
+    try {
+      expect(await bridge.start()).toBe('connected');
+      expect(bridge.getStatus().injected).toBe(true);
+      expect(sent.some((m) => m.method === 'Runtime.addBinding' && m.params?.name === TOPBAR_RPC_BINDING)).toBe(true);
+      expect(sent.some((m) => m.method === 'Runtime.evaluate' && String(m.params?.expression).includes('data-lift-topbar-btn'))).toBe(true);
+
+      // Simulate incoming RPC from injected ShadowDOM popover
+      for (const listener of wsListeners.get('message') ?? []) {
+        listener({
+          data: JSON.stringify({
+            method: 'Runtime.bindingCalled',
+            params: {
+              name: TOPBAR_RPC_BINDING,
+              payload: JSON.stringify({ id: 42, method: 'state', params: { projectId: 'p1' } }),
+            },
+          }),
+        });
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      expect(rpcCalls).toEqual([{ method: 'state', params: { projectId: 'p1' } }]);
+      expect(sent.some((m) => m.method === 'Runtime.evaluate' && String(m.params?.expression).includes('__liftTopbarRpcResolve(42'))).toBe(true);
+
+      await bridge.stop();
+      expect(sent.some((m) => m.method === 'Runtime.evaluate' && String(m.params?.expression).includes('__liftTopbarUnmount'))).toBe(true);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it('discovers dynamic CDP port from DevToolsActivePort and patches launch args / argv.json cleanly', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lift-cdp-active-port-'));
+    const server = createServer((req, res) => {
+      if (req.url === '/json/list') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify([]));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const { port } = server.address() as AddressInfo;
+
+    try {
+      writeFileSync(join(dir, 'DevToolsActivePort'), `${port}\n/devtools/browser/test-id\n`, 'utf8');
+      const discovered = await discoverDevToolsActivePorts([dir]);
+      expect(discovered).toEqual([port]);
+
+      // Bridge with unreachable fallback port still connects via discovered DevToolsActivePort
+      const bridge = new TopbarBridge({
+        cdpEnabled: true,
+        port: 19997,
+        userDataDirs: [dir],
+        probeTimeoutMs: 500,
+      });
+      expect(await bridge.start()).toBe('connected');
+      expect(bridge.getStatus().activePort).toBe(port);
+      await bridge.stop();
+
+      // Launch args patcher
+      const added = patchLaunchArguments('--profile-directory=Default', true);
+      expect(added.changed).toBe(true);
+      expect(added.args).toBe(
+        '--profile-directory=Default --remote-debugging-port=0 --remote-allow-origins=http://127.0.0.1',
+      );
+      const idempotent = patchLaunchArguments(added.args, true);
+      expect(idempotent.changed).toBe(false);
+      const removed = patchLaunchArguments(added.args, false);
+      expect(removed.changed).toBe(true);
+      expect(removed.args).toBe('--profile-directory=Default');
+
+      // argv.json patcher preserves comments and other properties
+      const sampleArgv = '{\n  // user comment\n  "enable-crash-reporter": true\n}\n';
+      const argvAdded = patchArgvJsonContent(sampleArgv, true);
+      expect(argvAdded.changed).toBe(true);
+      expect(argvAdded.content).toContain('// user comment');
+      expect(argvAdded.content).toContain('"remote-debugging-port": "0"');
+      const argvRemoved = patchArgvJsonContent(argvAdded.content, false);
+      expect(argvRemoved.changed).toBe(true);
+      expect(argvRemoved.content).not.toContain('remote-debugging-port');
+      expect(argvRemoved.content).toContain('"enable-crash-reporter": true');
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

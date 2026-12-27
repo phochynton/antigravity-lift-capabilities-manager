@@ -1,8 +1,8 @@
 // sidecars/panel/src/backend.ts
-import { existsSync as existsSync6 } from "node:fs";
-import { mkdir as mkdir8, readdir as readdir5, readFile as readFile9, rename as rename7, rm as rm5, stat as stat6, writeFile as writeFile9 } from "node:fs/promises";
-import { homedir as homedir7 } from "node:os";
-import { dirname as dirname9, join as join11, resolve as resolve8 } from "node:path";
+import { existsSync as existsSync7 } from "node:fs";
+import { mkdir as mkdir8, readdir as readdir5, readFile as readFile11, rename as rename7, rm as rm5, stat as stat6, writeFile as writeFile10 } from "node:fs/promises";
+import { homedir as homedir9 } from "node:os";
+import { dirname as dirname9, join as join13, resolve as resolve8 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/core/budget.ts
@@ -586,15 +586,52 @@ function validatePluginName(name) {
   }
   return trimmed;
 }
+function getErrorCode(err) {
+  return typeof err === "object" && err !== null && "code" in err ? String(err.code ?? "") : "";
+}
+function isWindowsLockError(err) {
+  const code = getErrorCode(err);
+  return code === "EPERM" || code === "EBUSY" || code === "EACCES";
+}
+function isInsideDir(targetPath, parentDir) {
+  const norm = (p2) => process.platform === "win32" ? resolve(p2).toLowerCase() : resolve(p2);
+  const t = norm(targetPath);
+  const p = norm(parentDir);
+  return t === p || t.startsWith(`${p}/`) || t.startsWith(`${p}\\`);
+}
+async function sleepMs(ms) {
+  await new Promise((r) => setTimeout(r, ms));
+}
 async function movePluginDir(src, dest) {
   await mkdir2(dirname2(dest), { recursive: true });
+  if (await isDirectory(dest)) {
+    await rm(dest, { recursive: true, force: true });
+  }
+  const retryDelays = [0, 80, 200];
+  let lastErr;
+  for (const delay of retryDelays) {
+    if (delay > 0) await sleepMs(delay);
+    try {
+      await rename2(src, dest);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const code2 = getErrorCode(err);
+      if (code2 === "EXDEV") break;
+      if (!isWindowsLockError(err)) throw err;
+    }
+  }
+  const code = getErrorCode(lastErr);
+  if (code !== "EXDEV" && !isWindowsLockError(lastErr)) {
+    throw lastErr;
+  }
+  await cp(src, dest, { recursive: true, force: true });
   try {
-    await rename2(src, dest);
-  } catch (err) {
-    const code = typeof err === "object" && err !== null && "code" in err ? err.code : "";
-    if (code !== "EXDEV") throw err;
-    await cp(src, dest, { recursive: true, force: true });
-    await rm(src, { recursive: true, force: true });
+    await rm(src, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  } catch (rmErr) {
+    await rm(dest, { recursive: true, force: true }).catch(() => {
+    });
+    throw rmErr;
   }
 }
 async function listDisabledPlugins(liftHome) {
@@ -639,6 +676,7 @@ async function togglePlugin(opts) {
   if (resolvedPath.startsWith("/opt/antigravity/")) {
     throw new Error("Cannot disable read-only system plugin");
   }
+  const moveFn = opts.moveDirFn ?? movePluginDir;
   const stashRoot = join2(opts.liftHome, "disabled", "plugins");
   const stashPath = join2(stashRoot, safeName);
   const originFile = join2(stashRoot, `.${safeName}.origin.json`);
@@ -650,11 +688,27 @@ async function togglePlugin(opts) {
     await mkdir2(stashRoot, { recursive: true });
     await writeFile2(originFile, `${JSON.stringify({ path: resolvedPath }, null, 2)}
 `, "utf8");
-    await movePluginDir(resolvedPath, stashPath);
+    try {
+      await moveFn(resolvedPath, stashPath);
+    } catch (err) {
+      await rm(originFile, { force: true }).catch(() => {
+      });
+      const globalPluginsDir = opts.geminiHome ? join2(opts.geminiHome, "config", "plugins") : void 0;
+      if (isWindowsLockError(err) && opts.geminiHome && globalPluginsDir && isInsideDir(resolvedPath, globalPluginsDir)) {
+        await setPluginEnabledInGlobalConfig(opts.geminiHome, safeName, false);
+        return;
+      }
+      throw err;
+    }
     return;
   }
   if (!await isDirectory(stashPath)) {
-    if (await isDirectory(resolvedPath)) return;
+    if (await isDirectory(resolvedPath)) {
+      if (opts.geminiHome) {
+        await unblockPluginInGlobalConfig(opts.geminiHome, safeName);
+      }
+      return;
+    }
     throw new Error(`Disabled plugin "${safeName}" not found in ${stashPath}`);
   }
   let restorePath = join2(opts.defaultTargetRoot, safeName);
@@ -665,9 +719,13 @@ async function togglePlugin(opts) {
     }
   } catch {
   }
-  await movePluginDir(stashPath, restorePath);
+  await moveFn(stashPath, restorePath);
   await rm(originFile, { force: true }).catch(() => {
   });
+  if (opts.geminiHome) {
+    await unblockPluginInGlobalConfig(opts.geminiHome, safeName).catch(() => {
+    });
+  }
 }
 function runGitClone(url, dest) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -808,6 +866,57 @@ async function readGlobalConfigDisabledPlugins(geminiHome) {
   }
   return disabled;
 }
+async function writeJsonAtomic(filePath, content) {
+  await mkdir2(dirname2(filePath), { recursive: true });
+  const tmpPath = join2(
+    dirname2(filePath),
+    `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  );
+  try {
+    await writeFile2(tmpPath, content, "utf8");
+    await rename2(tmpPath, filePath);
+  } catch (err) {
+    await rm(tmpPath, { force: true }).catch(() => {
+    });
+    if (isWindowsLockError(err)) {
+      await writeFile2(filePath, content, "utf8");
+      return;
+    }
+    throw err;
+  }
+}
+async function setPluginEnabledInGlobalConfig(geminiHome, pluginName, enabled) {
+  const safeName = validatePluginName(pluginName);
+  const configPath = join2(geminiHome, "config", "config.json");
+  let rawExisting = null;
+  let parsed = {};
+  try {
+    rawExisting = await readFile2(configPath, "utf8");
+    parsed = JSON.parse(rawExisting);
+  } catch (err) {
+    if (!isEnoent2(err)) {
+      throw err;
+    }
+  }
+  const pluginsObj = parsed.plugins && typeof parsed.plugins === "object" && !Array.isArray(parsed.plugins) ? parsed.plugins : {};
+  const existingEntry = pluginsObj[safeName] && typeof pluginsObj[safeName] === "object" && !Array.isArray(pluginsObj[safeName]) ? pluginsObj[safeName] : {};
+  if (existingEntry.enabled === enabled) {
+    return { updated: false, configPath };
+  }
+  if (rawExisting !== null) {
+    await writeFile2(`${configPath}.bak`, rawExisting, "utf8");
+  }
+  const nextConfig = {
+    ...parsed,
+    plugins: {
+      ...pluginsObj,
+      [safeName]: { ...existingEntry, enabled }
+    }
+  };
+  await writeJsonAtomic(configPath, `${JSON.stringify(nextConfig, null, 2)}
+`);
+  return { updated: true, configPath };
+}
 async function unblockPluginInGlobalConfig(geminiHome, pluginName) {
   const safeName = validatePluginName(pluginName);
   const configPath = join2(geminiHome, "config", "config.json");
@@ -830,29 +939,8 @@ async function unblockPluginInGlobalConfig(geminiHome, pluginName) {
   if (!entry || typeof entry !== "object" || entry.enabled !== false) {
     return { unblocked: false, configPath };
   }
-  await writeFile2(`${configPath}.bak`, await readFile2(configPath, "utf8"), "utf8");
-  const nextEntry = { ...entry, enabled: true };
-  const nextConfig = {
-    ...parsed,
-    plugins: {
-      ...pluginsRecord,
-      [safeName]: nextEntry
-    }
-  };
-  const tmpPath = join2(
-    dirname2(configPath),
-    `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-  );
-  try {
-    await writeFile2(tmpPath, `${JSON.stringify(nextConfig, null, 2)}
-`, "utf8");
-    await rename2(tmpPath, configPath);
-  } catch (err) {
-    await rm(tmpPath, { force: true }).catch(() => {
-    });
-    throw err;
-  }
-  return { unblocked: true, configPath };
+  const res = await setPluginEnabledInGlobalConfig(geminiHome, safeName, true);
+  return { unblocked: res.updated, configPath: res.configPath };
 }
 
 // src/core/skills.ts
@@ -4458,7 +4546,675 @@ function rollbackMigration(backupPath) {
   return { restored: errors.length === 0, errors };
 }
 
+// src/cdp/topbar-bridge.ts
+import { readFile as readFile9 } from "node:fs/promises";
+import { homedir as homedir7 } from "node:os";
+import { join as join11 } from "node:path";
+function getDefaultElectronUserDataDirs(platform = process.platform, home = homedir7(), env = process.env) {
+  if (platform === "win32") {
+    const appData = env.APPDATA || join11(home, "AppData", "Roaming");
+    const localAppData = env.LOCALAPPDATA || join11(home, "AppData", "Local");
+    return [
+      join11(appData, "Antigravity"),
+      join11(localAppData, "Antigravity"),
+      join11(appData, "Antigravity IDE")
+    ];
+  }
+  if (platform === "darwin") {
+    return [
+      join11(home, "Library", "Application Support", "Antigravity"),
+      join11(home, "Library", "Application Support", "Antigravity IDE")
+    ];
+  }
+  return [
+    join11(home, ".config", "Antigravity"),
+    join11(home, ".config", "Antigravity IDE")
+  ];
+}
+async function discoverDevToolsActivePorts(userDataDirs) {
+  const dirs = userDataDirs ?? getDefaultElectronUserDataDirs();
+  const ports = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const dir of dirs) {
+    try {
+      const raw = await readFile9(join11(dir, "DevToolsActivePort"), "utf8");
+      const firstLine = raw.split(/\r?\n/)[0]?.trim() ?? "";
+      const port = Number.parseInt(firstLine, 10);
+      if (Number.isFinite(port) && port >= 1 && port <= 65535 && !seen.has(port)) {
+        seen.add(port);
+        ports.push(port);
+      }
+    } catch {
+    }
+  }
+  return ports;
+}
+var DEFAULT_MORE_BUTTON_SELECTORS = [
+  'button[aria-label="Additional Options"]',
+  'button[aria-label="More options"]',
+  'button[data-testid="more-options"]'
+];
+var TOPBAR_RPC_BINDING = "__liftTopbarRpc";
+function buildTopbarInjectionScript(autoOpenOnNewChat) {
+  const selectorsJson = JSON.stringify([
+    ...DEFAULT_MORE_BUTTON_SELECTORS,
+    'button[aria-label*="More"]',
+    'button[aria-label*="Options"]',
+    'button[title*="More"]',
+    'button[title*="Options"]'
+  ]);
+  const bindingName = JSON.stringify(TOPBAR_RPC_BINDING);
+  return `(function(){
+  if (window.__liftTopbarMounted) {
+    window.__liftTopbarAutoOpen = ${autoOpenOnNewChat ? "true" : "false"};
+    return 'already-mounted';
+  }
+  window.__liftTopbarMounted = true;
+  window.__liftTopbarAutoOpen = ${autoOpenOnNewChat ? "true" : "false"};
+  var pending = new Map();
+  var nextId = 1;
+  window.__liftTopbarRpcResolve = function(id, res, err) {
+    var entry = pending.get(id);
+    if (!entry) return;
+    pending.delete(id);
+    if (err) entry.reject(new Error(String(err)));
+    else entry.resolve(res);
+  };
+  function rpc(method, params) {
+    return new Promise(function(resolve, reject) {
+      var fn = window[${bindingName}];
+      if (typeof fn !== 'function') {
+        reject(new Error('CDP binding unavailable'));
+        return;
+      }
+      var id = nextId++;
+      pending.set(id, { resolve: resolve, reject: reject });
+      try {
+        fn(JSON.stringify({ id: id, method: method, params: params || {} }));
+      } catch (e) {
+        pending.delete(id);
+        reject(e);
+      }
+    });
+  }
+  var selectors = ${selectorsJson};
+  function findAnchor() {
+    for (var i = 0; i < selectors.length; i++) {
+      var el = document.querySelector(selectors[i]);
+      if (el && el.parentNode) return el;
+    }
+    return null;
+  }
+  var opened = false;
+  var btn = null;
+  var host = null;
+  var bodyEl = null;
+  function renderPopover(state) {
+    if (!bodyEl) return;
+    bodyEl.textContent = '';
+    if (!state || state.error) {
+      var errDiv = document.createElement('div');
+      errDiv.className = 'muted';
+      errDiv.textContent = (state && state.error) || 'Lift Switcher ready';
+      bodyEl.appendChild(errDiv);
+      return;
+    }
+    var items = [].concat(
+      (state.skills || []).map(function(s){ return { kind: 'skill', name: s.name, enabled: s.enabled !== false }; }),
+      (state.mcps || []).map(function(m){ return { kind: 'mcp', name: m.name, enabled: m.enabled !== false }; })
+    );
+    if (items.length === 0) {
+      var emptyDiv = document.createElement('div');
+      emptyDiv.className = 'muted';
+      emptyDiv.textContent = 'No capabilities found';
+      bodyEl.appendChild(emptyDiv);
+      return;
+    }
+    items.slice(0, 30).forEach(function(item) {
+      var row = document.createElement('label');
+      row.className = 'row';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = item.enabled;
+      cb.addEventListener('change', function() {
+        rpc('toggle', { kind: item.kind, name: item.name, enabled: cb.checked }).catch(function(){});
+      });
+      var tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = item.kind.toUpperCase();
+      var nameSpan = document.createElement('span');
+      nameSpan.className = 'name';
+      nameSpan.textContent = item.name;
+      row.appendChild(cb);
+      row.appendChild(tag);
+      row.appendChild(nameSpan);
+      bodyEl.appendChild(row);
+    });
+  }
+  function positionPopover() {
+    if (!btn || !host) return;
+    var rect = btn.getBoundingClientRect();
+    host.style.top = Math.max(8, rect.bottom + 6) + 'px';
+    host.style.right = Math.max(8, window.innerWidth - rect.right) + 'px';
+  }
+  function openPopover() {
+    if (!host) return;
+    opened = true;
+    positionPopover();
+    host.style.display = 'block';
+    rpc('state', {}).then(renderPopover).catch(function(e){ renderPopover({ error: e.message }); });
+  }
+  function closePopover() {
+    if (!host) return;
+    opened = false;
+    host.style.display = 'none';
+  }
+  function tryMount() {
+    if (document.querySelector('[data-lift-topbar-btn]')) return true;
+    var anchor = findAnchor();
+    if (!anchor || !anchor.parentNode) return false;
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('data-lift-topbar-btn', 'true');
+    btn.setAttribute('aria-label', 'Antigravity Lift');
+    btn.textContent = 'Lift';
+    btn.style.cssText = 'display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 8px;margin-right:4px;border-radius:6px;border:1px solid rgba(128,128,128,0.35);background:rgba(128,128,128,0.12);color:inherit;font-size:12px;font-weight:600;cursor:pointer;';
+    anchor.parentNode.insertBefore(btn, anchor);
+    host = document.createElement('div');
+    host.setAttribute('data-lift-topbar-popover', 'true');
+    host.style.cssText = 'position:fixed;z-index:2147483647;display:none;';
+    var shadow = host.attachShadow({ mode: 'open' });
+    var style = document.createElement('style');
+    style.textContent = ':host{font-family:system-ui,sans-serif}.panel{width:280px;max-height:360px;overflow:auto;background:#1e1e24;color:#f3f4f6;border:1px solid rgba(255,255,255,0.14);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,0.4);padding:10px;font-size:12px}.hdr{font-weight:600;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}.row{display:flex;align-items:center;gap:6px;padding:4px 2px;cursor:pointer}.tag{font-size:10px;opacity:0.75;border:1px solid rgba(255,255,255,0.2);border-radius:4px;padding:1px 4px}.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.muted{opacity:0.7;padding:6px 0}';
+    var panel = document.createElement('div');
+    panel.className = 'panel';
+    panel.setAttribute('data-lift-shadow-root', 'true');
+    var hdr = document.createElement('div');
+    hdr.className = 'hdr';
+    hdr.textContent = 'Antigravity Lift';
+    bodyEl = document.createElement('div');
+    panel.appendChild(hdr);
+    panel.appendChild(bodyEl);
+    shadow.appendChild(style);
+    shadow.appendChild(panel);
+    document.body.appendChild(host);
+    btn.addEventListener('click', function(ev) {
+      ev.stopPropagation();
+      if (opened) closePopover();
+      else openPopover();
+    });
+    document.addEventListener('pointerdown', function(ev) {
+      if (!opened) return;
+      if (ev.target === btn || ev.target === host || (btn && btn.contains(ev.target)) || (host && host.contains(ev.target))) return;
+      closePopover();
+    });
+    document.addEventListener('input', function(ev) {
+      if (opened && ev.target && ev.target.tagName === 'TEXTAREA') closePopover();
+    }, true);
+    return true;
+  }
+  if (!tryMount() && typeof MutationObserver === 'function' && document.body) {
+    var obs = new MutationObserver(function() {
+      if (tryMount()) obs.disconnect();
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+    window.__liftTopbarObserver = obs;
+  }
+  window.__liftTopbarUnmount = function() {
+    if (window.__liftTopbarObserver) {
+      try { window.__liftTopbarObserver.disconnect(); } catch (e) {}
+    }
+    var b = document.querySelector('[data-lift-topbar-btn]');
+    if (b) b.remove();
+    var p = document.querySelector('[data-lift-topbar-popover]');
+    if (p) p.remove();
+    window.__liftTopbarMounted = false;
+  };
+  return 'mounted';
+})();`;
+}
+var TopbarBridge = class {
+  cdpEnabled;
+  port;
+  autoOpenOnNewChat;
+  probeTimeoutMs;
+  autoReconnect;
+  reconnectIntervalMs;
+  userDataDirs;
+  onRpc;
+  webSocketFactory;
+  status = "disabled";
+  activePort;
+  injected = false;
+  lastError;
+  ws = null;
+  reconnectTimer = null;
+  cdpMsgId = 1;
+  constructor(opts) {
+    this.cdpEnabled = Boolean(opts.cdpEnabled);
+    this.port = opts.port ?? 9222;
+    this.autoOpenOnNewChat = opts.autoOpenOnNewChat ?? true;
+    this.probeTimeoutMs = opts.probeTimeoutMs ?? 800;
+    this.autoReconnect = Boolean(opts.autoReconnect);
+    this.reconnectIntervalMs = opts.reconnectIntervalMs ?? 5e3;
+    this.userDataDirs = opts.userDataDirs;
+    this.onRpc = opts.onRpc;
+    this.webSocketFactory = opts.webSocketFactory;
+    this.status = this.cdpEnabled ? "unavailable" : "disabled";
+  }
+  ensureReconnectTimer() {
+    if (!this.autoReconnect || !this.cdpEnabled || this.reconnectTimer) return;
+    this.reconnectTimer = setInterval(() => {
+      if (this.status !== "connected") {
+        void this.probeOnce().catch(() => {
+        });
+      }
+    }, this.reconnectIntervalMs);
+    if (typeof this.reconnectTimer.unref === "function") {
+      this.reconnectTimer.unref();
+    }
+  }
+  clearReconnectTimer() {
+    if (this.reconnectTimer) {
+      clearInterval(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+  sendCdpCommand(ws, method, params = {}) {
+    const id = this.cdpMsgId++;
+    ws.send(JSON.stringify({ id, method, params }));
+    return id;
+  }
+  async attachToTarget(wsUrl) {
+    const createWs = this.webSocketFactory ?? (typeof globalThis.WebSocket === "function" ? (url) => new globalThis.WebSocket(url) : void 0);
+    if (!createWs) return false;
+    const ws = createWs(wsUrl);
+    this.ws = ws;
+    return new Promise((resolvePromise) => {
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolvePromise(ok);
+      };
+      const timer = setTimeout(() => {
+        try {
+          ws.close();
+        } catch {
+        }
+        finish(false);
+      }, this.probeTimeoutMs);
+      ws.addEventListener("open", () => {
+        try {
+          const script = buildTopbarInjectionScript(this.autoOpenOnNewChat);
+          this.sendCdpCommand(ws, "Runtime.enable");
+          this.sendCdpCommand(ws, "Page.enable");
+          this.sendCdpCommand(ws, "Runtime.addBinding", { name: TOPBAR_RPC_BINDING });
+          this.sendCdpCommand(ws, "Page.addScriptToEvaluateOnNewDocument", { source: script });
+          this.sendCdpCommand(ws, "Runtime.evaluate", { expression: script });
+          this.injected = true;
+          finish(true);
+        } catch (err) {
+          this.lastError = err instanceof Error ? err.message : String(err);
+          finish(false);
+        }
+      });
+      ws.addEventListener("message", (ev) => {
+        try {
+          const raw = typeof ev.data === "string" ? ev.data : String(ev.data ?? "");
+          const msg = JSON.parse(raw);
+          if (msg.method !== "Runtime.bindingCalled" || msg.params?.name !== TOPBAR_RPC_BINDING) {
+            return;
+          }
+          const req = JSON.parse(String(msg.params.payload ?? "{}"));
+          if (typeof req.id !== "number" || typeof req.method !== "string") return;
+          const rpcId = req.id;
+          Promise.resolve(
+            this.onRpc ? this.onRpc(req.method, req.params ?? {}) : { ok: true }
+          ).then((result) => {
+            if (this.ws === ws && ws.readyState === 1) {
+              this.sendCdpCommand(ws, "Runtime.evaluate", {
+                expression: `window.__liftTopbarRpcResolve && window.__liftTopbarRpcResolve(${rpcId}, ${JSON.stringify(result)}, null);`
+              });
+            }
+          }).catch((err) => {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            if (this.ws === ws && ws.readyState === 1) {
+              this.sendCdpCommand(ws, "Runtime.evaluate", {
+                expression: `window.__liftTopbarRpcResolve && window.__liftTopbarRpcResolve(${rpcId}, null, ${JSON.stringify(errMsg)});`
+              });
+            }
+          });
+        } catch {
+        }
+      });
+      ws.addEventListener("error", () => {
+        finish(false);
+      });
+      ws.addEventListener("close", () => {
+        if (this.ws === ws) {
+          this.ws = null;
+          this.injected = false;
+          if (this.cdpEnabled && settled) {
+            this.status = "unavailable";
+          }
+        }
+        finish(false);
+      });
+    });
+  }
+  async probePort(port) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.probeTimeoutMs);
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`, {
+        signal: controller.signal
+      });
+      if (!res.ok) {
+        return { ok: false, error: `HTTP ${res.status}` };
+      }
+      const targets = await res.json().catch(() => []);
+      return { ok: true, targets };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async probeOnce() {
+    const discovered = await discoverDevToolsActivePorts(this.userDataDirs);
+    const candidates = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const p of [...discovered, this.port]) {
+      if (p >= 1 && p <= 65535 && !seen.has(p)) {
+        seen.add(p);
+        candidates.push(p);
+      }
+    }
+    let lastErr = "No active CDP port found";
+    for (const candidatePort of candidates) {
+      const probe = await this.probePort(candidatePort);
+      if (!probe.ok) {
+        lastErr = probe.error ?? lastErr;
+        continue;
+      }
+      const targets = probe.targets ?? [];
+      const pageTarget = Array.isArray(targets) ? targets.find(
+        (t) => t?.type === "page" && typeof t.webSocketDebuggerUrl === "string" && !String(t.url ?? "").startsWith("devtools://") && !String(t.url ?? "").startsWith("sidecar://")
+      ) ?? targets.find(
+        (t) => t?.type === "page" && typeof t.webSocketDebuggerUrl === "string"
+      ) : void 0;
+      if (pageTarget?.webSocketDebuggerUrl) {
+        await this.attachToTarget(pageTarget.webSocketDebuggerUrl);
+      }
+      this.activePort = candidatePort;
+      this.status = "connected";
+      this.lastError = void 0;
+      return this.status;
+    }
+    this.activePort = void 0;
+    this.status = "unavailable";
+    this.injected = false;
+    this.lastError = lastErr;
+    return this.status;
+  }
+  async start() {
+    if (!this.cdpEnabled) {
+      await this.stop();
+      this.status = "disabled";
+      this.lastError = void 0;
+      return this.status;
+    }
+    const result = await this.probeOnce();
+    this.ensureReconnectTimer();
+    return result;
+  }
+  getStatus() {
+    return {
+      status: this.status,
+      port: this.port,
+      ...this.activePort ? { activePort: this.activePort } : {},
+      autoOpenOnNewChat: this.autoOpenOnNewChat,
+      injected: this.injected,
+      ...this.lastError ? { lastError: this.lastError } : {}
+    };
+  }
+  async stop() {
+    this.clearReconnectTimer();
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      try {
+        if (ws.readyState === 1) {
+          this.sendCdpCommand(ws, "Runtime.evaluate", {
+            expression: "window.__liftTopbarUnmount && window.__liftTopbarUnmount();"
+          });
+        }
+      } catch {
+      }
+      try {
+        ws.close();
+      } catch {
+      }
+    }
+    this.activePort = void 0;
+    this.injected = false;
+    this.status = this.cdpEnabled ? "unavailable" : "disabled";
+  }
+};
+
+// src/cdp/provision.ts
+import { execFile as execFile5 } from "node:child_process";
+import { existsSync as existsSync6 } from "node:fs";
+import { readFile as readFile10, writeFile as writeFile9 } from "node:fs/promises";
+import { homedir as homedir8 } from "node:os";
+import { join as join12 } from "node:path";
+import { promisify as promisify3 } from "node:util";
+var execFileAsync3 = promisify3(execFile5);
+var CDP_DYNAMIC_PORT_FLAGS = "--remote-debugging-port=0 --remote-allow-origins=http://127.0.0.1";
+function patchArgvJsonContent(raw, enable) {
+  const hasPortProp = /"remote-debugging-port"\s*:\s*"[^"]*"/i.test(raw);
+  if (enable) {
+    if (hasPortProp) {
+      return { content: raw, changed: false };
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === "{}") {
+      return {
+        content: '{\n  "remote-debugging-port": "0"\n}\n',
+        changed: true
+      };
+    }
+    const lastBrace = raw.lastIndexOf("}");
+    if (lastBrace === -1) {
+      return {
+        content: '{\n  "remote-debugging-port": "0"\n}\n',
+        changed: true
+      };
+    }
+    const before = raw.slice(0, lastBrace).trimEnd();
+    const needsComma = before.length > 0 && !before.endsWith("{") && !before.endsWith(",");
+    const insertion = `${needsComma ? "," : ""}
+  "remote-debugging-port": "0"
+`;
+    return {
+      content: `${before}${insertion}${raw.slice(lastBrace)}`,
+      changed: true
+    };
+  }
+  if (!hasPortProp) {
+    return { content: raw, changed: false };
+  }
+  const stripped = raw.replace(/,\s*\r?\n\s*"remote-debugging-port"\s*:\s*"[^"]*"/gi, "").replace(/\r?\n?\s*"remote-debugging-port"\s*:\s*"[^"]*"\s*,?/gi, "");
+  return { content: stripped, changed: stripped !== raw };
+}
+function patchLaunchArguments(existingArgs, enable) {
+  const cleaned = existingArgs.replace(/(?:^|\s)--remote-debugging-port=\S+/gi, "").replace(/(?:^|\s)--remote-allow-origins=http:\/\/127\.0\.0\.1/gi, "").replace(/\s+/g, " ").trim();
+  if (!enable) {
+    return { args: cleaned, changed: cleaned !== existingArgs.trim() };
+  }
+  const next = cleaned ? `${cleaned} ${CDP_DYNAMIC_PORT_FLAGS}` : CDP_DYNAMIC_PORT_FLAGS;
+  return { args: next, changed: next !== existingArgs.trim() };
+}
+async function provisionWindowsShortcuts(enable, home, appData) {
+  const dirs = [
+    join12(appData, "Microsoft", "Windows", "Start Menu", "Programs"),
+    join12(home, "Desktop"),
+    join12(appData, "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar")
+  ].filter((d) => existsSync6(d));
+  if (dirs.length === 0) return [];
+  const dirsJson = JSON.stringify(dirs);
+  const psScript = `
+$ErrorActionPreference = 'Stop'
+$dirs = ${JSON.stringify(dirsJson)} | ConvertFrom-Json
+$enable = ${enable ? "$true" : "$false"}
+$ws = New-Object -ComObject WScript.Shell
+$updated = @()
+foreach ($d in $dirs) {
+  if (-not (Test-Path $d)) { continue }
+  Get-ChildItem -Path $d -Recurse -Filter '*Antigravity*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
+    try {
+      $sc = $ws.CreateShortcut($_.FullName)
+      if ($sc.TargetPath -notmatch '(?i)\\\\Antigravity\\.exe$') { return }
+      $orig = [string]$sc.Arguments
+      $cleaned = ($orig -replace '(?i)(?:^|\\s)--remote-debugging-port=\\S+', '' -replace '(?i)(?:^|\\s)--remote-allow-origins=http://127\\.0\\.0\\.1', '' -replace '\\s+', ' ').Trim()
+      if ($enable) {
+        $next = if ($cleaned) { "$cleaned --remote-debugging-port=0 --remote-allow-origins=http://127.0.0.1" } else { "--remote-debugging-port=0 --remote-allow-origins=http://127.0.0.1" }
+      } else {
+        $next = $cleaned
+      }
+      if ($next -ne $orig.Trim()) {
+        $sc.Arguments = $next
+        $sc.Save()
+        $updated += $_.FullName
+      }
+    } catch {}
+  }
+}
+$updated | ConvertTo-Json -Compress
+`;
+  const { stdout } = await execFileAsync3(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", psScript],
+    { timeout: 15e3, windowsHide: true }
+  );
+  const trimmed = stdout.trim();
+  if (!trimmed || trimmed === "null") return [];
+  const parsed = JSON.parse(trimmed);
+  return Array.isArray(parsed) ? parsed : [parsed];
+}
+async function provisionCdpLaunch(opts) {
+  const action = opts.enable ? "enable" : "disable";
+  const platform = opts.platform ?? process.platform;
+  const home = opts.homeDir ?? homedir8();
+  const appData = opts.appDataDir ?? process.env.APPDATA ?? join12(home, "AppData", "Roaming");
+  const updatedTargets = [];
+  if (platform === "win32") {
+    const shortcuts = await provisionWindowsShortcuts(opts.enable, home, appData);
+    updatedTargets.push(...shortcuts);
+  }
+  const ideDir = join12(home, ".antigravity-ide");
+  if (existsSync6(ideDir)) {
+    const argvPath = join12(ideDir, "argv.json");
+    let raw = "{}";
+    try {
+      raw = await readFile10(argvPath, "utf8");
+    } catch {
+      raw = "{}";
+    }
+    const patched = patchArgvJsonContent(raw, opts.enable);
+    if (patched.changed) {
+      await writeFile9(argvPath, patched.content, "utf8");
+      updatedTargets.push(argvPath);
+    }
+  }
+  if (platform === "linux") {
+    const desktopPath = join12(home, ".local", "share", "applications", "antigravity.desktop");
+    if (existsSync6(desktopPath)) {
+      const raw = await readFile10(desktopPath, "utf8");
+      const updated = raw.replace(/^(Exec=)(.+)$/m, (_m, prefix, cmd) => {
+        const patched = patchLaunchArguments(cmd, opts.enable);
+        return `${prefix}${patched.args}`;
+      });
+      if (updated !== raw) {
+        await writeFile9(desktopPath, updated, "utf8");
+        updatedTargets.push(desktopPath);
+      }
+    }
+  }
+  const message = updatedTargets.length > 0 ? opts.enable ? `\u5DF2\u66F4\u65B0 ${updatedTargets.length} \u500B\u555F\u52D5\u9805\u76EE\uFF0C\u8ACB\u91CD\u65B0\u555F\u52D5 Antigravity \u4EE5\u81EA\u52D5\u555F\u7528\u9802\u90E8\u5DE5\u5177\u5217\u6309\u9215\u3002` : `\u5DF2\u5F9E ${updatedTargets.length} \u500B\u555F\u52D5\u9805\u76EE\u79FB\u9664 CDP \u53C3\u6578\uFF0C\u91CD\u65B0\u555F\u52D5 Antigravity \u5F8C\u751F\u6548\u3002` : opts.enable ? "\u627E\u4E0D\u5230\u53EF\u81EA\u52D5\u66F4\u65B0\u7684 Antigravity \u555F\u52D5\u6377\u5F91\uFF08\u6216\u5DF2\u8A2D\u5B9A\u5B8C\u6210\uFF09\uFF1B\u8ACB\u4EE5\u555F\u52D5\u6307\u4EE4\u91CD\u555F Antigravity\u3002" : "\u6240\u6709\u555F\u52D5\u6377\u5F91\u5DF2\u70BA\u9810\u8A2D\u72C0\u614B\uFF0C\u7121\u9808\u8B8A\u66F4\u3002";
+  return {
+    ok: true,
+    action,
+    updatedTargets,
+    requiresRestart: updatedTargets.length > 0,
+    message
+  };
+}
+
 // sidecars/panel/src/backend.ts
+var activeTopbarBridge = null;
+var activeTopbarConfigKey = "";
+async function syncTopbarBridge(settings) {
+  const cdpEnabled = Boolean(settings.cdpEnabled);
+  const port = settings.cdpPort ?? 9222;
+  const autoOpenOnNewChat = settings.autoOpenOnNewChat ?? true;
+  const nextKey = `${cdpEnabled}:${port}:${autoOpenOnNewChat}`;
+  if (!cdpEnabled) {
+    if (activeTopbarBridge) {
+      await activeTopbarBridge.stop().catch(() => {
+      });
+      activeTopbarBridge = null;
+    }
+    activeTopbarConfigKey = nextKey;
+    return { status: "disabled", port, autoOpenOnNewChat, injected: false };
+  }
+  if (activeTopbarBridge && activeTopbarConfigKey === nextKey) {
+    const current = activeTopbarBridge.getStatus();
+    if (current.status === "connected") {
+      return current;
+    }
+    await activeTopbarBridge.start();
+    return activeTopbarBridge.getStatus();
+  }
+  if (activeTopbarBridge) {
+    await activeTopbarBridge.stop().catch(() => {
+    });
+    activeTopbarBridge = null;
+  }
+  const bridge = new TopbarBridge({
+    cdpEnabled: true,
+    port,
+    autoOpenOnNewChat,
+    probeTimeoutMs: 600,
+    autoReconnect: true,
+    reconnectIntervalMs: 5e3,
+    onRpc: async (method, params) => {
+      if (method === "state") {
+        const r = await dispatchApi("/api/switcher/state", params);
+        return r.body;
+      }
+      if (method === "toggle") {
+        const r = await dispatchApi("/api/switcher/toggle", params);
+        return r.body;
+      }
+      if (method === "applyDefault") {
+        const r = await dispatchApi("/api/switcher/apply-default", params);
+        return r.body;
+      }
+      if (method === "resetDefault") {
+        const r = await dispatchApi("/api/switcher/reset-default", params);
+        return r.body;
+      }
+      return { error: `Unknown topbar RPC method: ${method}` };
+    }
+  });
+  activeTopbarBridge = bridge;
+  activeTopbarConfigKey = nextKey;
+  await bridge.start();
+  return bridge.getStatus();
+}
 var PROTECTED_API_PREFIXES = ["/api/switcher/", "/api/migration/", "/api/cdp/"];
 function validateLocalRequestAuth(pathname, headers, expectedToken) {
   if (!PROTECTED_API_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
@@ -4495,7 +5251,7 @@ function inferTransport3(raw) {
   return "stdio";
 }
 async function listProfiles(liftHome) {
-  const profilesDir = join11(liftHome, "profiles");
+  const profilesDir = join13(liftHome, "profiles");
   let entries;
   try {
     entries = await readdir5(profilesDir);
@@ -4524,8 +5280,8 @@ async function scanDisabledSkillsDir(dir, scope) {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     if (entry.name === "global" || entry.name === "projects") continue;
-    const skillPath = join11(dir, entry.name);
-    const skillMdPath = join11(skillPath, "SKILL.md");
+    const skillPath = join13(dir, entry.name);
+    const skillMdPath = join13(skillPath, "SKILL.md");
     let hasSkillMd = false;
     let description;
     let disableModelInvocation = false;
@@ -4533,7 +5289,7 @@ async function scanDisabledSkillsDir(dir, scope) {
     try {
       hasSkillMd = (await stat6(skillMdPath)).isFile();
       if (hasSkillMd) {
-        const content = await readFile9(skillMdPath, "utf8");
+        const content = await readFile11(skillMdPath, "utf8");
         const parsed = parseSkillFrontmatter(content);
         description = parsed.description;
         disableModelInvocation = parsed.disableModelInvocation;
@@ -4584,7 +5340,7 @@ async function listDisabledSkills(liftHome, projectDir, geminiHome) {
   return result;
 }
 async function listDisabledMcps(liftHome) {
-  const stashRoot = join11(liftHome, "disabled", "mcps");
+  const stashRoot = join13(liftHome, "disabled", "mcps");
   let entries;
   try {
     entries = await readdir5(stashRoot);
@@ -4595,7 +5351,7 @@ async function listDisabledMcps(liftHome) {
   for (const entry of entries.sort()) {
     if (!entry.endsWith(".json")) continue;
     try {
-      const raw = await readFile9(join11(stashRoot, entry), "utf8");
+      const raw = await readFile11(join13(stashRoot, entry), "utf8");
       const parsed = JSON.parse(raw);
       const name = parsed.name ?? entry.slice(0, -".json".length);
       const server = parsed.server ?? parsed;
@@ -4606,24 +5362,24 @@ async function listDisabledMcps(liftHome) {
   return results;
 }
 async function ensureLocalMcpsPluginConfig(projectDir) {
-  const pluginDir = join11(resolve8(projectDir), ".agents", "plugins", "local-mcps");
+  const pluginDir = join13(resolve8(projectDir), ".agents", "plugins", "local-mcps");
   await mkdir8(pluginDir, { recursive: true });
-  const pluginJsonPath = join11(pluginDir, "plugin.json");
-  if (!existsSync6(pluginJsonPath)) {
-    await writeFile9(
+  const pluginJsonPath = join13(pluginDir, "plugin.json");
+  if (!existsSync7(pluginJsonPath)) {
+    await writeFile10(
       pluginJsonPath,
       `${JSON.stringify({ name: "local-mcps", displayName: "Local MCPs", version: "1.0.0" }, null, 2)}
 `,
       "utf8"
     );
   }
-  return join11(pluginDir, "mcp_config.json");
+  return join13(pluginDir, "mcp_config.json");
 }
 function getEnvPaths() {
   const liftHome = getLiftHome(process.env.LIFT_HOME);
-  const geminiHome = process.env.GEMINI_HOME?.trim() || join11(homedir7(), ".gemini");
-  const agentsHome = join11(homedir7(), ".agents");
-  const mcpConfigPath = process.env.LIFT_MCP_CONFIG?.trim() || join11(geminiHome, "config", "mcp_config.json");
+  const geminiHome = process.env.GEMINI_HOME?.trim() || join13(homedir9(), ".gemini");
+  const agentsHome = join13(homedir9(), ".agents");
+  const mcpConfigPath = process.env.LIFT_MCP_CONFIG?.trim() || join13(geminiHome, "config", "mcp_config.json");
   const pluginsRoot = process.env.LIFT_PLUGINS_ROOT?.trim() || DEFAULT_PLUGINS_ROOT;
   const builtinSkillsRoot = DEFAULT_BUILTIN_SKILLS_ROOT;
   return {
@@ -4646,7 +5402,7 @@ function resolvePluginRepoRoot() {
     process.cwd()
   ];
   for (const candidate of candidates) {
-    if (existsSync6(join11(candidate, "plugin.json"))) {
+    if (existsSync7(join13(candidate, "plugin.json"))) {
       return candidate;
     }
   }
@@ -4654,7 +5410,7 @@ function resolvePluginRepoRoot() {
 }
 function isSafeProjectCwd(candidate) {
   const resolved = resolve8(candidate);
-  const home = resolve8(homedir7());
+  const home = resolve8(homedir9());
   if (resolved === home || resolved === "/" || resolved.startsWith("/opt/antigravity/")) {
     return false;
   }
@@ -4662,7 +5418,7 @@ function isSafeProjectCwd(candidate) {
   if (resolved === repoRoot || resolved.startsWith(`${repoRoot}/sidecars`)) {
     return false;
   }
-  return existsSync6(join11(resolved, ".git")) || existsSync6(join11(resolved, ".antigravity")) || existsSync6(join11(resolved, ".agents")) || existsSync6(join11(resolved, ".agent")) || existsSync6(join11(resolved, ".gemini")) || existsSync6(join11(resolved, ".mcp.json"));
+  return existsSync7(join13(resolved, ".git")) || existsSync7(join13(resolved, ".antigravity")) || existsSync7(join13(resolved, ".agents")) || existsSync7(join13(resolved, ".agent")) || existsSync7(join13(resolved, ".gemini")) || existsSync7(join13(resolved, ".mcp.json"));
 }
 function normalizeWorkspaceEntries(rawList) {
   if (!Array.isArray(rawList)) return [];
@@ -4692,8 +5448,8 @@ function parseWorkspaceHints(payload) {
 }
 async function extractSkillVersion(skillPath) {
   try {
-    const mdPath = skillPath.endsWith(".md") ? skillPath : join11(skillPath, "SKILL.md");
-    const content = await readFile9(mdPath, "utf8");
+    const mdPath = skillPath.endsWith(".md") ? skillPath : join13(skillPath, "SKILL.md");
+    const content = await readFile11(mdPath, "utf8");
     const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     if (!fmMatch) return void 0;
     const verMatch = fmMatch[1].match(/^\s*version\s*:\s*["']?([^"'\r\n]+)["']?/m);
@@ -4778,7 +5534,7 @@ async function computeScopeSummary(paths, projectDirs, includeGlobal) {
     }
   };
   for (const plugin of activePlugins) {
-    addMcpPath(join11(plugin.path, "mcp_config.json"));
+    addMcpPath(join13(plugin.path, "mcp_config.json"));
   }
   if (includeGlobal) {
     for (const p of resolveMcpConfigPaths(paths.geminiHome, void 0, process.env.LIFT_MCP_CONFIG)) {
@@ -4846,7 +5602,7 @@ async function enrichProjectsWithSummaries(paths, projects) {
   const folderSet = /* @__PURE__ */ new Set();
   for (const p of projects) {
     for (const dir of p.paths) {
-      if (dir && existsSync6(dir)) folderSet.add(dir);
+      if (dir && existsSync7(dir)) folderSet.add(dir);
     }
   }
   const folderEntries = await Promise.all(
@@ -4857,7 +5613,7 @@ async function enrichProjectsWithSummaries(paths, projects) {
     computeScopeSummary(paths, [], true),
     Promise.all(
       projects.map(async (p) => {
-        const existingDirs = p.paths.filter((d) => d && existsSync6(d));
+        const existingDirs = p.paths.filter((d) => d && existsSync7(d));
         const summary = existingDirs.length > 0 ? await computeScopeSummary(paths, existingDirs, true) : await computeScopeSummary(paths, [], true);
         const folderSummaries = {};
         for (const dir of p.paths) {
@@ -4878,15 +5634,15 @@ async function syncRecordedFolders(liftHome, workspaceHints, projects) {
   const recentEntries = await readAntigravityRecentProjectEntries().catch(() => []);
   const allPaths = /* @__PURE__ */ new Set();
   for (const ws of workspaceHints) {
-    if (ws && existsSync6(ws)) allPaths.add(ws);
+    if (ws && existsSync7(ws)) allPaths.add(ws);
   }
   for (const p of projects) {
     for (const dir of p.paths) {
-      if (dir && existsSync6(dir)) allPaths.add(dir);
+      if (dir && existsSync7(dir)) allPaths.add(dir);
     }
   }
   for (const r of recentEntries) {
-    if (r.path && existsSync6(r.path)) allPaths.add(r.path);
+    if (r.path && existsSync7(r.path)) allPaths.add(r.path);
   }
   if (allPaths.size > 0) {
     await recordHistoryFolders(liftHome, Array.from(allPaths)).catch(() => {
@@ -4918,6 +5674,10 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         ]);
         await syncRecordedFolders(paths.liftHome, workspaceHints, rawProjects);
         const { projects, globalSummary } = await enrichProjectsWithSummaries(paths, rawProjects);
+        if (settings.cdpEnabled) {
+          void syncTopbarBridge(settings).catch(() => {
+          });
+        }
         const locale = settings.locale === "auto" ? resolveLocale(acceptLanguage) : settings.locale;
         return {
           status: 200,
@@ -4964,7 +5724,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!rawPath) {
           return { status: 400, body: { error: "Missing project path" } };
         }
-        const resolved = resolvePathWithTilde(homedir7(), rawPath);
+        const resolved = resolvePathWithTilde(homedir9(), rawPath);
         await registerProject(paths.liftHome, resolved);
         const rawProjects = await scanLocalProjects({
           workspaceFolders: parseWorkspaceHints(payload),
@@ -5015,7 +5775,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!rawFolder) {
           return { status: 400, body: { error: "Missing folder path" } };
         }
-        const resolvedFolder = resolvePathWithTilde(homedir7(), rawFolder);
+        const resolvedFolder = resolvePathWithTilde(homedir9(), rawFolder);
         let mounted;
         try {
           mounted = await mountFolderToAntigravityProjectJson(
@@ -5053,10 +5813,10 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         );
         const globalMcpSet = new Set(Object.keys(globalMcps));
         for (const gp of globalPlugins) {
-          const gpMcps = await readMcpConfig(join11(gp.path, "mcp_config.json")).catch(() => ({}));
+          const gpMcps = await readMcpConfig(join13(gp.path, "mcp_config.json")).catch(() => ({}));
           for (const k of Object.keys(gpMcps)) globalMcpSet.add(k);
         }
-        const incomingPluginRoot = join11(mounted.folderPath, ".agents", "plugins");
+        const incomingPluginRoot = join13(mounted.folderPath, ".agents", "plugins");
         const incomingPlugins = await scanPluginsFromRoots([incomingPluginRoot]);
         const incomingAllSkills = await listAllCallableSkills({
           projectDir: mounted.folderPath,
@@ -5072,7 +5832,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         );
         const incomingMcpEntries = [];
         for (const ip of incomingPlugins) {
-          const cfgPath = join11(ip.path, "mcp_config.json");
+          const cfgPath = join13(ip.path, "mcp_config.json");
           const mcpsInPlugin = await readMcpConfig(cfgPath).catch(() => ({}));
           for (const mcpName of Object.keys(mcpsInPlugin)) {
             incomingMcpEntries.push({ name: mcpName, configPath: cfgPath, pluginName: ip.name });
@@ -5117,7 +5877,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
               pluginPath: plugin.path,
               liftHome: paths.liftHome,
               enable: false,
-              defaultTargetRoot: join11(paths.geminiHome, "config", "plugins")
+              defaultTargetRoot: join13(paths.geminiHome, "config", "plugins")
             });
             disabledIncomingKeys.add(`plugin:${plugin.name}`);
             const newerInFolder = Boolean(plugin.version) && compareVersions(plugin.version, globalMatch.version) > 0;
@@ -5148,11 +5908,11 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           }
         }
         const otherFolders = mounted.paths.filter(
-          (p) => normalizePath(p) !== normalizePath(mounted.folderPath) && existsSync6(p)
+          (p) => normalizePath(p) !== normalizePath(mounted.folderPath) && existsSync7(p)
         );
         const folderConflicts = [];
         for (const otherDir of otherFolders) {
-          const otherPluginRoot = join11(otherDir, ".agents", "plugins");
+          const otherPluginRoot = join13(otherDir, ".agents", "plugins");
           const otherPlugins = await scanPluginsFromRoots([otherPluginRoot]);
           const otherAllSkills = await listAllCallableSkills({
             projectDir: otherDir,
@@ -5170,7 +5930,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           const otherPluginMap = new Map(otherPlugins.map((p) => [p.name, p]));
           const otherMcpMap = /* @__PURE__ */ new Map();
           for (const op of otherPlugins) {
-            const cfgPath = join11(op.path, "mcp_config.json");
+            const cfgPath = join13(op.path, "mcp_config.json");
             const mcpsInPlugin = await readMcpConfig(cfgPath).catch(() => ({}));
             for (const mcpName of Object.keys(mcpsInPlugin)) {
               otherMcpMap.set(mcpName, cfgPath);
@@ -5257,7 +6017,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!rawFolder) {
           return { status: 400, body: { error: "Missing folder path" } };
         }
-        const resolvedFolder = resolvePathWithTilde(homedir7(), rawFolder);
+        const resolvedFolder = resolvePathWithTilde(homedir9(), rawFolder);
         try {
           await unmountFolderFromAntigravityProjectJson(
             paths.geminiHome,
@@ -5296,7 +6056,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         };
         const replaceGlobalDirSafely = async (globalDir, moveFn) => {
           const backupDir = `${globalDir}.bak-${process.pid}-${Date.now()}`;
-          const hadGlobal = existsSync6(globalDir);
+          const hadGlobal = existsSync7(globalDir);
           if (hadGlobal) {
             await rename7(globalDir, backupDir);
           }
@@ -5306,7 +6066,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
               await rm5(backupDir, { recursive: true, force: true });
             }
           } catch (err) {
-            if (hadGlobal && existsSync6(backupDir) && !existsSync6(globalDir)) {
+            if (hadGlobal && existsSync7(backupDir) && !existsSync7(globalDir)) {
               await rename7(backupDir, globalDir).catch(() => {
               });
             }
@@ -5324,7 +6084,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           }
           if (kind === "skill") {
             const safeName = validateSkillName(name);
-            const activeRoot = join11(resolvedFolder, ".agents", "skills");
+            const activeRoot = join13(resolvedFolder, ".agents", "skills");
             await toggleSkill({
               name: safeName,
               activeRoot,
@@ -5334,40 +6094,40 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
               projectDir: resolvedFolder,
               geminiHome: paths.geminiHome
             });
-            const sourcePath = join11(activeRoot, safeName);
-            if (!existsSync6(sourcePath)) {
+            const sourcePath = join13(activeRoot, safeName);
+            if (!existsSync7(sourcePath)) {
               return { status: 404, body: { error: `Skill not found at ${sourcePath}` } };
             }
-            const globalSkillDir = join11(paths.geminiHome, "config", "skills", safeName);
+            const globalSkillDir = join13(paths.geminiHome, "config", "skills", safeName);
             await replaceGlobalDirSafely(
               globalSkillDir,
               () => moveSkill({
                 name: safeName,
                 sourcePath,
-                targetRoot: join11(paths.geminiHome, "config", "skills")
+                targetRoot: join13(paths.geminiHome, "config", "skills")
               })
             );
           } else if (kind === "plugin") {
             const safeName = validateSafeDirName(name, "plugin");
-            const activeRoot = join11(resolvedFolder, ".agents", "plugins");
-            const pluginPath = join11(activeRoot, safeName);
+            const activeRoot = join13(resolvedFolder, ".agents", "plugins");
+            const pluginPath = join13(activeRoot, safeName);
             await togglePlugin({
               name: safeName,
               pluginPath,
               liftHome: paths.liftHome,
               enable: true,
-              defaultTargetRoot: join11(paths.geminiHome, "config", "plugins")
+              defaultTargetRoot: join13(paths.geminiHome, "config", "plugins")
             });
-            if (!existsSync6(pluginPath)) {
+            if (!existsSync7(pluginPath)) {
               return { status: 404, body: { error: `Plugin not found at ${pluginPath}` } };
             }
-            const globalPluginDir = join11(paths.geminiHome, "config", "plugins", safeName);
+            const globalPluginDir = join13(paths.geminiHome, "config", "plugins", safeName);
             await replaceGlobalDirSafely(
               globalPluginDir,
               () => movePlugin({
                 name: safeName,
                 sourcePath: pluginPath,
-                targetRoot: join11(paths.geminiHome, "config", "plugins")
+                targetRoot: join13(paths.geminiHome, "config", "plugins")
               })
             );
           } else {
@@ -5384,7 +6144,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           }
           if (kind === "skill") {
             const safeName = validateSkillName(name);
-            const skillsRoot = join11(resolvedLoserFolder, ".agents", "skills");
+            const skillsRoot = join13(resolvedLoserFolder, ".agents", "skills");
             await toggleSkill({
               name: safeName,
               activeRoot: skillsRoot,
@@ -5396,13 +6156,13 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             });
           } else if (kind === "plugin") {
             const safeName = validateSafeDirName(name, "plugin");
-            const pluginPath = join11(resolvedLoserFolder, ".agents", "plugins", safeName);
+            const pluginPath = join13(resolvedLoserFolder, ".agents", "plugins", safeName);
             await togglePlugin({
               name: safeName,
               pluginPath,
               liftHome: paths.liftHome,
               enable: false,
-              defaultTargetRoot: join11(paths.geminiHome, "config", "plugins")
+              defaultTargetRoot: join13(paths.geminiHome, "config", "plugins")
             });
           } else if (kind === "mcp" && loser.configPath) {
             const pluginsRoot = resolve8(resolvedLoserFolder, ".agents", "plugins");
@@ -5430,7 +6190,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!rawPath) {
           return { status: 400, body: { error: "Missing project path" } };
         }
-        const resolved = resolvePathWithTilde(homedir7(), rawPath);
+        const resolved = resolvePathWithTilde(homedir9(), rawPath);
         await unregisterProject(paths.liftHome, resolved);
         const workspaceHints = parseWorkspaceHints(payload);
         const rawProjects = await scanLocalProjects({
@@ -5481,7 +6241,20 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (payload.fontSize === "auto" || payload.fontSize === "sm" || payload.fontSize === "md" || payload.fontSize === "lg") {
           patch.fontSize = payload.fontSize;
         }
+        if (typeof payload.autoOpenOnNewChat === "boolean") {
+          patch.autoOpenOnNewChat = payload.autoOpenOnNewChat;
+        }
+        if (typeof payload.cdpEnabled === "boolean") {
+          patch.cdpEnabled = payload.cdpEnabled;
+        }
+        if (typeof payload.cdpPort === "number" && Number.isFinite(payload.cdpPort) && payload.cdpPort >= 1024 && payload.cdpPort <= 65535) {
+          patch.cdpPort = Math.floor(payload.cdpPort);
+        }
         const settings = await writeLiftSettings(paths.liftHome, patch);
+        if (patch.cdpEnabled !== void 0 || patch.cdpPort !== void 0 || patch.autoOpenOnNewChat !== void 0) {
+          await syncTopbarBridge(settings).catch(() => {
+          });
+        }
         const locale = settings.locale === "auto" ? resolveLocale(acceptLanguage) : settings.locale;
         return { status: 200, body: { settings, locale } };
       }
@@ -5685,7 +6458,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         };
         const pluginMcpConfigMap = /* @__PURE__ */ new Map();
         for (const plugin of activePlugins) {
-          const pluginMcpPath = join11(plugin.path, "mcp_config.json");
+          const pluginMcpPath = join13(plugin.path, "mcp_config.json");
           pluginMcpConfigMap.set(normalizePath(pluginMcpPath), plugin.name);
           addMcpPath(pluginMcpPath);
         }
@@ -5757,7 +6530,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             const agLabel = agEntries.find((e) => e.path === projectDir)?.label;
             const customName = matchedCfg?.name || saved?.customName?.trim() || void 0;
             const envProjectName = process.env.ANTIGRAVITY_PROJECT_NAME?.trim() || void 0;
-            const existingDirs = projectDirs.filter((d) => existsSync6(d));
+            const existingDirs = projectDirs.filter((d) => existsSync7(d));
             const baseInfo = existingDirs.length > 0 ? await inspectProjectConfig(existingDirs[0], "workspace", {
               customName,
               antigravityLabel: agLabel,
@@ -5826,8 +6599,8 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           combinedSkills.map(async (s) => {
             if (!s.hasSkillMd || !s.path) return s;
             try {
-              const mdPath = s.path.endsWith(".md") ? s.path : join11(s.path, "SKILL.md");
-              const content = await readFile9(mdPath, "utf8");
+              const mdPath = s.path.endsWith(".md") ? s.path : join13(s.path, "SKILL.md");
+              const content = await readFile11(mdPath, "utf8");
               return { ...s, expandedTokens: estimateTokens(content) };
             } catch {
               return s;
@@ -5939,15 +6712,17 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         }).sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
         const [globalDisabledPlugins, worktreeInfo] = await Promise.all([
           readGlobalConfigDisabledPlugins(paths.geminiHome),
-          projectDir && existsSync6(projectDir) ? detectGitWorktree(projectDir) : Promise.resolve(void 0)
+          projectDir && existsSync7(projectDir) ? detectGitWorktree(projectDir) : Promise.resolve(void 0)
         ]);
         const enrichedProjectInfo = projectInfo && worktreeInfo?.isWorktree ? { ...projectInfo, worktreeInfo } : projectInfo;
         const plugins = rawPlugins.filter((p) => p.name !== "local-mcps").map((p) => {
           const blockedByGlobalConfig = globalDisabledPlugins.has(p.name);
+          const isEffectivelyDisabled = p.enabled === false || p.scope !== "project" && blockedByGlobalConfig;
           const associatedSkills = skills.filter((s) => s.pluginName === p.name).map(toAssociatedSummary);
-          if (p.enabled === false) {
+          if (isEffectivelyDisabled) {
             return {
               ...p,
+              enabled: false,
               estimatedTokens: 0,
               budgetPercent: 0,
               bundledMcpCount: 0,
@@ -6015,19 +6790,19 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       case "/api/skills/content": {
         const skillPath = typeof payload.path === "string" ? payload.path : void 0;
         if (skillPath) {
-          const targetFile = skillPath.endsWith(".md") ? skillPath : join11(skillPath, "SKILL.md");
-          const content = await readFile9(targetFile, "utf8");
+          const targetFile = skillPath.endsWith(".md") ? skillPath : join13(skillPath, "SKILL.md");
+          const content = await readFile11(targetFile, "utf8");
           return { status: 200, body: { name: String(payload.name ?? ""), content } };
         }
         const safeName = validateSkillName(String(payload.name ?? ""));
         const candidates = [
-          join11(paths.geminiHome, "antigravity", "skills", safeName, "SKILL.md"),
-          join11(paths.geminiHome, "skills", safeName, "SKILL.md"),
-          join11(paths.agentsHome, "skills", safeName, "SKILL.md")
+          join13(paths.geminiHome, "antigravity", "skills", safeName, "SKILL.md"),
+          join13(paths.geminiHome, "skills", safeName, "SKILL.md"),
+          join13(paths.agentsHome, "skills", safeName, "SKILL.md")
         ];
         for (const c of candidates) {
           try {
-            return { status: 200, body: { name: safeName, content: await readFile9(c, "utf8") } };
+            return { status: 200, body: { name: safeName, content: await readFile11(c, "utf8") } };
           } catch {
           }
         }
@@ -6040,7 +6815,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const hasProject = Boolean(projectParam && projectParam !== "global");
         const scope = payload.scope === "global" || !hasProject ? "global" : "project";
         const resolvedProject = hasProject ? resolve8(projectParam) : void 0;
-        let activeRoot = scope === "project" && resolvedProject ? join11(resolvedProject, ".agents", "skills") : join11(paths.geminiHome, "config", "skills");
+        let activeRoot = scope === "project" && resolvedProject ? join13(resolvedProject, ".agents", "skills") : join13(paths.geminiHome, "config", "skills");
         if (!enable && typeof payload.path === "string") {
           activeRoot = resolve8(payload.path, "..");
         }
@@ -6077,7 +6852,8 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
           pluginPath,
           liftHome: paths.liftHome,
           enable,
-          defaultTargetRoot: join11(paths.geminiHome, "config", "plugins")
+          defaultTargetRoot: join13(paths.geminiHome, "config", "plugins"),
+          geminiHome: paths.geminiHome
         });
         return { status: 200, body: { ok: true } };
       }
@@ -6088,7 +6864,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         }
         const projectParam = typeof payload.project === "string" ? payload.project : null;
         const hasProject = Boolean(projectParam && projectParam !== "global");
-        const targetRoot = payload.scope === "project" && hasProject ? join11(resolve8(projectParam), ".agents", "plugins") : join11(paths.geminiHome, "config", "plugins");
+        const targetRoot = payload.scope === "project" && hasProject ? join13(resolve8(projectParam), ".agents", "plugins") : join13(paths.geminiHome, "config", "plugins");
         const plugin = await installPluginFromSource({
           source,
           targetRoot,
@@ -6115,7 +6891,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const projectParam = typeof payload.project === "string" ? payload.project : null;
         const hasProject = Boolean(projectParam && projectParam !== "global");
         const scope = payload.scope === "project" && hasProject ? "project" : "global";
-        const targetRoot = scope === "project" ? join11(resolve8(projectParam), ".agents", "skills") : join11(paths.geminiHome, "config", "skills");
+        const targetRoot = scope === "project" ? join13(resolve8(projectParam), ".agents", "skills") : join13(paths.geminiHome, "config", "skills");
         const installed = await installSkillFromGitHub({
           source,
           targetRoot,
@@ -6170,7 +6946,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (toScope === "project" && (!projectParam || projectParam === "global")) {
           return { status: 400, body: { error: "Project is required to move to project scope" } };
         }
-        const targetRoot = toScope === "project" && projectParam ? join11(resolve8(projectParam), ".agents", "skills") : join11(paths.geminiHome, "config", "skills");
+        const targetRoot = toScope === "project" && projectParam ? join13(resolve8(projectParam), ".agents", "skills") : join13(paths.geminiHome, "config", "skills");
         const result = await moveSkill({ name, sourcePath, targetRoot });
         return { status: 200, body: { ok: true, path: result.path } };
       }
@@ -6185,7 +6961,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (toScope === "project" && (!projectParam || projectParam === "global")) {
           return { status: 400, body: { error: "Project is required to move to project scope" } };
         }
-        const targetRoot = toScope === "project" && projectParam ? join11(resolve8(projectParam), ".agents", "plugins") : join11(paths.geminiHome, "config", "plugins");
+        const targetRoot = toScope === "project" && projectParam ? join13(resolve8(projectParam), ".agents", "plugins") : join13(paths.geminiHome, "config", "plugins");
         const result = await movePlugin({ name, sourcePath, targetRoot });
         return { status: 200, body: { ok: true, path: result.path } };
       }
@@ -6203,7 +6979,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const targetConfigPath = toScope === "project" && projectParam ? await ensureLocalMcpsPluginConfig(projectParam) : paths.mcpConfigPath;
         await moveMcpServer({ name, sourceConfigPath, targetConfigPath });
         if (toScope === "global" && projectParam) {
-          const localMcpsConfig = join11(resolve8(projectParam), ".agents", "plugins", "local-mcps", "mcp_config.json");
+          const localMcpsConfig = join13(resolve8(projectParam), ".agents", "plugins", "local-mcps", "mcp_config.json");
           if (normalizePath(sourceConfigPath) === normalizePath(localMcpsConfig)) {
             const remaining = await readMcpConfig(sourceConfigPath).catch(() => ({}));
             if (Object.keys(remaining).length === 0) {
@@ -6273,9 +7049,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             const fm = parseSkillFrontmatter(file.content);
             const fallbackName = file.name.replace(/\.md$/i, "") || "dropped-skill";
             const skillName = validateSkillName(fm.name?.trim() || fallbackName);
-            const targetDir = scope === "project" && project ? join11(resolve8(project), ".agents", "skills", skillName) : join11(paths.geminiHome, "config", "skills", skillName);
+            const targetDir = scope === "project" && project ? join13(resolve8(project), ".agents", "skills", skillName) : join13(paths.geminiHome, "config", "skills", skillName);
             await mkdir8(targetDir, { recursive: true });
-            await writeFile9(join11(targetDir, "SKILL.md"), file.content, "utf8");
+            await writeFile10(join13(targetDir, "SKILL.md"), file.content, "utf8");
             installed.push({ kind: "skill", name: skillName, scope });
             continue;
           }
@@ -6311,9 +7087,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
             }
             if (typeof json.name === "string" && json.name.trim()) {
               const pluginName = validateSkillName(json.name.trim());
-              const pluginDir = scope === "project" && project ? join11(resolve8(project), ".agents", "plugins", pluginName) : join11(paths.geminiHome, "config", "plugins", pluginName);
+              const pluginDir = scope === "project" && project ? join13(resolve8(project), ".agents", "plugins", pluginName) : join13(paths.geminiHome, "config", "plugins", pluginName);
               await mkdir8(pluginDir, { recursive: true });
-              await writeFile9(join11(pluginDir, "plugin.json"), file.content, "utf8");
+              await writeFile10(join13(pluginDir, "plugin.json"), file.content, "utf8");
               installed.push({ kind: "plugin", name: pluginName, scope });
               continue;
             }
@@ -6381,7 +7157,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!wt.isWorktree || !wt.mainRepoPath) {
           return { status: 400, body: { error: "Target project is not a linked git worktree" } };
         }
-        const sourceAgentsDir = join11(wt.mainRepoPath, ".agents");
+        const sourceAgentsDir = join13(wt.mainRepoPath, ".agents");
         const report = await syncAgentsDirectory({
           sourceAgentsDir,
           targetProjectDir: resolvedProject,
@@ -6476,7 +7252,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       case "/api/switcher/state": {
         const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
         const conversationId = typeof payload.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
-        const policyPath = join11(paths.liftHome, "policy-state.json");
+        const policyPath = join13(paths.liftHome, "policy-state.json");
         const state = loadPolicyState(policyPath);
         const rawInv = payload.inventory && typeof payload.inventory === "object" ? payload.inventory : { skills: [], plugins: [], mcps: [] };
         const effective = resolveEffectivePolicy(state, projectId, conversationId, rawInv);
@@ -6502,7 +7278,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!id || !value || kind !== "skill" && kind !== "plugin" && kind !== "mcp") {
           return { status: 400, body: { error: "Invalid toggle payload (requires kind, id, value)" } };
         }
-        const policyPath = join11(paths.liftHome, "policy-state.json");
+        const policyPath = join13(paths.liftHome, "policy-state.json");
         const next = updatePolicyState(
           (s) => {
             const updated = setTargetItemState(
@@ -6524,7 +7300,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       case "/api/switcher/apply-default": {
         const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
         const conversationId = typeof payload.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
-        const policyPath = join11(paths.liftHome, "policy-state.json");
+        const policyPath = join13(paths.liftHome, "policy-state.json");
         const next = updatePolicyState(
           (s) => {
             const updated = applyConversationToProjectDefault(s, projectId, conversationId);
@@ -6542,7 +7318,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
       case "/api/switcher/reset-default": {
         const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
         const conversationId = typeof payload.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
-        const policyPath = join11(paths.liftHome, "policy-state.json");
+        const policyPath = join13(paths.liftHome, "policy-state.json");
         const next = updatePolicyState(
           (s) => {
             const updated = resetConversationToProjectDefault(s, projectId, conversationId);
@@ -6563,7 +7339,7 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         if (!projectId || !projectDir) {
           return { status: 400, body: { error: "Missing projectId or projectDir" } };
         }
-        const scan = scanLegacyProjectAssets(projectId, resolve8(projectDir), join11(paths.geminiHome, "config"));
+        const scan = scanLegacyProjectAssets(projectId, resolve8(projectDir), join13(paths.geminiHome, "config"));
         return { status: 200, body: { ok: true, scan } };
       }
       case "/api/migration/apply": {
@@ -6574,9 +7350,9 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         }
         const conflictStrategy = payload.conflictStrategy === "overwrite" ? "overwrite" : "skip";
         const result = migrateProjectAssetsToGlobal(projectId, resolve8(projectDir), {
-          globalConfigDir: join11(paths.geminiHome, "config"),
-          statePath: join11(paths.liftHome, "policy-state.json"),
-          backupRoot: join11(paths.liftHome, "backups"),
+          globalConfigDir: join13(paths.geminiHome, "config"),
+          statePath: join13(paths.liftHome, "policy-state.json"),
+          backupRoot: join13(paths.liftHome, "backups"),
           conflictStrategy
         });
         return { status: 200, body: { ok: result.errors.length === 0, result } };
@@ -6593,14 +7369,37 @@ async function dispatchApi(pathname, payload = {}, acceptLanguage) {
         const settings = await readLiftSettings(paths.liftHome);
         const enabled = Boolean(settings.cdpEnabled);
         const port = settings.cdpPort ?? 9222;
+        const bridgeState = await syncTopbarBridge(settings);
         return {
           status: 200,
           body: {
             ok: true,
             enabled,
             port,
+            ...bridgeState.activePort ? { activePort: bridgeState.activePort } : {},
             autoOpenOnNewChat: settings.autoOpenOnNewChat ?? true,
-            status: enabled ? "unavailable" : "disabled"
+            status: bridgeState.status,
+            injected: Boolean(bridgeState.injected),
+            ...bridgeState.lastError ? { lastError: bridgeState.lastError } : {}
+          }
+        };
+      }
+      case "/api/cdp/provision": {
+        const enable = payload.enable !== false;
+        const result = await provisionCdpLaunch({ enable });
+        const settings = await writeLiftSettings(paths.liftHome, { cdpEnabled: enable });
+        const bridgeState = await syncTopbarBridge(settings).catch(() => ({
+          status: enable ? "unavailable" : "disabled",
+          port: settings.cdpPort ?? 9222,
+          injected: false
+        }));
+        return {
+          status: 200,
+          body: {
+            ...result,
+            settings,
+            status: bridgeState.status,
+            ..."activePort" in bridgeState && bridgeState.activePort ? { activePort: bridgeState.activePort } : {}
           }
         };
       }

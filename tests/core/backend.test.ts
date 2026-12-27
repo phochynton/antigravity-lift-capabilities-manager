@@ -1217,6 +1217,97 @@ describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)
     }).plugins.find((p) => p.name === 'superpowers');
     expect(spFinal?.blockedByGlobalConfig).toBeUndefined();
   });
+
+  it('persists CDP and autoOpenOnNewChat settings via /api/settings/update', async () => {
+    setupIsolatedEnv();
+    const updateRes = await dispatchApi('/api/settings/update', {
+      autoOpenOnNewChat: false,
+      cdpEnabled: true,
+      cdpPort: 9333,
+    });
+    expect(updateRes.status).toBe(200);
+    const updated = (updateRes.body as {
+      settings: { autoOpenOnNewChat?: boolean; cdpEnabled?: boolean; cdpPort?: number };
+    }).settings;
+    expect(updated.autoOpenOnNewChat).toBe(false);
+    expect(updated.cdpEnabled).toBe(true);
+    expect(updated.cdpPort).toBe(9333);
+
+    const getRes = await dispatchApi('/api/settings/get', {});
+    const fetched = (getRes.body as {
+      settings: { autoOpenOnNewChat?: boolean; cdpEnabled?: boolean; cdpPort?: number };
+    }).settings;
+    expect(fetched.autoOpenOnNewChat).toBe(false);
+    expect(fetched.cdpEnabled).toBe(true);
+    expect(fetched.cdpPort).toBe(9333);
+
+    // Disable again so no lingering bridge stays active
+    const disableRes = await dispatchApi('/api/settings/update', { cdpEnabled: false });
+    expect(disableRes.status).toBe(200);
+    expect((disableRes.body as { settings: { cdpEnabled?: boolean } }).settings.cdpEnabled).toBe(false);
+  });
+
+  it('falls back to global config.json disable when Windows EPERM locks plugin directory during togglePlugin', async () => {
+    const { geminiHome, liftHome } = setupIsolatedEnv();
+    const { togglePlugin } = await import('../../src/core/plugins.js');
+    const pluginDir = join(geminiHome, 'config', 'plugins', 'locked-plugin');
+    mkdirSync(pluginDir, { recursive: true });
+    writeFileSync(
+      join(pluginDir, 'plugin.json'),
+      JSON.stringify({ name: 'locked-plugin', version: '1.0.0' }),
+    );
+    writeFileSync(
+      join(geminiHome, 'config', 'config.json'),
+      JSON.stringify({ plugins: { 'locked-plugin': { installedFrom: { id: 'test/locked' } } } }),
+    );
+
+    const epermMove = async () => {
+      const err = new Error('EPERM: operation not permitted, rename') as NodeJS.ErrnoException;
+      err.code = 'EPERM';
+      throw err;
+    };
+
+    // Disabling falls back to config.json instead of throwing EPERM
+    await togglePlugin({
+      name: 'locked-plugin',
+      pluginPath: pluginDir,
+      liftHome,
+      enable: false,
+      defaultTargetRoot: join(geminiHome, 'config', 'plugins'),
+      geminiHome,
+      moveDirFn: epermMove,
+    });
+
+    // Orphan .origin.json is cleaned up
+    expect(existsSync(join(liftHome, 'disabled', 'plugins', '.locked-plugin.origin.json'))).toBe(false);
+    const cfgAfterDisable = JSON.parse(
+      readFileSync(join(geminiHome, 'config', 'config.json'), 'utf8'),
+    ) as { plugins: Record<string, { enabled?: boolean; installedFrom?: { id: string } }> };
+    expect(cfgAfterDisable.plugins['locked-plugin'].enabled).toBe(false);
+    expect(cfgAfterDisable.plugins['locked-plugin'].installedFrom?.id).toBe('test/locked');
+
+    // /api/resources reflects the global plugin as disabled
+    const resDisabled = await dispatchApi('/api/resources', { project: 'global' });
+    const lpDisabled = (resDisabled.body as {
+      plugins: Array<{ name: string; enabled?: boolean }>;
+    }).plugins.find((p) => p.name === 'locked-plugin');
+    expect(lpDisabled?.enabled).toBe(false);
+
+    // Re-enabling unblocks it in config.json cleanly
+    await togglePlugin({
+      name: 'locked-plugin',
+      pluginPath: pluginDir,
+      liftHome,
+      enable: true,
+      defaultTargetRoot: join(geminiHome, 'config', 'plugins'),
+      geminiHome,
+      moveDirFn: epermMove,
+    });
+    const cfgAfterEnable = JSON.parse(
+      readFileSync(join(geminiHome, 'config', 'config.json'), 'utf8'),
+    ) as { plugins: Record<string, { enabled?: boolean }> };
+    expect(cfgAfterEnable.plugins['locked-plugin'].enabled).toBe(true);
+  });
 });
 
 

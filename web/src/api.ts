@@ -241,6 +241,42 @@ export async function updateSettings(
   return postApi('/api/settings/update', patch as Record<string, unknown>);
 }
 
+export async function fetchCdpStatus(): Promise<{
+  ok: boolean;
+  enabled: boolean;
+  port: number;
+  activePort?: number;
+  autoOpenOnNewChat: boolean;
+  status: 'disabled' | 'connected' | 'unavailable' | 'reconnecting';
+  injected?: boolean;
+  lastError?: string;
+}> {
+  return postApi('/api/cdp/status', {});
+}
+
+export async function fetchCdpGuide(): Promise<{
+  ok: boolean;
+  port: number;
+  flag: string;
+  launchCommand: string;
+  securityWarning: string;
+}> {
+  return postApi('/api/cdp/guide', {});
+}
+
+export async function provisionCdpShortcut(enable: boolean): Promise<{
+  ok: boolean;
+  action: 'enable' | 'disable';
+  updatedTargets: string[];
+  requiresRestart: boolean;
+  message: string;
+  settings: LiftSettings;
+  status: 'disabled' | 'connected' | 'unavailable' | 'reconnecting';
+  activePort?: number;
+}> {
+  return postApi('/api/cdp/provision', { enable });
+}
+
 export async function fetchHistoryFolders(): Promise<{ folders: HistoryFolderEntry[] }> {
   return postApi('/api/history/list', {});
 }

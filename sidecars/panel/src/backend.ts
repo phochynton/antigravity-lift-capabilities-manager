@@ -124,6 +124,80 @@ import {
   rollbackMigration,
   scanLegacyProjectAssets,
 } from '../../../src/core/migration.js';
+import {
+  TopbarBridge,
+  type TopbarBridgeState,
+} from '../../../src/cdp/topbar-bridge.js';
+import { provisionCdpLaunch } from '../../../src/cdp/provision.js';
+
+let activeTopbarBridge: TopbarBridge | null = null;
+let activeTopbarConfigKey = '';
+
+async function syncTopbarBridge(settings: {
+  cdpEnabled?: boolean;
+  cdpPort?: number;
+  autoOpenOnNewChat?: boolean;
+}): Promise<TopbarBridgeState> {
+  const cdpEnabled = Boolean(settings.cdpEnabled);
+  const port = settings.cdpPort ?? 9222;
+  const autoOpenOnNewChat = settings.autoOpenOnNewChat ?? true;
+  const nextKey = `${cdpEnabled}:${port}:${autoOpenOnNewChat}`;
+
+  if (!cdpEnabled) {
+    if (activeTopbarBridge) {
+      await activeTopbarBridge.stop().catch(() => {});
+      activeTopbarBridge = null;
+    }
+    activeTopbarConfigKey = nextKey;
+    return { status: 'disabled', port, autoOpenOnNewChat, injected: false };
+  }
+
+  if (activeTopbarBridge && activeTopbarConfigKey === nextKey) {
+    const current = activeTopbarBridge.getStatus();
+    if (current.status === 'connected') {
+      return current;
+    }
+    await activeTopbarBridge.start();
+    return activeTopbarBridge.getStatus();
+  }
+
+  if (activeTopbarBridge) {
+    await activeTopbarBridge.stop().catch(() => {});
+    activeTopbarBridge = null;
+  }
+
+  const bridge = new TopbarBridge({
+    cdpEnabled: true,
+    port,
+    autoOpenOnNewChat,
+    probeTimeoutMs: 600,
+    autoReconnect: true,
+    reconnectIntervalMs: 5000,
+    onRpc: async (method, params) => {
+      if (method === 'state') {
+        const r = await dispatchApi('/api/switcher/state', params);
+        return r.body;
+      }
+      if (method === 'toggle') {
+        const r = await dispatchApi('/api/switcher/toggle', params);
+        return r.body;
+      }
+      if (method === 'applyDefault') {
+        const r = await dispatchApi('/api/switcher/apply-default', params);
+        return r.body;
+      }
+      if (method === 'resetDefault') {
+        const r = await dispatchApi('/api/switcher/reset-default', params);
+        return r.body;
+      }
+      return { error: `Unknown topbar RPC method: ${method}` };
+    },
+  });
+  activeTopbarBridge = bridge;
+  activeTopbarConfigKey = nextKey;
+  await bridge.start();
+  return bridge.getStatus();
+}
 
 const PROTECTED_API_PREFIXES = ['/api/switcher/', '/api/migration/', '/api/cdp/'];
 
@@ -684,6 +758,9 @@ export async function dispatchApi(
         ]);
         await syncRecordedFolders(paths.liftHome, workspaceHints, rawProjects);
         const { projects, globalSummary } = await enrichProjectsWithSummaries(paths, rawProjects);
+        if (settings.cdpEnabled) {
+          void syncTopbarBridge(settings).catch(() => {});
+        }
         const locale: SupportedLocale =
           settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
         return {
@@ -1345,7 +1422,28 @@ export async function dispatchApi(
         ) {
           patch.fontSize = payload.fontSize;
         }
+        if (typeof payload.autoOpenOnNewChat === 'boolean') {
+          patch.autoOpenOnNewChat = payload.autoOpenOnNewChat;
+        }
+        if (typeof payload.cdpEnabled === 'boolean') {
+          patch.cdpEnabled = payload.cdpEnabled;
+        }
+        if (
+          typeof payload.cdpPort === 'number' &&
+          Number.isFinite(payload.cdpPort) &&
+          payload.cdpPort >= 1024 &&
+          payload.cdpPort <= 65535
+        ) {
+          patch.cdpPort = Math.floor(payload.cdpPort);
+        }
         const settings = await writeLiftSettings(paths.liftHome, patch);
+        if (
+          patch.cdpEnabled !== undefined ||
+          patch.cdpPort !== undefined ||
+          patch.autoOpenOnNewChat !== undefined
+        ) {
+          await syncTopbarBridge(settings).catch(() => {});
+        }
         const locale: SupportedLocale =
           settings.locale === 'auto' ? resolveLocale(acceptLanguage) : settings.locale;
         return { status: 200, body: { settings, locale } };
@@ -1917,12 +2015,15 @@ export async function dispatchApi(
           .filter((p) => p.name !== 'local-mcps')
           .map((p) => {
             const blockedByGlobalConfig = globalDisabledPlugins.has(p.name);
+            const isEffectivelyDisabled =
+              p.enabled === false || (p.scope !== 'project' && blockedByGlobalConfig);
             const associatedSkills = skills
               .filter((s) => s.pluginName === p.name)
               .map(toAssociatedSummary);
-            if (p.enabled === false) {
+            if (isEffectivelyDisabled) {
               return {
                 ...p,
+                enabled: false,
                 estimatedTokens: 0,
                 budgetPercent: 0,
                 bundledMcpCount: 0,
@@ -2077,6 +2178,7 @@ export async function dispatchApi(
           liftHome: paths.liftHome,
           enable,
           defaultTargetRoot: join(paths.geminiHome, 'config', 'plugins'),
+          geminiHome: paths.geminiHome,
         });
         return { status: 200, body: { ok: true } };
       }
@@ -2692,14 +2794,40 @@ export async function dispatchApi(
         const settings = await readLiftSettings(paths.liftHome);
         const enabled = Boolean(settings.cdpEnabled);
         const port = settings.cdpPort ?? 9222;
+        const bridgeState = await syncTopbarBridge(settings);
         return {
           status: 200,
           body: {
             ok: true,
             enabled,
             port,
+            ...(bridgeState.activePort ? { activePort: bridgeState.activePort } : {}),
             autoOpenOnNewChat: settings.autoOpenOnNewChat ?? true,
-            status: enabled ? 'unavailable' : 'disabled',
+            status: bridgeState.status,
+            injected: Boolean(bridgeState.injected),
+            ...(bridgeState.lastError ? { lastError: bridgeState.lastError } : {}),
+          },
+        };
+      }
+
+      case '/api/cdp/provision': {
+        const enable = payload.enable !== false;
+        const result = await provisionCdpLaunch({ enable });
+        const settings = await writeLiftSettings(paths.liftHome, { cdpEnabled: enable });
+        const bridgeState = await syncTopbarBridge(settings).catch(() => ({
+          status: enable ? ('unavailable' as const) : ('disabled' as const),
+          port: settings.cdpPort ?? 9222,
+          injected: false,
+        }));
+        return {
+          status: 200,
+          body: {
+            ...result,
+            settings,
+            status: bridgeState.status,
+            ...('activePort' in bridgeState && bridgeState.activePort
+              ? { activePort: bridgeState.activePort }
+              : {}),
           },
         };
       }

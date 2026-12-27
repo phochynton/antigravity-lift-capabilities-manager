@@ -74,6 +74,7 @@ const ROUTES = [
   { path: '/api/migration/rollback', method: 'POST' },
   { path: '/api/cdp/status', method: 'POST' },
   { path: '/api/cdp/guide', method: 'POST' },
+  { path: '/api/cdp/provision', method: 'POST' },
 ];
 
 for (const route of ROUTES) {
