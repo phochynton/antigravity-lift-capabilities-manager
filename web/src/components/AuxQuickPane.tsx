@@ -1,5 +1,6 @@
 import {
   Activity,
+  AlertTriangle,
   ExternalLink,
   Layers,
   Radio,
@@ -62,6 +63,8 @@ export function AuxQuickPane() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [confirmGlobalDisableKey, setConfirmGlobalDisableKey] = useState<string | null>(null);
+  const [confirmPluginManualKey, setConfirmPluginManualKey] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
 
   const lastRevisionRef = useRef<string | undefined>(undefined);
@@ -264,12 +267,14 @@ export function AuxQuickPane() {
     };
   }, [loadData, sidecarHost]);
 
-  const handleSkillState = async (
+  const executeSkillState = async (
     skill: SkillResource,
     target: 'auto' | 'manual' | 'off',
   ) => {
     const key = `skill:${skill.scope}:${skill.name}`;
     setBusyKey(key);
+    setConfirmGlobalDisableKey(null);
+    setConfirmPluginManualKey(null);
     try {
       if (target === 'off') {
         if (skill.enabled) {
@@ -282,6 +287,22 @@ export function AuxQuickPane() {
           });
         }
       } else {
+        const currentMode = skill.invocationMode ?? 'auto';
+        const canSwitch =
+          skill.canSwitchMode ??
+          (skill.writable !== false &&
+            skill.origin !== 'plugin' &&
+            !skill.pluginName &&
+            skill.origin !== 'workflow' &&
+            skill.hasSkillMd);
+        // Set invocation mode BEFORE enabling so stashed skills are edited at their current path first.
+        if (currentMode !== target && canSwitch) {
+          await setSkillInvocationMode({
+            path: skill.path,
+            mode: target,
+            writable: skill.canSwitchMode ? true : skill.writable,
+          });
+        }
         if (!skill.enabled) {
           await toggleSkill({
             name: skill.name,
@@ -289,14 +310,6 @@ export function AuxQuickPane() {
             project: activeProjectPath,
             enable: true,
             path: skill.path,
-          });
-        }
-        const currentMode = skill.invocationMode ?? 'auto';
-        if (currentMode !== target && (skill.canSwitchMode || skill.writable)) {
-          await setSkillInvocationMode({
-            path: skill.path,
-            mode: target,
-            writable: skill.canSwitchMode ? true : skill.writable,
           });
         }
       }
@@ -313,9 +326,29 @@ export function AuxQuickPane() {
     }
   };
 
-  const handleToggleMcp = async (mcp: McpResource) => {
+  const requestSkillState = (
+    skill: SkillResource,
+    target: 'auto' | 'manual' | 'off',
+  ) => {
+    const key = `skill:${skill.scope}:${skill.name}`;
+    const isPluginManaged = skill.origin === 'plugin' || Boolean(skill.pluginName);
+    if (target === 'off' && skill.enabled && skill.scope === 'global') {
+      setConfirmPluginManualKey(null);
+      setConfirmGlobalDisableKey((cur) => (cur === key ? null : key));
+      return;
+    }
+    if (target === 'manual' && isPluginManaged && (skill.invocationMode ?? 'auto') !== 'manual') {
+      setConfirmGlobalDisableKey(null);
+      setConfirmPluginManualKey((cur) => (cur === key ? null : key));
+      return;
+    }
+    void executeSkillState(skill, target);
+  };
+
+  const executeToggleMcp = async (mcp: McpResource) => {
     const key = `mcp:${mcp.scope}:${mcp.name}`;
     setBusyKey(key);
+    setConfirmGlobalDisableKey(null);
     try {
       await toggleMcp({
         name: mcp.name,
@@ -333,6 +366,16 @@ export function AuxQuickPane() {
     } finally {
       setBusyKey(null);
     }
+  };
+
+  const requestToggleMcp = (mcp: McpResource) => {
+    const key = `mcp:${mcp.scope}:${mcp.name}`;
+    if (mcp.enabled && mcp.scope === 'global') {
+      setConfirmPluginManualKey(null);
+      setConfirmGlobalDisableKey((cur) => (cur === key ? null : key));
+      return;
+    }
+    void executeToggleMcp(mcp);
   };
 
   const budget = resources?.budget;
@@ -493,84 +536,152 @@ export function AuxQuickPane() {
                       : skill.invocationMode === 'manual'
                         ? 'manual'
                         : 'auto';
-                    const canSwitch = Boolean(skill.canSwitchMode || skill.writable);
+                    const isPluginManaged = skill.origin === 'plugin' || Boolean(skill.pluginName);
+                    const isWorkflow = skill.origin === 'workflow';
+                    const canToggleEnable =
+                      skill.writable !== false && !isPluginManaged && !isWorkflow;
+                    const canSwitch =
+                      skill.canSwitchMode ??
+                      (skill.writable !== false &&
+                        !isPluginManaged &&
+                        !isWorkflow &&
+                        skill.hasSkillMd);
                     const isBusy = busyKey === key;
+                    const isConfirmingGlobalDisable = confirmGlobalDisableKey === key;
+                    const isConfirmingPluginManual = confirmPluginManualKey === key;
 
                     return (
                       <div
                         key={key}
                         className="card collapsed"
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '6px 8px',
-                          gap: 6,
-                        }}
+                        style={{ padding: '6px 8px', gap: 6 }}
                       >
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div
-                            className="nav-item-text"
-                            style={{ fontWeight: 600, fontSize: '0.88rem' }}
-                            title={skill.name}
-                          >
-                            {skill.name}
-                          </div>
-                          <div style={{ display: 'flex', gap: 4, marginTop: 2 }}>
-                            <span
-                              className={`mini-tag ${
-                                skill.scope === 'project' ? 'scope-project' : 'scope-global'
-                              }`}
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 6,
+                          }}
+                        >
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div
+                              className="nav-item-text"
+                              style={{ fontWeight: 600, fontSize: '0.88rem' }}
+                              title={skill.name}
                             >
-                              {skill.scope === 'project' ? t.originProject : t.originGlobal}
-                            </span>
+                              {skill.name}
+                            </div>
+                            <div style={{ display: 'flex', gap: 4, marginTop: 2 }}>
+                              <span
+                                className={`mini-tag ${
+                                  skill.scope === 'project' ? 'scope-project' : 'scope-global'
+                                }`}
+                              >
+                                {skill.scope === 'project' ? t.originProject : t.originGlobal}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                            <div className="segmented-mini" role="group" aria-label={skill.name}>
+                              <button
+                                type="button"
+                                className={`pill-btn ${currentState === 'auto' ? 'active' : ''}`}
+                                style={{ padding: '2px 6px', fontSize: '0.76rem' }}
+                                disabled={isBusy || (!canSwitch && currentState !== 'auto')}
+                                onClick={() => requestSkillState(skill, 'auto')}
+                              >
+                                auto
+                              </button>
+                              <button
+                                type="button"
+                                className={`pill-btn ${currentState === 'manual' ? 'active' : ''}`}
+                                style={{ padding: '2px 6px', fontSize: '0.76rem' }}
+                                disabled={isBusy || (!canSwitch && currentState !== 'manual')}
+                                onClick={() => requestSkillState(skill, 'manual')}
+                              >
+                                manual
+                              </button>
+                              {canToggleEnable && (
+                                <button
+                                  type="button"
+                                  className={`pill-btn ${currentState === 'off' ? 'active' : ''}`}
+                                  style={{ padding: '2px 6px', fontSize: '0.76rem' }}
+                                  disabled={isBusy}
+                                  onClick={() => requestSkillState(skill, 'off')}
+                                >
+                                  off
+                                </button>
+                              )}
+                            </div>
+
+                            {sidecarHost && skill.path && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                style={{ padding: '3px 5px' }}
+                                onClick={() => void openFileInHost(skill.path)}
+                                title={`Open ${skill.path}`}
+                                aria-label={`Open ${skill.name}`}
+                              >
+                                <ExternalLink size={11} aria-hidden="true" />
+                              </button>
+                            )}
                           </div>
                         </div>
 
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                          <div className="segmented-mini" role="group" aria-label={skill.name}>
-                            <button
-                              type="button"
-                              className={`pill-btn ${currentState === 'auto' ? 'active' : ''}`}
-                              style={{ padding: '2px 6px', fontSize: '0.76rem' }}
-                              disabled={isBusy || (!canSwitch && currentState !== 'auto')}
-                              onClick={() => void handleSkillState(skill, 'auto')}
-                            >
-                              auto
-                            </button>
-                            <button
-                              type="button"
-                              className={`pill-btn ${currentState === 'manual' ? 'active' : ''}`}
-                              style={{ padding: '2px 6px', fontSize: '0.76rem' }}
-                              disabled={isBusy || (!canSwitch && currentState !== 'manual')}
-                              onClick={() => void handleSkillState(skill, 'manual')}
-                            >
-                              manual
-                            </button>
-                            <button
-                              type="button"
-                              className={`pill-btn ${currentState === 'off' ? 'active' : ''}`}
-                              style={{ padding: '2px 6px', fontSize: '0.76rem' }}
-                              disabled={isBusy}
-                              onClick={() => void handleSkillState(skill, 'off')}
-                            >
-                              off
-                            </button>
+                        {isConfirmingGlobalDisable && (
+                          <div className="global-warn-box">
+                            <div className="global-warn-text">
+                              <AlertTriangle size={13} aria-hidden="true" />
+                              <span>{t.globalDisableWarning}</span>
+                            </div>
+                            <div className="global-warn-actions">
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => setConfirmGlobalDisableKey(null)}
+                              >
+                                {t.cancelBtn}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                disabled={isBusy}
+                                onClick={() => void executeSkillState(skill, 'off')}
+                              >
+                                {t.confirmDisableBtn}
+                              </button>
+                            </div>
                           </div>
+                        )}
 
-                          {sidecarHost && skill.path && (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              style={{ padding: '3px 5px' }}
-                              onClick={() => void openFileInHost(skill.path)}
-                              title={`Open ${skill.path}`}
-                              aria-label={`Open ${skill.name}`}
-                            >
-                              <ExternalLink size={11} aria-hidden="true" />
-                            </button>
-                          )}
-                        </div>
+                        {isConfirmingPluginManual && (
+                          <div className="global-warn-box">
+                            <div className="global-warn-text">
+                              <AlertTriangle size={13} aria-hidden="true" />
+                              <span>{t.pluginSkillModeWarning}</span>
+                            </div>
+                            <div className="global-warn-actions">
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => setConfirmPluginManualKey(null)}
+                              >
+                                {t.cancelBtn}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-primary"
+                                disabled={isBusy}
+                                onClick={() => void executeSkillState(skill, 'manual')}
+                              >
+                                {t.confirmSwitchBtn}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -594,63 +705,93 @@ export function AuxQuickPane() {
                   {mcps.map((mcp) => {
                     const key = `mcp:${mcp.scope}:${mcp.name}`;
                     const isBusy = busyKey === key;
+                    const isConfirmingGlobalDisable = confirmGlobalDisableKey === key;
 
                     return (
                       <div
                         key={key}
                         className="card collapsed"
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '6px 8px',
-                          gap: 6,
-                        }}
+                        style={{ padding: '6px 8px', gap: 6 }}
                       >
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div
-                            className="nav-item-text"
-                            style={{ fontWeight: 600, fontSize: '0.88rem' }}
-                            title={mcp.name}
-                          >
-                            {mcp.name}
-                          </div>
-                          <div style={{ display: 'flex', gap: 4, marginTop: 2 }}>
-                            <span
-                              className={`mini-tag ${
-                                mcp.scope === 'project' ? 'scope-project' : 'scope-global'
-                              }`}
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 6,
+                          }}
+                        >
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div
+                              className="nav-item-text"
+                              style={{ fontWeight: 600, fontSize: '0.88rem' }}
+                              title={mcp.name}
                             >
-                              {mcp.scope === 'project' ? t.originProject : t.originGlobal}
-                            </span>
-                            <span className="mini-tag mcp-purple">{mcp.transport}</span>
+                              {mcp.name}
+                            </div>
+                            <div style={{ display: 'flex', gap: 4, marginTop: 2 }}>
+                              <span
+                                className={`mini-tag ${
+                                  mcp.scope === 'project' ? 'scope-project' : 'scope-global'
+                                }`}
+                              >
+                                {mcp.scope === 'project' ? t.originProject : t.originGlobal}
+                              </span>
+                              <span className="mini-tag mcp-purple">{mcp.transport}</span>
+                            </div>
                           </div>
-                        </div>
 
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                          {sidecarHost && mcp.configPath && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                            {sidecarHost && mcp.configPath && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                style={{ padding: '3px 5px' }}
+                                onClick={() => void openFileInHost(mcp.configPath!)}
+                                title={`Open ${mcp.configPath}`}
+                                aria-label={`Open ${mcp.name}`}
+                              >
+                                <ExternalLink size={11} aria-hidden="true" />
+                              </button>
+                            )}
+
                             <button
                               type="button"
-                              className="btn btn-sm"
-                              style={{ padding: '3px 5px' }}
-                              onClick={() => void openFileInHost(mcp.configPath!)}
-                              title={`Open ${mcp.configPath}`}
-                              aria-label={`Open ${mcp.name}`}
+                              className={`switch ${mcp.enabled ? 'on' : ''}`}
+                              disabled={isBusy}
+                              onClick={() => requestToggleMcp(mcp)}
+                              aria-label={`Toggle ${mcp.name}`}
                             >
-                              <ExternalLink size={11} aria-hidden="true" />
+                              <span className="switch-thumb" />
                             </button>
-                          )}
-
-                          <button
-                            type="button"
-                            className={`switch ${mcp.enabled ? 'on' : ''}`}
-                            disabled={isBusy}
-                            onClick={() => void handleToggleMcp(mcp)}
-                            aria-label={`Toggle ${mcp.name}`}
-                          >
-                            <span className="switch-thumb" />
-                          </button>
+                          </div>
                         </div>
+
+                        {isConfirmingGlobalDisable && (
+                          <div className="global-warn-box">
+                            <div className="global-warn-text">
+                              <AlertTriangle size={13} aria-hidden="true" />
+                              <span>{t.globalDisableWarning}</span>
+                            </div>
+                            <div className="global-warn-actions">
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => setConfirmGlobalDisableKey(null)}
+                              >
+                                {t.cancelBtn}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                disabled={isBusy}
+                                onClick={() => void executeToggleMcp(mcp)}
+                              >
+                                {t.confirmDisableBtn}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
