@@ -11,6 +11,7 @@ import {
   type TogglePolicyState,
 } from '../core/policy.js';
 import { parseMcpToolCall } from '../core/tool-naming.js';
+import { validateConversationId } from '../core/environment.js';
 
 export interface HookPayload {
   hookEventName?: string;
@@ -64,8 +65,10 @@ export function resolveRootConversationId(
     env.ANTIGRAVITY_CONVERSATION_ID,
   ];
   for (const val of candidates) {
-    if (typeof val === 'string' && val.trim().length > 0) {
-      return val.trim();
+    if (typeof val !== 'string') continue;
+    const valid = validateConversationId(val.trim());
+    if (valid) {
+      return valid;
     }
   }
   const cwd = payload.cwd || process.cwd();
