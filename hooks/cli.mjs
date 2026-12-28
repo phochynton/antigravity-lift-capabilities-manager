@@ -427,11 +427,16 @@ function handlePreToolUse(payload, opts) {
   }
   const targets = extractToolTargetStrings(toolName, payload.toolCall?.args);
   if (targets.length > 0) {
-    const disabledSkillDirs = inventory.skills.filter((s) => effective.skills[s.id] === "off" && s.path).map((s) => ({
-      name: s.name,
-      dirNorm: normalizePathForMatch(dirname2(s.path)),
-      fileNorm: normalizePathForMatch(s.path)
-    }));
+    const disabledSkillDirs = inventory.skills.filter((s) => effective.skills[s.id] === "off" && s.path).map((s) => {
+      const fileNorm = normalizePathForMatch(s.path);
+      const lastSlash = fileNorm.lastIndexOf("/");
+      const dirNorm = lastSlash > 0 ? fileNorm.slice(0, lastSlash) : dirname2(fileNorm);
+      return {
+        name: s.name,
+        dirNorm,
+        fileNorm
+      };
+    });
     for (const rawTarget of targets) {
       const targetNorm = normalizePathForMatch(rawTarget);
       for (const skill of disabledSkillDirs) {

@@ -166,7 +166,7 @@ async function syncTopbarBridge(settings: {
 
   if (activeTopbarBridge && activeTopbarConfigKey === nextKey) {
     const current = activeTopbarBridge.getStatus();
-    if (current.status === 'connected') {
+    if (current.status === 'connected' && current.injected) {
       return current;
     }
     await activeTopbarBridge.start();
@@ -182,7 +182,7 @@ async function syncTopbarBridge(settings: {
     cdpEnabled: true,
     port,
     autoOpenOnNewChat,
-    probeTimeoutMs: 600,
+    probeTimeoutMs: 900,
     autoReconnect: true,
     reconnectIntervalMs: 5000,
     onRpc: async (method, params) => {
@@ -209,6 +209,20 @@ async function syncTopbarBridge(settings: {
   activeTopbarConfigKey = nextKey;
   await bridge.start();
   return bridge.getStatus();
+}
+
+export async function initBackgroundServices(): Promise<void> {
+  try {
+    const runtimeEnv = detectRuntimeEnvironment();
+    if (!runtimeEnv.cdpProbeSupported) return;
+    const paths = getEnvPaths();
+    const settings = await readLiftSettings(paths.liftHome);
+    if (settings.cdpEnabled) {
+      await syncTopbarBridge(settings);
+    }
+  } catch {
+    // Silent background fallback
+  }
 }
 
 export interface ApiCallerContext {
@@ -345,6 +359,7 @@ export function validateLocalRequestAuth(
   pathname: string,
   headers: Record<string, string | string[] | undefined> | undefined,
   expectedToken?: string,
+  fallbackBodyToken?: string,
 ): { ok: boolean; status?: number; error?: string } {
   if (!PROTECTED_API_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
     return { ok: true };
@@ -355,14 +370,21 @@ export function validateLocalRequestAuth(
       normalized[k.toLowerCase()] = Array.isArray(v) ? String(v[0] ?? '') : String(v ?? '');
     }
   }
+  const providedToken = normalized['x-lift-token'] || fallbackBodyToken || '';
+  const hasValidToken = Boolean(expectedToken && providedToken === expectedToken);
+
   const origin = normalized['origin'] || '';
-  if (
-    origin &&
-    !/^(https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?|sidecar:\/\/)/i.test(origin)
-  ) {
-    return { ok: false, status: 403, error: `Forbidden origin: ${origin}` };
+  if (origin) {
+    const isAllowedLocalOrigin =
+      /^(https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?|sidecar:\/\/|vscode-webview:\/\/)/i.test(
+        origin,
+      ) ||
+      (origin.toLowerCase() === 'null' && hasValidToken);
+    if (!isAllowedLocalOrigin) {
+      return { ok: false, status: 403, error: `Forbidden origin: ${origin}` };
+    }
   }
-  if (expectedToken && normalized['x-lift-token'] !== expectedToken) {
+  if (expectedToken && !hasValidToken) {
     return { ok: false, status: 403, error: 'Missing or invalid X-Lift-Token' };
   }
   return { ok: true };
@@ -526,13 +548,17 @@ async function ensureLocalMcpsPluginConfig(projectDir: string): Promise<string> 
 
 function getEnvPaths() {
   const liftHome = getLiftHome(process.env.LIFT_HOME);
-  const geminiHome = process.env.GEMINI_HOME?.trim() || join(homedir(), '.gemini');
+  const geminiHome =
+    process.env.GEMINI_HOME?.trim() ||
+    process.env.LIFT_GEMINI_HOME?.trim() ||
+    join(homedir(), '.gemini');
   const agentsHome = join(homedir(), '.agents');
   const mcpConfigPath =
     process.env.LIFT_MCP_CONFIG?.trim() ||
     join(geminiHome, 'config', 'mcp_config.json');
   const pluginsRoot =
-    process.env.LIFT_PLUGINS_ROOT?.trim() || DEFAULT_PLUGINS_ROOT;
+    process.env.LIFT_PLUGINS_ROOT?.trim() ||
+    join(geminiHome, 'config', 'plugins');
   const builtinSkillsRoot = DEFAULT_BUILTIN_SKILLS_ROOT;
   return {
     liftHome,
@@ -2860,23 +2886,205 @@ async function dispatchApiInner(
         return { status: 200, body: { ok: true, deleted: res.deleted } };
       }
 
-      case '/api/switcher/state': {
+      case '/api/switcher/state':
+      case '/api/switcher/toggle':
+      case '/api/switcher/apply-default':
+      case '/api/switcher/reset-default': {
         const projectId = String(payload.projectId ?? payload.project ?? 'global').trim() || 'global';
-        const trustedConv = caller?.trustedConversationId
-          ? validateConversationId(caller.trustedConversationId.trim())
-          : null;
-        const payloadConv =
-          typeof payload.conversationId === 'string' && payload.conversationId.trim()
-            ? validateConversationId(payload.conversationId.trim())
-            : null;
-        const conversationId = trustedConv ?? payloadConv;
         const policyPath = join(paths.liftHome, 'policy-state.json');
-        const state = loadPolicyState(policyPath);
-        const rawInv = (payload.inventory && typeof payload.inventory === 'object'
-          ? payload.inventory
-          : { skills: [], plugins: [], mcps: [] }) as PolicyInventory;
+
+        let conversationId: string | null = null;
+        if (pathname === '/api/switcher/state') {
+          const trustedConv = caller?.trustedConversationId
+            ? validateConversationId(caller.trustedConversationId.trim())
+            : null;
+          const payloadConv =
+            typeof payload.conversationId === 'string' && payload.conversationId.trim()
+              ? validateConversationId(payload.conversationId.trim())
+              : null;
+          conversationId = trustedConv ?? payloadConv;
+        } else {
+          const convAuth = resolveSwitcherMutationConversationId(payload, caller);
+          if (!convAuth.ok) {
+            return { status: convAuth.status, body: { error: convAuth.error } };
+          }
+          conversationId = convAuth.conversationId;
+        }
+
+        let state = loadPolicyState(policyPath);
+
+        if (pathname === '/api/switcher/toggle') {
+          const kind = String(payload.kind ?? '');
+          let id = String(payload.id ?? '').trim();
+          let value = String(payload.value ?? '').trim();
+          if (!id && typeof payload.name === 'string' && payload.name.trim()) {
+            const rawName = payload.name.trim();
+            id = kind === 'skill' && !rawName.includes(':') ? `global:${rawName}` : rawName;
+          }
+          if (!value && typeof payload.enabled === 'boolean') {
+            value = payload.enabled ? (kind === 'skill' ? 'auto' : 'on') : 'off';
+          }
+          if (!id || !value || (kind !== 'skill' && kind !== 'plugin' && kind !== 'mcp')) {
+            return { status: 400, body: { error: 'Invalid toggle payload (requires kind, id, value)' } };
+          }
+          state = updatePolicyState(
+            (s) => {
+              const updated = setTargetItemState(
+                s,
+                { projectId, conversationId },
+                { kind, id, value } as PolicyItemMutation,
+              );
+              return { state: updated, result: updated };
+            },
+            policyPath,
+          );
+        } else if (pathname === '/api/switcher/apply-default') {
+          state = updatePolicyState(
+            (s) => {
+              const updated = applyConversationToProjectDefault(s, projectId, conversationId);
+              return { state: updated, result: updated };
+            },
+            policyPath,
+          );
+        } else if (pathname === '/api/switcher/reset-default') {
+          state = updatePolicyState(
+            (s) => {
+              const updated = resetConversationToProjectDefault(s, projectId, conversationId);
+              return { state: updated, result: updated };
+            },
+            policyPath,
+          );
+        }
+
+        let rawInv: PolicyInventory;
+        let skillMeta = new Map<string, { name: string; scope: 'project' | 'global'; tokens: number; pluginId?: string }>();
+        let pluginMeta = new Map<string, { name: string }>();
+        let mcpMeta = new Map<string, { name: string; tokens: number; pluginId?: string }>();
+
+        if (payload.inventory && typeof payload.inventory === 'object') {
+          rawInv = payload.inventory as PolicyInventory;
+          for (const sk of rawInv.skills ?? []) {
+            const scope = sk.id.startsWith('project:') ? 'project' : 'global';
+            const name = sk.id.replace(/^(project|global):/, '');
+            skillMeta.set(sk.id, { name, scope, tokens: 0 });
+          }
+          for (const pl of rawInv.plugins ?? []) {
+            pluginMeta.set(pl.id, { name: pl.id });
+          }
+          for (const mc of rawInv.mcps ?? []) {
+            mcpMeta.set(mc.id, { name: mc.id, tokens: 0 });
+          }
+        } else {
+          const resData = await dispatchApi('/api/resources', {
+            project: typeof payload.project === 'string' ? payload.project : null,
+            projectId: projectId !== 'global' ? projectId : null,
+          });
+          const resBody = (resData.body ?? {}) as {
+            skills?: Array<{
+              name: string;
+              scope: 'project' | 'global';
+              enabled: boolean;
+              invocationMode?: 'auto' | 'manual';
+              estimatedTokens?: number;
+              pluginName?: string;
+            }>;
+            plugins?: Array<{ name: string; enabled: boolean }>;
+            mcps?: Array<{
+              name: string;
+              enabled: boolean;
+              estimatedTokens?: number;
+              pluginName?: string;
+            }>;
+          };
+          const invSkills: PolicyInventory['skills'] = [];
+          for (const s of resBody.skills ?? []) {
+            const id = `${s.scope}:${s.name}`;
+            const defaultState = !s.enabled
+              ? 'off'
+              : s.invocationMode === 'manual'
+                ? 'manual'
+                : 'auto';
+            invSkills.push({ id, defaultState });
+            skillMeta.set(id, {
+              name: s.name,
+              scope: s.scope,
+              tokens: s.estimatedTokens ?? 0,
+              ...(s.pluginName ? { pluginId: s.pluginName } : {}),
+            });
+          }
+          const invPlugins: PolicyInventory['plugins'] = [];
+          for (const p of resBody.plugins ?? []) {
+            invPlugins.push({ id: p.name, defaultState: p.enabled ? 'on' : 'off' });
+            pluginMeta.set(p.name, { name: p.name });
+          }
+          const invMcps: PolicyInventory['mcps'] = [];
+          for (const m of resBody.mcps ?? []) {
+            invMcps.push({ id: m.name, defaultState: m.enabled ? 'on' : 'off' });
+            mcpMeta.set(m.name, {
+              name: m.name,
+              tokens: m.estimatedTokens ?? 0,
+              ...(m.pluginName ? { pluginId: m.pluginName } : {}),
+            });
+          }
+          rawInv = { skills: invSkills, plugins: invPlugins, mcps: invMcps };
+        }
+
         const effective = resolveEffectivePolicy(state, projectId, conversationId, rawInv);
-        const settings = await readLiftSettings(paths.liftHome);
+        let budgetTokens = 0;
+
+        const allSkills = Object.entries(effective.skills).map(([id, st]) => {
+          const meta = skillMeta.get(id) ?? {
+            name: id.replace(/^(project|global):/, ''),
+            scope: (id.startsWith('project:') ? 'project' : 'global') as 'project' | 'global',
+            tokens: 0,
+          };
+          const pluginOff = meta.pluginId && effective.plugins[meta.pluginId] === 'off';
+          const effectiveState = pluginOff ? 'off' : st;
+          if (effectiveState === 'auto') {
+            budgetTokens += meta.tokens;
+          }
+          return {
+            id,
+            name: meta.name,
+            scope: meta.scope,
+            state: effectiveState,
+            tokens: meta.tokens,
+            ...(meta.pluginId ? { pluginId: meta.pluginId } : {}),
+          };
+        });
+
+        const allMcps = Object.entries(effective.mcps).map(([id, st]) => {
+          const meta = mcpMeta.get(id) ?? { name: id, tokens: 0 };
+          const pluginOff = meta.pluginId && effective.plugins[meta.pluginId] === 'off';
+          const effectiveState = pluginOff ? 'off' : st;
+          if (effectiveState === 'on') {
+            budgetTokens += meta.tokens;
+          }
+          return {
+            id,
+            name: meta.name,
+            state: effectiveState,
+            tokens: meta.tokens,
+            ...(meta.pluginId ? { pluginId: meta.pluginId } : {}),
+          };
+        });
+
+        const plugins = Object.entries(effective.plugins).map(([id, st]) => {
+          const meta = pluginMeta.get(id) ?? { name: id };
+          return {
+            id,
+            name: meta.name,
+            state: st,
+            bundledSkills: allSkills.filter((s) => s.pluginId === id),
+            bundledMcps: allMcps.filter((m) => m.pluginId === id),
+          };
+        });
+
+        const standaloneSkills = allSkills.filter((s) => !s.pluginId);
+        const standaloneMcps = allMcps.filter((m) => !m.pluginId);
+        const settings =
+          pathname === '/api/switcher/state' ? await readLiftSettings(paths.liftHome) : undefined;
+
         return {
           status: 200,
           body: {
@@ -2885,93 +3093,13 @@ async function dispatchApiInner(
             conversationId,
             effective,
             isDirty: effective.isDirty,
-            autoOpenOnNewChat: settings.autoOpenOnNewChat ?? true,
+            budgetTokens,
+            budgetCap: 20000,
+            skills: standaloneSkills,
+            plugins,
+            mcps: standaloneMcps,
+            ...(settings ? { autoOpenOnNewChat: settings.autoOpenOnNewChat ?? true } : {}),
           },
-        };
-      }
-
-      case '/api/switcher/toggle': {
-        const projectId = String(payload.projectId ?? payload.project ?? 'global').trim() || 'global';
-        const convAuth = resolveSwitcherMutationConversationId(payload, caller);
-        if (!convAuth.ok) {
-          return { status: convAuth.status, body: { error: convAuth.error } };
-        }
-        const conversationId = convAuth.conversationId;
-        const kind = String(payload.kind ?? '');
-        const id = String(payload.id ?? '').trim();
-        const value = String(payload.value ?? '').trim();
-        if (!id || !value || (kind !== 'skill' && kind !== 'plugin' && kind !== 'mcp')) {
-          return { status: 400, body: { error: 'Invalid toggle payload (requires kind, id, value)' } };
-        }
-        const policyPath = join(paths.liftHome, 'policy-state.json');
-        const next = updatePolicyState(
-          (s) => {
-            const updated = setTargetItemState(
-              s,
-              { projectId, conversationId },
-              { kind, id, value } as PolicyItemMutation,
-            );
-            return { state: updated, result: updated };
-          },
-          policyPath,
-        );
-        const rawInv = (payload.inventory && typeof payload.inventory === 'object'
-          ? payload.inventory
-          : { skills: [], plugins: [], mcps: [] }) as PolicyInventory;
-        const effective = resolveEffectivePolicy(next, projectId, conversationId, rawInv);
-        return {
-          status: 200,
-          body: { ok: true, projectId, conversationId, effective, isDirty: effective.isDirty },
-        };
-      }
-
-      case '/api/switcher/apply-default': {
-        const projectId = String(payload.projectId ?? payload.project ?? 'global').trim() || 'global';
-        const convAuth = resolveSwitcherMutationConversationId(payload, caller);
-        if (!convAuth.ok) {
-          return { status: convAuth.status, body: { error: convAuth.error } };
-        }
-        const conversationId = convAuth.conversationId;
-        const policyPath = join(paths.liftHome, 'policy-state.json');
-        const next = updatePolicyState(
-          (s) => {
-            const updated = applyConversationToProjectDefault(s, projectId, conversationId);
-            return { state: updated, result: updated };
-          },
-          policyPath,
-        );
-        const rawInv = (payload.inventory && typeof payload.inventory === 'object'
-          ? payload.inventory
-          : { skills: [], plugins: [], mcps: [] }) as PolicyInventory;
-        const effective = resolveEffectivePolicy(next, projectId, conversationId, rawInv);
-        return {
-          status: 200,
-          body: { ok: true, projectId, conversationId, effective, isDirty: effective.isDirty },
-        };
-      }
-
-      case '/api/switcher/reset-default': {
-        const projectId = String(payload.projectId ?? payload.project ?? 'global').trim() || 'global';
-        const convAuth = resolveSwitcherMutationConversationId(payload, caller);
-        if (!convAuth.ok) {
-          return { status: convAuth.status, body: { error: convAuth.error } };
-        }
-        const conversationId = convAuth.conversationId;
-        const policyPath = join(paths.liftHome, 'policy-state.json');
-        const next = updatePolicyState(
-          (s) => {
-            const updated = resetConversationToProjectDefault(s, projectId, conversationId);
-            return { state: updated, result: updated };
-          },
-          policyPath,
-        );
-        const rawInv = (payload.inventory && typeof payload.inventory === 'object'
-          ? payload.inventory
-          : { skills: [], plugins: [], mcps: [] }) as PolicyInventory;
-        const effective = resolveEffectivePolicy(next, projectId, conversationId, rawInv);
-        return {
-          status: 200,
-          body: { ok: true, projectId, conversationId, effective, isDirty: effective.isDirty },
         };
       }
 

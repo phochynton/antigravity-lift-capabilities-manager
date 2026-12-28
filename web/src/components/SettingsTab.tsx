@@ -47,9 +47,11 @@ export function SettingsTab({
     settings.cdpEnabled ? 'unavailable' : 'disabled',
   );
   const [cdpActivePort, setCdpActivePort] = useState<number | undefined>(undefined);
+  const [cdpInjected, setCdpInjected] = useState<boolean>(false);
   const [cdpChecking, setCdpChecking] = useState(false);
   const [cdpProvisioning, setCdpProvisioning] = useState(false);
   const [cdpNotice, setCdpNotice] = useState<string | null>(null);
+  const [cdpNoticeError, setCdpNoticeError] = useState<boolean>(false);
   const [cdpLaunchCommand, setCdpLaunchCommand] = useState<string>('');
 
   const refreshCdpInfo = useCallback(async () => {
@@ -62,6 +64,7 @@ export function SettingsTab({
       if (statusRes) {
         setCdpStatus(statusRes.status);
         setCdpActivePort(statusRes.activePort);
+        setCdpInjected(Boolean(statusRes.injected));
       }
       if (guideRes?.launchCommand) setCdpLaunchCommand(guideRes.launchCommand);
     } finally {
@@ -72,14 +75,17 @@ export function SettingsTab({
   const handleProvisionCdp = async (enable: boolean) => {
     setCdpProvisioning(true);
     setCdpNotice(null);
+    setCdpNoticeError(false);
     try {
       const res = await provisionCdpShortcut(enable);
       setCdpStatus(res.status);
       setCdpActivePort(res.activePort);
       setCdpNotice(res.message);
+      setCdpNoticeError(res.ok === false);
       await onUpdateSettings({ cdpEnabled: enable });
     } catch (err) {
       setCdpNotice(err instanceof Error ? err.message : String(err));
+      setCdpNoticeError(true);
     } finally {
       setCdpProvisioning(false);
     }
@@ -381,18 +387,20 @@ export function SettingsTab({
           </div>
           <span
             className={`badge ${
-              cdpStatus === 'connected'
+              cdpStatus === 'connected' && cdpInjected
                 ? 'success'
                 : settings.cdpEnabled
                   ? 'warning'
                   : ''
             }`}
           >
-            {cdpStatus === 'connected'
+            {cdpStatus === 'connected' && cdpInjected
               ? `已連線${cdpActivePort ? ` (埠 ${cdpActivePort})` : ''}`
-              : settings.cdpEnabled
-                ? '等待重啟 Antigravity'
-                : '已停用'}
+              : cdpStatus === 'reconnecting'
+                ? `等待視窗掛載${cdpActivePort ? ` (埠 ${cdpActivePort})` : ''}`
+                : settings.cdpEnabled
+                  ? '等待重啟 Antigravity'
+                  : '已停用'}
           </span>
         </div>
 
@@ -460,7 +468,13 @@ export function SettingsTab({
           )}
 
           {cdpNotice && (
-            <div className="card-meta" style={{ fontSize: 12, color: 'var(--lift-accent)' }}>
+            <div
+              className="card-meta"
+              style={{
+                fontSize: 12,
+                color: cdpNoticeError ? 'var(--lift-danger)' : 'var(--lift-accent)',
+              }}
+            >
               {cdpNotice}
             </div>
           )}

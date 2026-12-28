@@ -33,8 +33,8 @@ Concise SAE record of irreversible or non-obvious architectural choices in **Ant
 - **Owner**: `src/core/migration.ts`.
 
 ## KDD-007: Ephemeral Local Token & Loopback Origin Auth on Sidecar APIs
-- **Decision**: Guard `/api/switcher/*`, `/api/migration/*`, `/api/cdp/*`, `/api/telemetry/*`, and `/api/command/run` with per-boot random `X-Lift-Token` and loopback `Origin` (`127.0.0.1`, `localhost`, `sidecar://`) validation.
-- **Reason**: Prevents cross-origin local browser tabs from mutating Lift policy, triggering migrations, or invoking commands.
+- **Decision**: Guard `/api/switcher/*`, `/api/migration/*`, `/api/cdp/*`, `/api/telemetry/*`, and `/api/command/run` with per-boot random `X-Lift-Token` (accepting Sidecar IPC `_liftToken` body fallback when `window.sidecar.fetch` strips custom headers) and `Origin` validation allowing loopback (`127.0.0.1`, `localhost`, `[::1]`), `sidecar://`, `vscode-webview://`, and token-verified `null` origins.
+- **Reason**: Prevents cross-origin local browser tabs from mutating Lift policy, triggering migrations, or invoking commands while remaining compatible with Electron/VS Code Webview sidecar IPC.
 - **Owner**: `sidecars/panel/src/backend.ts`, `sidecars/panel/main.mjs`.
 
 ## KDD-008: Dual-Entry Sidecar (`AUX_PANE` + `SIDEBAR`) & Backend-Verified Write Identity

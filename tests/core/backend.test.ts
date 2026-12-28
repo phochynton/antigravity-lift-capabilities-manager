@@ -1655,6 +1655,13 @@ describe('Panel Backend API (Projects Rename, Empty-Resource Projects, Profiles)
 
   it('POST /api/cdp/provision returns 400 when Remote SSH or WSL disables CDP provisioning', async () => {
     setupIsolatedEnv();
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith('SSH_')) delete process.env[key];
+    }
+    delete process.env.ANTIGRAVITY_REMOTE_SSH;
+    delete process.env.WSL_DISTRO_NAME;
+    delete process.env.WSL_INTEROP;
+
     process.env.SSH_CONNECTION = '10.0.0.1 12345 10.0.0.2 22';
     const sshRes = await dispatchApi('/api/cdp/provision', { enable: true });
     expect(sshRes.status).toBe(400);

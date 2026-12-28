@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SidecarApp } from 'sidecar_sdk';
-import { dispatchApi, validateLocalRequestAuth } from './backend.mjs';
+import { dispatchApi, initBackgroundServices, validateLocalRequestAuth } from './backend.mjs';
 
 const PANEL_DIR = dirname(fileURLToPath(import.meta.url));
 const LIFT_SESSION_TOKEN = randomBytes(24).toString('hex');
@@ -86,7 +86,14 @@ for (const route of ROUTES) {
   app.api(
     route.path,
     async (data, req) => {
-      const auth = validateLocalRequestAuth(route.path, req?.headers, LIFT_SESSION_TOKEN);
+      const rawData = data && typeof data === 'object' ? data : {};
+      const bodyToken = typeof rawData._liftToken === 'string' ? rawData._liftToken : undefined;
+      const auth = validateLocalRequestAuth(
+        route.path,
+        req?.headers,
+        LIFT_SESSION_TOKEN,
+        bodyToken,
+      );
       if (!auth.ok) {
         return { error: auth.error, status: auth.status ?? 403 };
       }
@@ -94,7 +101,7 @@ for (const route of ROUTES) {
         req?.headers?.['accept-language'] ||
         req?.headers?.['Accept-Language'] ||
         undefined;
-      const payload = data && typeof data === 'object' ? data : {};
+      const { _liftToken: _ignoredToken, ...payload } = rawData;
       const hostConv =
         typeof app.config?.conversationId === 'string' && app.config.conversationId.trim()
           ? app.config.conversationId.trim()
@@ -117,4 +124,5 @@ for (const route of ROUTES) {
   );
 }
 
+void initBackgroundServices();
 app.run();

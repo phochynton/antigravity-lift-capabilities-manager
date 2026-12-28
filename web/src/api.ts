@@ -52,10 +52,11 @@ async function postApi<T>(
   const token = readSessionToken();
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (token) headers['x-lift-token'] = token;
+  const wireBody = sidecarFetch && token ? { ...body, _liftToken: token } : body;
   const init: RequestInit = {
     method: 'POST',
     headers,
-    body: JSON.stringify(body),
+    body: JSON.stringify(wireBody),
   };
   const res = sidecarFetch ? await sidecarFetch(path, init) : await fetch(`.${path}`, init);
 

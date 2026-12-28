@@ -6363,7 +6363,16 @@ async function discoverDevToolsActivePorts(userDataDirs) {
 var DEFAULT_MORE_BUTTON_SELECTORS = [
   'button[aria-label="Additional Options"]',
   'button[aria-label="More options"]',
-  'button[data-testid="more-options"]'
+  'button[aria-label="More Actions..."]',
+  'button[data-testid="more-options"]',
+  '[role="button"][aria-label="Additional Options"]',
+  '[role="button"][aria-label="More options"]',
+  '[role="button"][aria-label="More Actions..."]',
+  '[role="button"][aria-label*="More"]',
+  '[role="button"][aria-label*="Options"]',
+  '[role="button"][aria-label*="\u66F4\u591A"]',
+  'button[aria-label*="\u66F4\u591A"]',
+  ".codicon-ellipsis"
 ];
 var TOPBAR_RPC_BINDING = "__liftTopbarRpc";
 function buildTopbarInjectionScript(autoOpenOnNewChat) {
@@ -6372,16 +6381,22 @@ function buildTopbarInjectionScript(autoOpenOnNewChat) {
     'button[aria-label*="More"]',
     'button[aria-label*="Options"]',
     'button[title*="More"]',
-    'button[title*="Options"]'
+    'button[title*="Options"]',
+    'button[title*="\u66F4\u591A"]',
+    '[role="button"][title*="More"]',
+    '[role="button"][title*="Options"]',
+    '[role="button"][title*="\u66F4\u591A"]'
   ]);
   const bindingName = JSON.stringify(TOPBAR_RPC_BINDING);
   return `(function(){
+  window.__liftTopbarAutoOpen = ${autoOpenOnNewChat ? "true" : "false"};
   if (window.__liftTopbarMounted) {
-    window.__liftTopbarAutoOpen = ${autoOpenOnNewChat ? "true" : "false"};
+    if (typeof window.__liftTopbarEnsureMount === 'function') {
+      window.__liftTopbarEnsureMount();
+    }
     return 'already-mounted';
   }
   window.__liftTopbarMounted = true;
-  window.__liftTopbarAutoOpen = ${autoOpenOnNewChat ? "true" : "false"};
   var pending = new Map();
   var nextId = 1;
   window.__liftTopbarRpcResolve = function(id, res, err) {
@@ -6409,20 +6424,102 @@ function buildTopbarInjectionScript(autoOpenOnNewChat) {
     });
   }
   var selectors = ${selectorsJson};
-  function findAnchor() {
-    for (var i = 0; i < selectors.length; i++) {
-      var el = document.querySelector(selectors[i]);
-      if (el && el.parentNode) return el;
+  function normalizeAnchorTarget(el) {
+    if (!el) return null;
+    var cur = el;
+    if (cur.tagName !== 'BUTTON' && cur.getAttribute && cur.getAttribute('role') !== 'button') {
+      var parentBtn = cur.closest ? cur.closest('button, [role="button"]') : null;
+      if (parentBtn) cur = parentBtn;
     }
-    return null;
+    if (cur.parentElement && cur.parentElement.tagName === 'LI' && cur.parentElement.parentNode) {
+      return cur.parentElement;
+    }
+    return cur;
+  }
+  function findAnchor() {
+    var candidates = [];
+    for (var i = 0; i < selectors.length; i++) {
+      var list = document.querySelectorAll(selectors[i]);
+      for (var j = 0; j < list.length; j++) {
+        var norm = normalizeAnchorTarget(list[j]);
+        if (norm && norm.parentNode && candidates.indexOf(norm) === -1) {
+          candidates.push(norm);
+        }
+      }
+    }
+    if (candidates.length === 0) return null;
+    var visible = candidates.filter(function(el) {
+      if (typeof el.getBoundingClientRect !== 'function') return true;
+      var r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    var pool = visible.length > 0 ? visible : candidates;
+    pool.sort(function(a, b) {
+      if (typeof a.getBoundingClientRect !== 'function' || typeof b.getBoundingClientRect !== 'function') return 0;
+      var ra = a.getBoundingClientRect();
+      var rb = b.getBoundingClientRect();
+      var aTopBand = ra.top <= 120 ? 0 : 1;
+      var bTopBand = rb.top <= 120 ? 0 : 1;
+      if (aTopBand !== bTopBand) return aTopBand - bTopBand;
+      if (Math.abs(ra.top - rb.top) > 16) return ra.top - rb.top;
+      return rb.right - ra.right;
+    });
+    return pool[0] || null;
   }
   var opened = false;
   var btn = null;
   var host = null;
   var bodyEl = null;
+  var budgetTextEl = null;
+  var budgetFillEl = null;
+  var footerEl = null;
+  var lastAutoOpenedKey = '';
+
+  function makeSegGroup(options, activeVal, onSelect) {
+    var grp = document.createElement('div');
+    grp.className = 'seg';
+    options.forEach(function(opt) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'seg-btn' + (activeVal === opt ? ' active-' + opt : '');
+      b.textContent = opt;
+      b.addEventListener('click', function(ev) {
+        ev.stopPropagation();
+        if (activeVal !== opt) onSelect(opt);
+      });
+      grp.appendChild(b);
+    });
+    return grp;
+  }
+
+  function renderItemRow(item, kind, modes) {
+    var row = document.createElement('div');
+    row.className = 'row';
+    var left = document.createElement('div');
+    left.className = 'row-left';
+    var tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = item.scope === 'project' ? '\u5C08\u6848' : kind.toUpperCase();
+    var nameSpan = document.createElement('span');
+    nameSpan.className = 'name';
+    nameSpan.title = item.name;
+    nameSpan.textContent = item.name;
+    left.appendChild(tag);
+    left.appendChild(nameSpan);
+    var seg = makeSegGroup(modes, item.state, function(nextVal) {
+      rpc('toggle', { kind: kind, id: item.id, value: nextVal })
+        .then(renderPopover)
+        .catch(function(e){ renderPopover({ error: e.message }); });
+    });
+    row.appendChild(left);
+    row.appendChild(seg);
+    return row;
+  }
+
   function renderPopover(state) {
     if (!bodyEl) return;
     bodyEl.textContent = '';
+    if (footerEl) footerEl.textContent = '';
     if (!state || state.error) {
       var errDiv = document.createElement('div');
       errDiv.className = 'muted';
@@ -6430,38 +6527,89 @@ function buildTopbarInjectionScript(autoOpenOnNewChat) {
       bodyEl.appendChild(errDiv);
       return;
     }
-    var items = [].concat(
-      (state.skills || []).map(function(s){ return { kind: 'skill', name: s.name, enabled: s.enabled !== false }; }),
-      (state.mcps || []).map(function(m){ return { kind: 'mcp', name: m.name, enabled: m.enabled !== false }; })
-    );
-    if (items.length === 0) {
+    var used = typeof state.budgetTokens === 'number' ? state.budgetTokens : 0;
+    var cap = typeof state.budgetCap === 'number' && state.budgetCap > 0 ? state.budgetCap : 20000;
+    var pct = Math.min(100, Math.round((used / cap) * 100));
+    if (budgetTextEl) {
+      budgetTextEl.textContent = '~' + used.toLocaleString() + ' / ' + cap.toLocaleString() + ' (' + pct + '%)';
+    }
+    if (budgetFillEl) {
+      budgetFillEl.style.width = pct + '%';
+      budgetFillEl.style.background = pct > 85 ? '#ff6b8b' : pct > 60 ? '#f5b942' : '#3dd68c';
+    }
+
+    var skills = Array.isArray(state.skills) ? state.skills : [];
+    var plugins = Array.isArray(state.plugins) ? state.plugins : [];
+    var mcps = Array.isArray(state.mcps) ? state.mcps : [];
+
+    if (skills.length === 0 && plugins.length === 0 && mcps.length === 0) {
       var emptyDiv = document.createElement('div');
       emptyDiv.className = 'muted';
-      emptyDiv.textContent = 'No capabilities found';
+      emptyDiv.textContent = '\u5C1A\u7121\u53EF\u7BA1\u7406\u7684\u64F4\u5145\u80FD\u529B';
       bodyEl.appendChild(emptyDiv);
       return;
     }
-    items.slice(0, 30).forEach(function(item) {
-      var row = document.createElement('label');
-      row.className = 'row';
-      var cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = item.enabled;
-      cb.addEventListener('change', function() {
-        rpc('toggle', { kind: item.kind, name: item.name, enabled: cb.checked }).catch(function(){});
+
+    if (skills.length > 0) {
+      var skHdr = document.createElement('div');
+      skHdr.className = 'sec-hdr';
+      skHdr.textContent = 'Skills (' + skills.length + ')';
+      bodyEl.appendChild(skHdr);
+      skills.forEach(function(s) {
+        bodyEl.appendChild(renderItemRow(s, 'skill', ['auto', 'manual', 'off']));
       });
-      var tag = document.createElement('span');
-      tag.className = 'tag';
-      tag.textContent = item.kind.toUpperCase();
-      var nameSpan = document.createElement('span');
-      nameSpan.className = 'name';
-      nameSpan.textContent = item.name;
-      row.appendChild(cb);
-      row.appendChild(tag);
-      row.appendChild(nameSpan);
-      bodyEl.appendChild(row);
-    });
+    }
+
+    if (plugins.length > 0) {
+      var plHdr = document.createElement('div');
+      plHdr.className = 'sec-hdr';
+      plHdr.textContent = 'Plugins (' + plugins.length + ')';
+      bodyEl.appendChild(plHdr);
+      plugins.forEach(function(p) {
+        bodyEl.appendChild(renderItemRow(p, 'plugin', ['on', 'off']));
+        (p.bundledSkills || []).forEach(function(bs) {
+          var sub = renderItemRow(bs, 'skill', ['auto', 'manual', 'off']);
+          sub.style.paddingLeft = '12px';
+          bodyEl.appendChild(sub);
+        });
+        (p.bundledMcps || []).forEach(function(bm) {
+          var subM = renderItemRow(bm, 'mcp', ['on', 'off']);
+          subM.style.paddingLeft = '12px';
+          bodyEl.appendChild(subM);
+        });
+      });
+    }
+
+    if (mcps.length > 0) {
+      var mcpHdr = document.createElement('div');
+      mcpHdr.className = 'sec-hdr';
+      mcpHdr.textContent = 'MCP \u4F3A\u670D\u5668 (' + mcps.length + ')';
+      bodyEl.appendChild(mcpHdr);
+      mcps.forEach(function(m) {
+        bodyEl.appendChild(renderItemRow(m, 'mcp', ['on', 'off']));
+      });
+    }
+
+    if (state.isDirty && footerEl) {
+      var resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'ftr-btn';
+      resetBtn.textContent = '\u91CD\u8A2D\u70BA\u9810\u8A2D';
+      resetBtn.addEventListener('click', function() {
+        rpc('resetDefault', {}).then(renderPopover).catch(function(){});
+      });
+      var applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = 'ftr-btn primary';
+      applyBtn.textContent = '\u5957\u7528\u70BA\u9810\u8A2D';
+      applyBtn.addEventListener('click', function() {
+        rpc('applyDefault', {}).then(renderPopover).catch(function(){});
+      });
+      footerEl.appendChild(resetBtn);
+      footerEl.appendChild(applyBtn);
+    }
   }
+
   function positionPopover() {
     if (!btn || !host) return;
     var rect = btn.getBoundingClientRect();
@@ -6480,68 +6628,131 @@ function buildTopbarInjectionScript(autoOpenOnNewChat) {
     opened = false;
     host.style.display = 'none';
   }
-  function tryMount() {
-    if (document.querySelector('[data-lift-topbar-btn]')) return true;
-    var anchor = findAnchor();
-    if (!anchor || !anchor.parentNode) return false;
-    btn = document.createElement('button');
-    btn.type = 'button';
-    btn.setAttribute('data-lift-topbar-btn', 'true');
-    btn.setAttribute('aria-label', 'Antigravity Lift');
-    btn.textContent = 'Lift';
-    btn.style.cssText = 'display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 8px;margin-right:4px;border-radius:6px;border:1px solid rgba(128,128,128,0.35);background:rgba(128,128,128,0.12);color:inherit;font-size:12px;font-weight:600;cursor:pointer;';
-    anchor.parentNode.insertBefore(btn, anchor);
+  function ensurePopoverHost() {
+    if (host && document.body && document.body.contains(host)) return;
     host = document.createElement('div');
     host.setAttribute('data-lift-topbar-popover', 'true');
     host.style.cssText = 'position:fixed;z-index:2147483647;display:none;';
     var shadow = host.attachShadow({ mode: 'open' });
     var style = document.createElement('style');
-    style.textContent = ':host{font-family:system-ui,sans-serif}.panel{width:280px;max-height:360px;overflow:auto;background:#1e1e24;color:#f3f4f6;border:1px solid rgba(255,255,255,0.14);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,0.4);padding:10px;font-size:12px}.hdr{font-weight:600;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}.row{display:flex;align-items:center;gap:6px;padding:4px 2px;cursor:pointer}.tag{font-size:10px;opacity:0.75;border:1px solid rgba(255,255,255,0.2);border-radius:4px;padding:1px 4px}.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.muted{opacity:0.7;padding:6px 0}';
+    style.textContent = ':host{font-family:system-ui,-apple-system,sans-serif}.panel{width:330px;max-height:440px;display:flex;flex-direction:column;background:#171a23;color:#e6e9f2;border:1px solid #2a3040;border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,0.45);font-size:12px;overflow:hidden}.hdr{padding:9px 11px;border-bottom:1px solid #2a3040;background:#1e222e}.hdr-top{display:flex;justify-content:space-between;align-items:center;font-weight:600;margin-bottom:5px}.track{height:5px;background:#262c3d;border-radius:999px;overflow:hidden}.fill{height:100%;width:0%;background:#3dd68c;transition:width .18s ease}.body{padding:6px 10px;overflow-y:auto;max-height:330px}.sec-hdr{font-size:10px;font-weight:700;text-transform:uppercase;color:#9aa3b2;padding:6px 0 3px;border-bottom:1px solid rgba(255,255,255,0.06);margin-top:4px}.row{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 0}.row-left{display:flex;align-items:center;gap:5px;min-width:0;flex:1}.tag{font-size:10px;opacity:0.8;border:1px solid rgba(255,255,255,0.18);border-radius:4px;padding:0 4px;flex-shrink:0}.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.seg{display:inline-flex;border:1px solid #353d54;border-radius:5px;overflow:hidden;flex-shrink:0}.seg-btn{border:none;background:transparent;color:#9aa4b8;font-size:10px;padding:2px 6px;cursor:pointer}.seg-btn.active-auto{background:#f5b942;color:#0f1117;font-weight:700}.seg-btn.active-manual{background:#3dd68c;color:#0f1117;font-weight:700}.seg-btn.active-on{background:#6d8cff;color:#fff;font-weight:700}.seg-btn.active-off{background:#ff6b8b;color:#0f1117;font-weight:700}.ftr{display:flex;justify-content:space-between;gap:6px;padding:7px 10px;border-top:1px solid #2a3040;background:#1e222e}.ftr:empty{display:none}.ftr-btn{border:1px solid #39425c;background:transparent;color:#cbd5e8;border-radius:6px;padding:3px 8px;font-size:11px;cursor:pointer}.ftr-btn.primary{background:#6d8cff;border-color:#6d8cff;color:#fff;font-weight:600}.muted{opacity:0.75;padding:8px 0}';
     var panel = document.createElement('div');
     panel.className = 'panel';
     panel.setAttribute('data-lift-shadow-root', 'true');
     var hdr = document.createElement('div');
     hdr.className = 'hdr';
-    hdr.textContent = 'Antigravity Lift';
+    var hdrTop = document.createElement('div');
+    hdrTop.className = 'hdr-top';
+    var titleSpan = document.createElement('span');
+    titleSpan.textContent = 'Antigravity Lift \xB7 Context \u9810\u7B97';
+    budgetTextEl = document.createElement('span');
+    budgetTextEl.textContent = '0 / 20,000';
+    hdrTop.appendChild(titleSpan);
+    hdrTop.appendChild(budgetTextEl);
+    var track = document.createElement('div');
+    track.className = 'track';
+    budgetFillEl = document.createElement('div');
+    budgetFillEl.className = 'fill';
+    track.appendChild(budgetFillEl);
+    hdr.appendChild(hdrTop);
+    hdr.appendChild(track);
     bodyEl = document.createElement('div');
+    bodyEl.className = 'body';
+    footerEl = document.createElement('div');
+    footerEl.className = 'ftr';
     panel.appendChild(hdr);
     panel.appendChild(bodyEl);
+    panel.appendChild(footerEl);
     shadow.appendChild(style);
     shadow.appendChild(panel);
     document.body.appendChild(host);
+  }
+
+  function checkBlankChatAutoOpen() {
+    if (!window.__liftTopbarAutoOpen || !btn || !host) return;
+    var ta = document.querySelector('textarea');
+    if (!ta || ta.value) return;
+    var key = String(location.href || '') + '::' + String(document.title || '');
+    if (key === lastAutoOpenedKey) return;
+    var hasMessages = Boolean(
+      document.querySelector('[data-message-id], .chat-message, .conversation-turn, [data-testid*="message"]')
+    );
+    if (!hasMessages) {
+      lastAutoOpenedKey = key;
+      openPopover();
+    }
+  }
+
+  function tryMount() {
+    if (!document.body) return false;
+    var existingBtn = document.querySelector('[data-lift-topbar-btn]');
+    if (existingBtn) {
+      btn = existingBtn;
+      ensurePopoverHost();
+      return true;
+    }
+    var anchor = findAnchor();
+    if (!anchor || !anchor.parentNode) return false;
+    ensurePopoverHost();
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('data-lift-topbar-btn', 'true');
+    btn.setAttribute('aria-label', 'Antigravity Lift');
+    btn.textContent = 'Lift';
+    btn.style.cssText = 'display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;margin:0 4px;border-radius:6px;border:1px solid rgba(128,128,128,0.35);background:rgba(128,128,128,0.14);color:inherit;font-size:11px;font-weight:600;cursor:pointer;vertical-align:middle;flex-shrink:0;';
+    anchor.parentNode.insertBefore(btn, anchor);
     btn.addEventListener('click', function(ev) {
+      ev.preventDefault();
       ev.stopPropagation();
       if (opened) closePopover();
       else openPopover();
     });
-    document.addEventListener('pointerdown', function(ev) {
-      if (!opened) return;
-      if (ev.target === btn || ev.target === host || (btn && btn.contains(ev.target)) || (host && host.contains(ev.target))) return;
-      closePopover();
-    });
-    document.addEventListener('input', function(ev) {
-      if (opened && ev.target && ev.target.tagName === 'TEXTAREA') closePopover();
-    }, true);
+    checkBlankChatAutoOpen();
     return true;
   }
-  if (!tryMount() && typeof MutationObserver === 'function' && document.body) {
+
+  document.addEventListener('pointerdown', function(ev) {
+    if (!opened) return;
+    if (ev.target === btn || ev.target === host || (btn && btn.contains(ev.target)) || (host && host.contains(ev.target))) return;
+    closePopover();
+  });
+  document.addEventListener('input', function(ev) {
+    if (opened && ev.target && ev.target.tagName === 'TEXTAREA') closePopover();
+  }, true);
+
+  window.__liftTopbarEnsureMount = tryMount;
+  tryMount();
+
+  if (typeof MutationObserver === 'function' && document.body) {
+    var scheduled = false;
     var obs = new MutationObserver(function() {
-      if (tryMount()) obs.disconnect();
+      if (scheduled) return;
+      scheduled = true;
+      setTimeout(function() {
+        scheduled = false;
+        if (!window.__liftTopbarMounted) return;
+        if (!document.querySelector('[data-lift-topbar-btn]')) {
+          tryMount();
+        } else {
+          checkBlankChatAutoOpen();
+        }
+      }, 120);
     });
     obs.observe(document.body, { childList: true, subtree: true });
     window.__liftTopbarObserver = obs;
   }
   window.__liftTopbarUnmount = function() {
+    window.__liftTopbarMounted = false;
     if (window.__liftTopbarObserver) {
       try { window.__liftTopbarObserver.disconnect(); } catch (e) {}
+      window.__liftTopbarObserver = null;
     }
     var b = document.querySelector('[data-lift-topbar-btn]');
     if (b) b.remove();
     var p = document.querySelector('[data-lift-topbar-popover]');
     if (p) p.remove();
-    window.__liftTopbarMounted = false;
   };
-  return 'mounted';
+  return document.querySelector('[data-lift-topbar-btn]') ? 'mounted' : 'observer-waiting';
 })();`;
 }
 var TopbarBridge = class {
@@ -6576,7 +6787,7 @@ var TopbarBridge = class {
   ensureReconnectTimer() {
     if (!this.autoReconnect || !this.cdpEnabled || this.reconnectTimer) return;
     this.reconnectTimer = setInterval(() => {
-      if (this.status !== "connected") {
+      if (this.status !== "connected" || !this.injected) {
         void this.probeOnce().catch(() => {
         });
       }
@@ -6596,9 +6807,20 @@ var TopbarBridge = class {
     ws.send(JSON.stringify({ id, method, params }));
     return id;
   }
+  closeCurrentSocket() {
+    const prev = this.ws;
+    this.ws = null;
+    if (prev) {
+      try {
+        prev.close();
+      } catch {
+      }
+    }
+  }
   async attachToTarget(wsUrl) {
     const createWs = this.webSocketFactory ?? (typeof globalThis.WebSocket === "function" ? (url) => new globalThis.WebSocket(url) : void 0);
     if (!createWs) return false;
+    this.closeCurrentSocket();
     const ws = createWs(wsUrl);
     this.ws = ws;
     return new Promise((resolvePromise) => {
@@ -6607,9 +6829,14 @@ var TopbarBridge = class {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (!ok && this.ws === ws) {
+          this.ws = null;
+          this.injected = false;
+        }
         resolvePromise(ok);
       };
       const timer = setTimeout(() => {
+        this.lastError = "CDP WebSocket attach timed out";
         try {
           ws.close();
         } catch {
@@ -6661,6 +6888,7 @@ var TopbarBridge = class {
         }
       });
       ws.addEventListener("error", () => {
+        this.lastError = "CDP WebSocket connection error";
         finish(false);
       });
       ws.addEventListener("close", () => {
@@ -6704,30 +6932,45 @@ var TopbarBridge = class {
       }
     }
     let lastErr = "No active CDP port found";
+    let reachablePort;
     for (const candidatePort of candidates) {
       const probe = await this.probePort(candidatePort);
       if (!probe.ok) {
         lastErr = probe.error ?? lastErr;
         continue;
       }
-      const targets = probe.targets ?? [];
-      const pageTarget = Array.isArray(targets) ? targets.find(
-        (t) => t?.type === "page" && typeof t.webSocketDebuggerUrl === "string" && !String(t.url ?? "").startsWith("devtools://") && !String(t.url ?? "").startsWith("sidecar://")
-      ) ?? targets.find(
-        (t) => t?.type === "page" && typeof t.webSocketDebuggerUrl === "string"
-      ) : void 0;
-      if (pageTarget?.webSocketDebuggerUrl) {
-        await this.attachToTarget(pageTarget.webSocketDebuggerUrl);
+      reachablePort = candidatePort;
+      const targets = Array.isArray(probe.targets) ? probe.targets : [];
+      const pageTargets = targets.filter(
+        (t) => t?.type === "page" && typeof t.webSocketDebuggerUrl === "string" && !String(t.url ?? "").startsWith("devtools://") && !String(t.url ?? "").startsWith("sidecar://") && !String(t.url ?? "").startsWith("chrome-extension://")
+      ).sort((a, b) => {
+        const ua = String(a.url ?? "");
+        const ub = String(b.url ?? "");
+        const aBlank = ua === "" || ua === "about:blank" ? 1 : 0;
+        const bBlank = ub === "" || ub === "about:blank" ? 1 : 0;
+        return aBlank - bBlank;
+      });
+      for (const target of pageTargets) {
+        if (!target.webSocketDebuggerUrl) continue;
+        const attached = await this.attachToTarget(target.webSocketDebuggerUrl);
+        if (attached) {
+          this.activePort = candidatePort;
+          this.status = "connected";
+          this.lastError = void 0;
+          return this.status;
+        }
       }
-      this.activePort = candidatePort;
-      this.status = "connected";
-      this.lastError = void 0;
+      lastErr = pageTargets.length === 0 ? "Waiting for Antigravity main window target" : this.lastError ?? "Failed to attach to CDP page target";
+    }
+    this.injected = false;
+    this.lastError = lastErr;
+    if (reachablePort !== void 0) {
+      this.activePort = reachablePort;
+      this.status = "reconnecting";
       return this.status;
     }
     this.activePort = void 0;
     this.status = "unavailable";
-    this.injected = false;
-    this.lastError = lastErr;
     return this.status;
   }
   async start() {
@@ -6821,106 +7064,195 @@ function patchArgvJsonContent(raw, enable) {
   return { content: stripped, changed: stripped !== raw };
 }
 function patchLaunchArguments(existingArgs, enable) {
-  const cleaned = existingArgs.replace(/(?:^|\s)--remote-debugging-port=\S+/gi, "").replace(/(?:^|\s)--remote-allow-origins=http:\/\/127\.0\.0\.1/gi, "").replace(/\s+/g, " ").trim();
+  const cleaned = existingArgs.replace(/(?:^|\s)--remote-debugging-port=\S+/gi, "").replace(/(?:^|\s)--remote-allow-origins=\S+/gi, "").replace(/\s+/g, " ").trim();
   if (!enable) {
     return { args: cleaned, changed: cleaned !== existingArgs.trim() };
   }
   const next = cleaned ? `${cleaned} ${CDP_DYNAMIC_PORT_FLAGS}` : CDP_DYNAMIC_PORT_FLAGS;
   return { args: next, changed: next !== existingArgs.trim() };
 }
-async function provisionWindowsShortcuts(enable, home, appData) {
+function buildWindowsProvisionPowerShell() {
+  return [
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+    "$enable = ($env:LIFT_CDP_ENABLE -eq '1')",
+    "$candidateDirs = New-Object System.Collections.Generic.List[string]",
+    "if ($env:LIFT_CDP_DIRS_JSON) {",
+    "  try {",
+    "    $fromEnv = $env:LIFT_CDP_DIRS_JSON | ConvertFrom-Json",
+    "    foreach ($item in @($fromEnv)) {",
+    "      if ($item) { [void]$candidateDirs.Add([string]$item) }",
+    "    }",
+    "  } catch {}",
+    "}",
+    "foreach ($special in @('Desktop', 'Programs', 'StartMenu')) {",
+    "  try {",
+    "    $sp = [Environment]::GetFolderPath($special)",
+    "    if ($sp) { [void]$candidateDirs.Add($sp) }",
+    "  } catch {}",
+    "}",
+    "foreach ($od in @($env:OneDrive, $env:OneDriveConsumer)) {",
+    "  if ($od) {",
+    "    [void]$candidateDirs.Add((Join-Path $od 'Desktop'))",
+    "  }",
+    "}",
+    "$seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)",
+    "$ws = New-Object -ComObject WScript.Shell",
+    "$updated = New-Object System.Collections.Generic.List[string]",
+    "$flags = '--remote-debugging-port=0 --remote-allow-origins=http://127.0.0.1'",
+    "foreach ($d in $candidateDirs) {",
+    "  if (-not $d -or -not $seen.Add($d)) { continue }",
+    "  if (-not (Test-Path -LiteralPath $d)) { continue }",
+    "  $files = @()",
+    "  try {",
+    "    $files = @(Get-ChildItem -LiteralPath $d -Recurse -Filter '*Antigravity*.lnk' -ErrorAction SilentlyContinue)",
+    "  } catch {}",
+    "  foreach ($f in $files) {",
+    "    try {",
+    "      $sc = $ws.CreateShortcut($f.FullName)",
+    "      if ($sc.TargetPath -notmatch '(?i)[\\\\/]Antigravity(\\.exe)?$') { continue }",
+    "      $orig = [string]$sc.Arguments",
+    "      $cleaned = ($orig -replace '(?i)(?:^|\\s)--remote-debugging-port=\\S+', '' -replace '(?i)(?:^|\\s)--remote-allow-origins=\\S+', '' -replace '\\s+', ' ').Trim()",
+    "      if ($enable) {",
+    "        $next = if ($cleaned) { $cleaned + ' ' + $flags } else { $flags }",
+    "      } else {",
+    "        $next = $cleaned",
+    "      }",
+    "      if ($next -ne $orig.Trim()) {",
+    "        $sc.Arguments = $next",
+    "        $sc.Save()",
+    "        [void]$updated.Add($f.FullName)",
+    "      }",
+    "    } catch {}",
+    "  }",
+    "}",
+    "ConvertTo-Json -InputObject @($updated.ToArray()) -Compress"
+  ].join("\n");
+}
+function resolveWindowsPowerShellExecutable() {
+  if (process.platform === "win32") {
+    const sysRoot = process.env.SystemRoot || "C:\\Windows";
+    const fullPath = join14(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    if (existsSync7(fullPath)) {
+      return fullPath;
+    }
+  }
+  return "powershell.exe";
+}
+var defaultExecCommand = async (file, args, opts) => {
+  const { stdout, stderr } = await execFileAsync3(file, args, {
+    timeout: opts.timeout ?? 15e3,
+    windowsHide: opts.windowsHide ?? true,
+    env: opts.env,
+    encoding: "utf8"
+  });
+  return { stdout: String(stdout ?? ""), stderr: String(stderr ?? "") };
+};
+async function provisionWindowsShortcuts(enable, home, appData, execCmd) {
+  const localAppData = process.env.LOCALAPPDATA || join14(home, "AppData", "Local");
   const dirs = [
     join14(appData, "Microsoft", "Windows", "Start Menu", "Programs"),
+    join14(localAppData, "Microsoft", "Windows", "Start Menu", "Programs"),
     join14(home, "Desktop"),
     join14(appData, "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar")
   ].filter((d) => existsSync7(d));
-  if (dirs.length === 0) return [];
-  const dirsJson = JSON.stringify(dirs);
-  const psScript = `
-$ErrorActionPreference = 'Stop'
-$dirs = ${JSON.stringify(dirsJson)} | ConvertFrom-Json
-$enable = ${enable ? "$true" : "$false"}
-$ws = New-Object -ComObject WScript.Shell
-$updated = @()
-foreach ($d in $dirs) {
-  if (-not (Test-Path $d)) { continue }
-  Get-ChildItem -Path $d -Recurse -Filter '*Antigravity*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
-    try {
-      $sc = $ws.CreateShortcut($_.FullName)
-      if ($sc.TargetPath -notmatch '(?i)\\\\Antigravity\\.exe$') { return }
-      $orig = [string]$sc.Arguments
-      $cleaned = ($orig -replace '(?i)(?:^|\\s)--remote-debugging-port=\\S+', '' -replace '(?i)(?:^|\\s)--remote-allow-origins=http://127\\.0\\.0\\.1', '' -replace '\\s+', ' ').Trim()
-      if ($enable) {
-        $next = if ($cleaned) { "$cleaned --remote-debugging-port=0 --remote-allow-origins=http://127.0.0.1" } else { "--remote-debugging-port=0 --remote-allow-origins=http://127.0.0.1" }
-      } else {
-        $next = $cleaned
+  const psScript = buildWindowsProvisionPowerShell();
+  const encoded = Buffer.from(psScript, "utf16le").toString("base64");
+  const psExe = resolveWindowsPowerShellExecutable();
+  const { stdout } = await execCmd(
+    psExe,
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+    {
+      timeout: 15e3,
+      windowsHide: true,
+      env: {
+        ...process.env,
+        LIFT_CDP_DIRS_JSON: JSON.stringify(dirs),
+        LIFT_CDP_ENABLE: enable ? "1" : "0"
       }
-      if ($next -ne $orig.Trim()) {
-        $sc.Arguments = $next
-        $sc.Save()
-        $updated += $_.FullName
-      }
-    } catch {}
-  }
-}
-$updated | ConvertTo-Json -Compress
-`;
-  const { stdout } = await execFileAsync3(
-    "powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-Command", psScript],
-    { timeout: 15e3, windowsHide: true }
+    }
   );
   const trimmed = stdout.trim();
   if (!trimmed || trimmed === "null") return [];
   const parsed = JSON.parse(trimmed);
-  return Array.isArray(parsed) ? parsed : [parsed];
+  return Array.isArray(parsed) ? parsed.filter(Boolean) : parsed ? [parsed] : [];
 }
 async function provisionCdpLaunch(opts) {
   const action = opts.enable ? "enable" : "disable";
   const platform = opts.platform ?? process.platform;
   const home = opts.homeDir ?? homedir8();
   const appData = opts.appDataDir ?? process.env.APPDATA ?? join14(home, "AppData", "Roaming");
+  const execCmd = opts.execCommand ?? defaultExecCommand;
   const updatedTargets = [];
+  const errors = [];
   if (platform === "win32") {
-    const shortcuts = await provisionWindowsShortcuts(opts.enable, home, appData);
-    updatedTargets.push(...shortcuts);
-  }
-  const ideDir = join14(home, ".antigravity-ide");
-  if (existsSync7(ideDir)) {
-    const argvPath = join14(ideDir, "argv.json");
-    let raw = "{}";
     try {
-      raw = await readFile10(argvPath, "utf8");
-    } catch {
-      raw = "{}";
+      const shortcuts = await provisionWindowsShortcuts(opts.enable, home, appData, execCmd);
+      updatedTargets.push(...shortcuts);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
     }
-    const patched = patchArgvJsonContent(raw, opts.enable);
-    if (patched.changed) {
-      await writeFile9(argvPath, patched.content, "utf8");
-      updatedTargets.push(argvPath);
+  }
+  for (const dirName of [".antigravity", ".antigravity-ide"]) {
+    const ideDir = join14(home, dirName);
+    if (!existsSync7(ideDir)) continue;
+    const argvPath = join14(ideDir, "argv.json");
+    try {
+      let raw = "{}";
+      try {
+        raw = await readFile10(argvPath, "utf8");
+      } catch {
+        raw = "{}";
+      }
+      const patched = patchArgvJsonContent(raw, opts.enable);
+      if (patched.changed) {
+        await writeFile9(argvPath, patched.content, "utf8");
+        updatedTargets.push(argvPath);
+      }
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
     }
   }
   if (platform === "linux") {
-    const desktopPath = join14(home, ".local", "share", "applications", "antigravity.desktop");
-    if (existsSync7(desktopPath)) {
-      const raw = await readFile10(desktopPath, "utf8");
-      const updated = raw.replace(/^(Exec=)(.+)$/m, (_m, prefix, cmd) => {
-        const patched = patchLaunchArguments(cmd, opts.enable);
-        return `${prefix}${patched.args}`;
-      });
-      if (updated !== raw) {
-        await writeFile9(desktopPath, updated, "utf8");
-        updatedTargets.push(desktopPath);
+    const desktopCandidates = [
+      join14(home, ".local", "share", "applications", "antigravity.desktop"),
+      join14(home, ".local", "share", "applications", "antigravity-ide.desktop")
+    ];
+    for (const desktopPath of desktopCandidates) {
+      if (!existsSync7(desktopPath)) continue;
+      try {
+        const raw = await readFile10(desktopPath, "utf8");
+        const updated = raw.replace(/^(Exec=)(.+)$/m, (_m, prefix, cmd) => {
+          const patched = patchLaunchArguments(cmd, opts.enable);
+          return `${prefix}${patched.args}`;
+        });
+        if (updated !== raw) {
+          await writeFile9(desktopPath, updated, "utf8");
+          updatedTargets.push(desktopPath);
+        }
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err));
       }
     }
   }
-  const message = updatedTargets.length > 0 ? opts.enable ? `\u5DF2\u66F4\u65B0 ${updatedTargets.length} \u500B\u555F\u52D5\u9805\u76EE\uFF0C\u8ACB\u91CD\u65B0\u555F\u52D5 Antigravity \u4EE5\u81EA\u52D5\u555F\u7528\u9802\u90E8\u5DE5\u5177\u5217\u6309\u9215\u3002` : `\u5DF2\u5F9E ${updatedTargets.length} \u500B\u555F\u52D5\u9805\u76EE\u79FB\u9664 CDP \u53C3\u6578\uFF0C\u91CD\u65B0\u555F\u52D5 Antigravity \u5F8C\u751F\u6548\u3002` : opts.enable ? "\u627E\u4E0D\u5230\u53EF\u81EA\u52D5\u66F4\u65B0\u7684 Antigravity \u555F\u52D5\u6377\u5F91\uFF08\u6216\u5DF2\u8A2D\u5B9A\u5B8C\u6210\uFF09\uFF1B\u8ACB\u4EE5\u555F\u52D5\u6307\u4EE4\u91CD\u555F Antigravity\u3002" : "\u6240\u6709\u555F\u52D5\u6377\u5F91\u5DF2\u70BA\u9810\u8A2D\u72C0\u614B\uFF0C\u7121\u9808\u8B8A\u66F4\u3002";
+  if (updatedTargets.length === 0 && errors.length > 0) {
+    const errSummary = errors[0];
+    return {
+      ok: false,
+      action,
+      updatedTargets,
+      requiresRestart: false,
+      warning: errSummary,
+      message: `\u81EA\u52D5\u8A2D\u5B9A\u555F\u52D5\u6377\u5F91\u5931\u6557\uFF08${errSummary}\uFF09\u3002\u8ACB\u6539\u7528\u4E0B\u65B9\u624B\u52D5\u555F\u52D5\u6307\u4EE4\u91CD\u555F Antigravity\u3002`
+    };
+  }
+  const message = updatedTargets.length > 0 ? opts.enable ? `\u5DF2\u66F4\u65B0 ${updatedTargets.length} \u500B\u555F\u52D5\u9805\u76EE\uFF0C\u8ACB\u5B8C\u5168\u95DC\u9589\u6240\u6709 Antigravity \u8996\u7A97\uFF08\u542B\u80CC\u666F\u884C\u7A0B\uFF09\u5F8C\u91CD\u65B0\u555F\u52D5\uFF0C\u4EE5\u81EA\u52D5\u555F\u7528\u9802\u90E8\u5DE5\u5177\u5217\u6309\u9215\u3002` : `\u5DF2\u5F9E ${updatedTargets.length} \u500B\u555F\u52D5\u9805\u76EE\u79FB\u9664 CDP \u53C3\u6578\uFF0C\u91CD\u65B0\u555F\u52D5 Antigravity \u5F8C\u751F\u6548\u3002` : opts.enable ? "\u627E\u4E0D\u5230\u53EF\u81EA\u52D5\u66F4\u65B0\u7684 Antigravity \u555F\u52D5\u6377\u5F91\uFF08\u6216\u5DF2\u8A2D\u5B9A\u5B8C\u6210\uFF09\uFF1B\u8ACB\u5B8C\u5168\u95DC\u9589\u4E26\u4EE5\u4E0B\u65B9\u555F\u52D5\u6307\u4EE4\u91CD\u555F Antigravity\u3002" : "\u6240\u6709\u555F\u52D5\u6377\u5F91\u5DF2\u70BA\u9810\u8A2D\u72C0\u614B\uFF0C\u7121\u9808\u8B8A\u66F4\u3002";
   return {
     ok: true,
     action,
     updatedTargets,
     requiresRestart: updatedTargets.length > 0,
-    message
+    message,
+    ...errors.length > 0 ? { warning: errors[0] } : {}
   };
 }
 
@@ -6943,7 +7275,7 @@ async function syncTopbarBridge(settings) {
   }
   if (activeTopbarBridge && activeTopbarConfigKey === nextKey) {
     const current = activeTopbarBridge.getStatus();
-    if (current.status === "connected") {
+    if (current.status === "connected" && current.injected) {
       return current;
     }
     await activeTopbarBridge.start();
@@ -6958,7 +7290,7 @@ async function syncTopbarBridge(settings) {
     cdpEnabled: true,
     port,
     autoOpenOnNewChat,
-    probeTimeoutMs: 600,
+    probeTimeoutMs: 900,
     autoReconnect: true,
     reconnectIntervalMs: 5e3,
     onRpc: async (method, params) => {
@@ -6985,6 +7317,18 @@ async function syncTopbarBridge(settings) {
   activeTopbarConfigKey = nextKey;
   await bridge.start();
   return bridge.getStatus();
+}
+async function initBackgroundServices() {
+  try {
+    const runtimeEnv = detectRuntimeEnvironment();
+    if (!runtimeEnv.cdpProbeSupported) return;
+    const paths = getEnvPaths();
+    const settings = await readLiftSettings(paths.liftHome);
+    if (settings.cdpEnabled) {
+      await syncTopbarBridge(settings);
+    }
+  } catch {
+  }
 }
 var PROTECTED_API_PREFIXES = [
   "/api/switcher/",
@@ -7092,7 +7436,7 @@ function resolveSwitcherMutationConversationId(payload, caller) {
   }
   return { ok: true, conversationId: trustedConv };
 }
-function validateLocalRequestAuth(pathname, headers, expectedToken) {
+function validateLocalRequestAuth(pathname, headers, expectedToken, fallbackBodyToken) {
   if (!PROTECTED_API_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
     return { ok: true };
   }
@@ -7102,11 +7446,18 @@ function validateLocalRequestAuth(pathname, headers, expectedToken) {
       normalized[k.toLowerCase()] = Array.isArray(v) ? String(v[0] ?? "") : String(v ?? "");
     }
   }
+  const providedToken = normalized["x-lift-token"] || fallbackBodyToken || "";
+  const hasValidToken = Boolean(expectedToken && providedToken === expectedToken);
   const origin = normalized["origin"] || "";
-  if (origin && !/^(https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?|sidecar:\/\/)/i.test(origin)) {
-    return { ok: false, status: 403, error: `Forbidden origin: ${origin}` };
+  if (origin) {
+    const isAllowedLocalOrigin = /^(https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?|sidecar:\/\/|vscode-webview:\/\/)/i.test(
+      origin
+    ) || origin.toLowerCase() === "null" && hasValidToken;
+    if (!isAllowedLocalOrigin) {
+      return { ok: false, status: 403, error: `Forbidden origin: ${origin}` };
+    }
   }
-  if (expectedToken && normalized["x-lift-token"] !== expectedToken) {
+  if (expectedToken && !hasValidToken) {
     return { ok: false, status: 403, error: "Missing or invalid X-Lift-Token" };
   }
   return { ok: true };
@@ -7253,10 +7604,10 @@ async function ensureLocalMcpsPluginConfig(projectDir) {
 }
 function getEnvPaths() {
   const liftHome = getLiftHome(process.env.LIFT_HOME);
-  const geminiHome = process.env.GEMINI_HOME?.trim() || join15(homedir9(), ".gemini");
+  const geminiHome = process.env.GEMINI_HOME?.trim() || process.env.LIFT_GEMINI_HOME?.trim() || join15(homedir9(), ".gemini");
   const agentsHome = join15(homedir9(), ".agents");
   const mcpConfigPath = process.env.LIFT_MCP_CONFIG?.trim() || join15(geminiHome, "config", "mcp_config.json");
-  const pluginsRoot = process.env.LIFT_PLUGINS_ROOT?.trim() || DEFAULT_PLUGINS_ROOT;
+  const pluginsRoot = process.env.LIFT_PLUGINS_ROOT?.trim() || join15(geminiHome, "config", "plugins");
   const builtinSkillsRoot = DEFAULT_BUILTIN_SKILLS_ROOT;
   return {
     liftHome,
@@ -9186,16 +9537,168 @@ async function dispatchApiInner(pathname, payload = {}, acceptLanguage, caller) 
         const res = await deleteProfile(paths.liftHome, name);
         return { status: 200, body: { ok: true, deleted: res.deleted } };
       }
-      case "/api/switcher/state": {
+      case "/api/switcher/state":
+      case "/api/switcher/toggle":
+      case "/api/switcher/apply-default":
+      case "/api/switcher/reset-default": {
         const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
-        const trustedConv = caller?.trustedConversationId ? validateConversationId(caller.trustedConversationId.trim()) : null;
-        const payloadConv = typeof payload.conversationId === "string" && payload.conversationId.trim() ? validateConversationId(payload.conversationId.trim()) : null;
-        const conversationId = trustedConv ?? payloadConv;
         const policyPath = join15(paths.liftHome, "policy-state.json");
-        const state = loadPolicyState(policyPath);
-        const rawInv = payload.inventory && typeof payload.inventory === "object" ? payload.inventory : { skills: [], plugins: [], mcps: [] };
+        let conversationId = null;
+        if (pathname === "/api/switcher/state") {
+          const trustedConv = caller?.trustedConversationId ? validateConversationId(caller.trustedConversationId.trim()) : null;
+          const payloadConv = typeof payload.conversationId === "string" && payload.conversationId.trim() ? validateConversationId(payload.conversationId.trim()) : null;
+          conversationId = trustedConv ?? payloadConv;
+        } else {
+          const convAuth = resolveSwitcherMutationConversationId(payload, caller);
+          if (!convAuth.ok) {
+            return { status: convAuth.status, body: { error: convAuth.error } };
+          }
+          conversationId = convAuth.conversationId;
+        }
+        let state = loadPolicyState(policyPath);
+        if (pathname === "/api/switcher/toggle") {
+          const kind = String(payload.kind ?? "");
+          let id = String(payload.id ?? "").trim();
+          let value = String(payload.value ?? "").trim();
+          if (!id && typeof payload.name === "string" && payload.name.trim()) {
+            const rawName = payload.name.trim();
+            id = kind === "skill" && !rawName.includes(":") ? `global:${rawName}` : rawName;
+          }
+          if (!value && typeof payload.enabled === "boolean") {
+            value = payload.enabled ? kind === "skill" ? "auto" : "on" : "off";
+          }
+          if (!id || !value || kind !== "skill" && kind !== "plugin" && kind !== "mcp") {
+            return { status: 400, body: { error: "Invalid toggle payload (requires kind, id, value)" } };
+          }
+          state = updatePolicyState(
+            (s) => {
+              const updated = setTargetItemState(
+                s,
+                { projectId, conversationId },
+                { kind, id, value }
+              );
+              return { state: updated, result: updated };
+            },
+            policyPath
+          );
+        } else if (pathname === "/api/switcher/apply-default") {
+          state = updatePolicyState(
+            (s) => {
+              const updated = applyConversationToProjectDefault(s, projectId, conversationId);
+              return { state: updated, result: updated };
+            },
+            policyPath
+          );
+        } else if (pathname === "/api/switcher/reset-default") {
+          state = updatePolicyState(
+            (s) => {
+              const updated = resetConversationToProjectDefault(s, projectId, conversationId);
+              return { state: updated, result: updated };
+            },
+            policyPath
+          );
+        }
+        let rawInv;
+        let skillMeta = /* @__PURE__ */ new Map();
+        let pluginMeta = /* @__PURE__ */ new Map();
+        let mcpMeta = /* @__PURE__ */ new Map();
+        if (payload.inventory && typeof payload.inventory === "object") {
+          rawInv = payload.inventory;
+          for (const sk of rawInv.skills ?? []) {
+            const scope = sk.id.startsWith("project:") ? "project" : "global";
+            const name = sk.id.replace(/^(project|global):/, "");
+            skillMeta.set(sk.id, { name, scope, tokens: 0 });
+          }
+          for (const pl of rawInv.plugins ?? []) {
+            pluginMeta.set(pl.id, { name: pl.id });
+          }
+          for (const mc of rawInv.mcps ?? []) {
+            mcpMeta.set(mc.id, { name: mc.id, tokens: 0 });
+          }
+        } else {
+          const resData = await dispatchApi("/api/resources", {
+            project: typeof payload.project === "string" ? payload.project : null,
+            projectId: projectId !== "global" ? projectId : null
+          });
+          const resBody = resData.body ?? {};
+          const invSkills = [];
+          for (const s of resBody.skills ?? []) {
+            const id = `${s.scope}:${s.name}`;
+            const defaultState = !s.enabled ? "off" : s.invocationMode === "manual" ? "manual" : "auto";
+            invSkills.push({ id, defaultState });
+            skillMeta.set(id, {
+              name: s.name,
+              scope: s.scope,
+              tokens: s.estimatedTokens ?? 0,
+              ...s.pluginName ? { pluginId: s.pluginName } : {}
+            });
+          }
+          const invPlugins = [];
+          for (const p of resBody.plugins ?? []) {
+            invPlugins.push({ id: p.name, defaultState: p.enabled ? "on" : "off" });
+            pluginMeta.set(p.name, { name: p.name });
+          }
+          const invMcps = [];
+          for (const m of resBody.mcps ?? []) {
+            invMcps.push({ id: m.name, defaultState: m.enabled ? "on" : "off" });
+            mcpMeta.set(m.name, {
+              name: m.name,
+              tokens: m.estimatedTokens ?? 0,
+              ...m.pluginName ? { pluginId: m.pluginName } : {}
+            });
+          }
+          rawInv = { skills: invSkills, plugins: invPlugins, mcps: invMcps };
+        }
         const effective = resolveEffectivePolicy(state, projectId, conversationId, rawInv);
-        const settings = await readLiftSettings(paths.liftHome);
+        let budgetTokens = 0;
+        const allSkills = Object.entries(effective.skills).map(([id, st]) => {
+          const meta = skillMeta.get(id) ?? {
+            name: id.replace(/^(project|global):/, ""),
+            scope: id.startsWith("project:") ? "project" : "global",
+            tokens: 0
+          };
+          const pluginOff = meta.pluginId && effective.plugins[meta.pluginId] === "off";
+          const effectiveState = pluginOff ? "off" : st;
+          if (effectiveState === "auto") {
+            budgetTokens += meta.tokens;
+          }
+          return {
+            id,
+            name: meta.name,
+            scope: meta.scope,
+            state: effectiveState,
+            tokens: meta.tokens,
+            ...meta.pluginId ? { pluginId: meta.pluginId } : {}
+          };
+        });
+        const allMcps = Object.entries(effective.mcps).map(([id, st]) => {
+          const meta = mcpMeta.get(id) ?? { name: id, tokens: 0 };
+          const pluginOff = meta.pluginId && effective.plugins[meta.pluginId] === "off";
+          const effectiveState = pluginOff ? "off" : st;
+          if (effectiveState === "on") {
+            budgetTokens += meta.tokens;
+          }
+          return {
+            id,
+            name: meta.name,
+            state: effectiveState,
+            tokens: meta.tokens,
+            ...meta.pluginId ? { pluginId: meta.pluginId } : {}
+          };
+        });
+        const plugins = Object.entries(effective.plugins).map(([id, st]) => {
+          const meta = pluginMeta.get(id) ?? { name: id };
+          return {
+            id,
+            name: meta.name,
+            state: st,
+            bundledSkills: allSkills.filter((s) => s.pluginId === id),
+            bundledMcps: allMcps.filter((m) => m.pluginId === id)
+          };
+        });
+        const standaloneSkills = allSkills.filter((s) => !s.pluginId);
+        const standaloneMcps = allMcps.filter((m) => !m.pluginId);
+        const settings = pathname === "/api/switcher/state" ? await readLiftSettings(paths.liftHome) : void 0;
         return {
           status: 200,
           body: {
@@ -9204,84 +9707,13 @@ async function dispatchApiInner(pathname, payload = {}, acceptLanguage, caller) 
             conversationId,
             effective,
             isDirty: effective.isDirty,
-            autoOpenOnNewChat: settings.autoOpenOnNewChat ?? true
+            budgetTokens,
+            budgetCap: 2e4,
+            skills: standaloneSkills,
+            plugins,
+            mcps: standaloneMcps,
+            ...settings ? { autoOpenOnNewChat: settings.autoOpenOnNewChat ?? true } : {}
           }
-        };
-      }
-      case "/api/switcher/toggle": {
-        const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
-        const convAuth = resolveSwitcherMutationConversationId(payload, caller);
-        if (!convAuth.ok) {
-          return { status: convAuth.status, body: { error: convAuth.error } };
-        }
-        const conversationId = convAuth.conversationId;
-        const kind = String(payload.kind ?? "");
-        const id = String(payload.id ?? "").trim();
-        const value = String(payload.value ?? "").trim();
-        if (!id || !value || kind !== "skill" && kind !== "plugin" && kind !== "mcp") {
-          return { status: 400, body: { error: "Invalid toggle payload (requires kind, id, value)" } };
-        }
-        const policyPath = join15(paths.liftHome, "policy-state.json");
-        const next = updatePolicyState(
-          (s) => {
-            const updated = setTargetItemState(
-              s,
-              { projectId, conversationId },
-              { kind, id, value }
-            );
-            return { state: updated, result: updated };
-          },
-          policyPath
-        );
-        const rawInv = payload.inventory && typeof payload.inventory === "object" ? payload.inventory : { skills: [], plugins: [], mcps: [] };
-        const effective = resolveEffectivePolicy(next, projectId, conversationId, rawInv);
-        return {
-          status: 200,
-          body: { ok: true, projectId, conversationId, effective, isDirty: effective.isDirty }
-        };
-      }
-      case "/api/switcher/apply-default": {
-        const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
-        const convAuth = resolveSwitcherMutationConversationId(payload, caller);
-        if (!convAuth.ok) {
-          return { status: convAuth.status, body: { error: convAuth.error } };
-        }
-        const conversationId = convAuth.conversationId;
-        const policyPath = join15(paths.liftHome, "policy-state.json");
-        const next = updatePolicyState(
-          (s) => {
-            const updated = applyConversationToProjectDefault(s, projectId, conversationId);
-            return { state: updated, result: updated };
-          },
-          policyPath
-        );
-        const rawInv = payload.inventory && typeof payload.inventory === "object" ? payload.inventory : { skills: [], plugins: [], mcps: [] };
-        const effective = resolveEffectivePolicy(next, projectId, conversationId, rawInv);
-        return {
-          status: 200,
-          body: { ok: true, projectId, conversationId, effective, isDirty: effective.isDirty }
-        };
-      }
-      case "/api/switcher/reset-default": {
-        const projectId = String(payload.projectId ?? payload.project ?? "global").trim() || "global";
-        const convAuth = resolveSwitcherMutationConversationId(payload, caller);
-        if (!convAuth.ok) {
-          return { status: convAuth.status, body: { error: convAuth.error } };
-        }
-        const conversationId = convAuth.conversationId;
-        const policyPath = join15(paths.liftHome, "policy-state.json");
-        const next = updatePolicyState(
-          (s) => {
-            const updated = resetConversationToProjectDefault(s, projectId, conversationId);
-            return { state: updated, result: updated };
-          },
-          policyPath
-        );
-        const rawInv = payload.inventory && typeof payload.inventory === "object" ? payload.inventory : { skills: [], plugins: [], mcps: [] };
-        const effective = resolveEffectivePolicy(next, projectId, conversationId, rawInv);
-        return {
-          status: 200,
-          body: { ok: true, projectId, conversationId, effective, isDirty: effective.isDirty }
         };
       }
       case "/api/migration/scan": {
@@ -9445,5 +9877,6 @@ async function dispatchApiInner(pathname, payload = {}, acceptLanguage, caller) 
 export {
   computeBackendRevision,
   dispatchApi,
+  initBackgroundServices,
   validateLocalRequestAuth
 };

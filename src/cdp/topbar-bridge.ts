@@ -138,7 +138,16 @@ export interface MinimalDocument {
 export const DEFAULT_MORE_BUTTON_SELECTORS = [
   'button[aria-label="Additional Options"]',
   'button[aria-label="More options"]',
+  'button[aria-label="More Actions..."]',
   'button[data-testid="more-options"]',
+  '[role="button"][aria-label="Additional Options"]',
+  '[role="button"][aria-label="More options"]',
+  '[role="button"][aria-label="More Actions..."]',
+  '[role="button"][aria-label*="More"]',
+  '[role="button"][aria-label*="Options"]',
+  '[role="button"][aria-label*="更多"]',
+  'button[aria-label*="更多"]',
+  '.codicon-ellipsis',
 ];
 
 export const TOPBAR_RPC_BINDING = '__liftTopbarRpc';
@@ -277,15 +286,21 @@ export function buildTopbarInjectionScript(autoOpenOnNewChat: boolean): string {
     'button[aria-label*="Options"]',
     'button[title*="More"]',
     'button[title*="Options"]',
+    'button[title*="更多"]',
+    '[role="button"][title*="More"]',
+    '[role="button"][title*="Options"]',
+    '[role="button"][title*="更多"]',
   ]);
   const bindingName = JSON.stringify(TOPBAR_RPC_BINDING);
   return `(function(){
+  window.__liftTopbarAutoOpen = ${autoOpenOnNewChat ? 'true' : 'false'};
   if (window.__liftTopbarMounted) {
-    window.__liftTopbarAutoOpen = ${autoOpenOnNewChat ? 'true' : 'false'};
+    if (typeof window.__liftTopbarEnsureMount === 'function') {
+      window.__liftTopbarEnsureMount();
+    }
     return 'already-mounted';
   }
   window.__liftTopbarMounted = true;
-  window.__liftTopbarAutoOpen = ${autoOpenOnNewChat ? 'true' : 'false'};
   var pending = new Map();
   var nextId = 1;
   window.__liftTopbarRpcResolve = function(id, res, err) {
@@ -313,20 +328,102 @@ export function buildTopbarInjectionScript(autoOpenOnNewChat: boolean): string {
     });
   }
   var selectors = ${selectorsJson};
-  function findAnchor() {
-    for (var i = 0; i < selectors.length; i++) {
-      var el = document.querySelector(selectors[i]);
-      if (el && el.parentNode) return el;
+  function normalizeAnchorTarget(el) {
+    if (!el) return null;
+    var cur = el;
+    if (cur.tagName !== 'BUTTON' && cur.getAttribute && cur.getAttribute('role') !== 'button') {
+      var parentBtn = cur.closest ? cur.closest('button, [role="button"]') : null;
+      if (parentBtn) cur = parentBtn;
     }
-    return null;
+    if (cur.parentElement && cur.parentElement.tagName === 'LI' && cur.parentElement.parentNode) {
+      return cur.parentElement;
+    }
+    return cur;
+  }
+  function findAnchor() {
+    var candidates = [];
+    for (var i = 0; i < selectors.length; i++) {
+      var list = document.querySelectorAll(selectors[i]);
+      for (var j = 0; j < list.length; j++) {
+        var norm = normalizeAnchorTarget(list[j]);
+        if (norm && norm.parentNode && candidates.indexOf(norm) === -1) {
+          candidates.push(norm);
+        }
+      }
+    }
+    if (candidates.length === 0) return null;
+    var visible = candidates.filter(function(el) {
+      if (typeof el.getBoundingClientRect !== 'function') return true;
+      var r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    var pool = visible.length > 0 ? visible : candidates;
+    pool.sort(function(a, b) {
+      if (typeof a.getBoundingClientRect !== 'function' || typeof b.getBoundingClientRect !== 'function') return 0;
+      var ra = a.getBoundingClientRect();
+      var rb = b.getBoundingClientRect();
+      var aTopBand = ra.top <= 120 ? 0 : 1;
+      var bTopBand = rb.top <= 120 ? 0 : 1;
+      if (aTopBand !== bTopBand) return aTopBand - bTopBand;
+      if (Math.abs(ra.top - rb.top) > 16) return ra.top - rb.top;
+      return rb.right - ra.right;
+    });
+    return pool[0] || null;
   }
   var opened = false;
   var btn = null;
   var host = null;
   var bodyEl = null;
+  var budgetTextEl = null;
+  var budgetFillEl = null;
+  var footerEl = null;
+  var lastAutoOpenedKey = '';
+
+  function makeSegGroup(options, activeVal, onSelect) {
+    var grp = document.createElement('div');
+    grp.className = 'seg';
+    options.forEach(function(opt) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'seg-btn' + (activeVal === opt ? ' active-' + opt : '');
+      b.textContent = opt;
+      b.addEventListener('click', function(ev) {
+        ev.stopPropagation();
+        if (activeVal !== opt) onSelect(opt);
+      });
+      grp.appendChild(b);
+    });
+    return grp;
+  }
+
+  function renderItemRow(item, kind, modes) {
+    var row = document.createElement('div');
+    row.className = 'row';
+    var left = document.createElement('div');
+    left.className = 'row-left';
+    var tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = item.scope === 'project' ? '專案' : kind.toUpperCase();
+    var nameSpan = document.createElement('span');
+    nameSpan.className = 'name';
+    nameSpan.title = item.name;
+    nameSpan.textContent = item.name;
+    left.appendChild(tag);
+    left.appendChild(nameSpan);
+    var seg = makeSegGroup(modes, item.state, function(nextVal) {
+      rpc('toggle', { kind: kind, id: item.id, value: nextVal })
+        .then(renderPopover)
+        .catch(function(e){ renderPopover({ error: e.message }); });
+    });
+    row.appendChild(left);
+    row.appendChild(seg);
+    return row;
+  }
+
   function renderPopover(state) {
     if (!bodyEl) return;
     bodyEl.textContent = '';
+    if (footerEl) footerEl.textContent = '';
     if (!state || state.error) {
       var errDiv = document.createElement('div');
       errDiv.className = 'muted';
@@ -334,38 +431,89 @@ export function buildTopbarInjectionScript(autoOpenOnNewChat: boolean): string {
       bodyEl.appendChild(errDiv);
       return;
     }
-    var items = [].concat(
-      (state.skills || []).map(function(s){ return { kind: 'skill', name: s.name, enabled: s.enabled !== false }; }),
-      (state.mcps || []).map(function(m){ return { kind: 'mcp', name: m.name, enabled: m.enabled !== false }; })
-    );
-    if (items.length === 0) {
+    var used = typeof state.budgetTokens === 'number' ? state.budgetTokens : 0;
+    var cap = typeof state.budgetCap === 'number' && state.budgetCap > 0 ? state.budgetCap : 20000;
+    var pct = Math.min(100, Math.round((used / cap) * 100));
+    if (budgetTextEl) {
+      budgetTextEl.textContent = '~' + used.toLocaleString() + ' / ' + cap.toLocaleString() + ' (' + pct + '%)';
+    }
+    if (budgetFillEl) {
+      budgetFillEl.style.width = pct + '%';
+      budgetFillEl.style.background = pct > 85 ? '#ff6b8b' : pct > 60 ? '#f5b942' : '#3dd68c';
+    }
+
+    var skills = Array.isArray(state.skills) ? state.skills : [];
+    var plugins = Array.isArray(state.plugins) ? state.plugins : [];
+    var mcps = Array.isArray(state.mcps) ? state.mcps : [];
+
+    if (skills.length === 0 && plugins.length === 0 && mcps.length === 0) {
       var emptyDiv = document.createElement('div');
       emptyDiv.className = 'muted';
-      emptyDiv.textContent = 'No capabilities found';
+      emptyDiv.textContent = '尚無可管理的擴充能力';
       bodyEl.appendChild(emptyDiv);
       return;
     }
-    items.slice(0, 30).forEach(function(item) {
-      var row = document.createElement('label');
-      row.className = 'row';
-      var cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = item.enabled;
-      cb.addEventListener('change', function() {
-        rpc('toggle', { kind: item.kind, name: item.name, enabled: cb.checked }).catch(function(){});
+
+    if (skills.length > 0) {
+      var skHdr = document.createElement('div');
+      skHdr.className = 'sec-hdr';
+      skHdr.textContent = 'Skills (' + skills.length + ')';
+      bodyEl.appendChild(skHdr);
+      skills.forEach(function(s) {
+        bodyEl.appendChild(renderItemRow(s, 'skill', ['auto', 'manual', 'off']));
       });
-      var tag = document.createElement('span');
-      tag.className = 'tag';
-      tag.textContent = item.kind.toUpperCase();
-      var nameSpan = document.createElement('span');
-      nameSpan.className = 'name';
-      nameSpan.textContent = item.name;
-      row.appendChild(cb);
-      row.appendChild(tag);
-      row.appendChild(nameSpan);
-      bodyEl.appendChild(row);
-    });
+    }
+
+    if (plugins.length > 0) {
+      var plHdr = document.createElement('div');
+      plHdr.className = 'sec-hdr';
+      plHdr.textContent = 'Plugins (' + plugins.length + ')';
+      bodyEl.appendChild(plHdr);
+      plugins.forEach(function(p) {
+        bodyEl.appendChild(renderItemRow(p, 'plugin', ['on', 'off']));
+        (p.bundledSkills || []).forEach(function(bs) {
+          var sub = renderItemRow(bs, 'skill', ['auto', 'manual', 'off']);
+          sub.style.paddingLeft = '12px';
+          bodyEl.appendChild(sub);
+        });
+        (p.bundledMcps || []).forEach(function(bm) {
+          var subM = renderItemRow(bm, 'mcp', ['on', 'off']);
+          subM.style.paddingLeft = '12px';
+          bodyEl.appendChild(subM);
+        });
+      });
+    }
+
+    if (mcps.length > 0) {
+      var mcpHdr = document.createElement('div');
+      mcpHdr.className = 'sec-hdr';
+      mcpHdr.textContent = 'MCP 伺服器 (' + mcps.length + ')';
+      bodyEl.appendChild(mcpHdr);
+      mcps.forEach(function(m) {
+        bodyEl.appendChild(renderItemRow(m, 'mcp', ['on', 'off']));
+      });
+    }
+
+    if (state.isDirty && footerEl) {
+      var resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'ftr-btn';
+      resetBtn.textContent = '重設為預設';
+      resetBtn.addEventListener('click', function() {
+        rpc('resetDefault', {}).then(renderPopover).catch(function(){});
+      });
+      var applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = 'ftr-btn primary';
+      applyBtn.textContent = '套用為預設';
+      applyBtn.addEventListener('click', function() {
+        rpc('applyDefault', {}).then(renderPopover).catch(function(){});
+      });
+      footerEl.appendChild(resetBtn);
+      footerEl.appendChild(applyBtn);
+    }
   }
+
   function positionPopover() {
     if (!btn || !host) return;
     var rect = btn.getBoundingClientRect();
@@ -384,68 +532,131 @@ export function buildTopbarInjectionScript(autoOpenOnNewChat: boolean): string {
     opened = false;
     host.style.display = 'none';
   }
-  function tryMount() {
-    if (document.querySelector('[data-lift-topbar-btn]')) return true;
-    var anchor = findAnchor();
-    if (!anchor || !anchor.parentNode) return false;
-    btn = document.createElement('button');
-    btn.type = 'button';
-    btn.setAttribute('data-lift-topbar-btn', 'true');
-    btn.setAttribute('aria-label', 'Antigravity Lift');
-    btn.textContent = 'Lift';
-    btn.style.cssText = 'display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 8px;margin-right:4px;border-radius:6px;border:1px solid rgba(128,128,128,0.35);background:rgba(128,128,128,0.12);color:inherit;font-size:12px;font-weight:600;cursor:pointer;';
-    anchor.parentNode.insertBefore(btn, anchor);
+  function ensurePopoverHost() {
+    if (host && document.body && document.body.contains(host)) return;
     host = document.createElement('div');
     host.setAttribute('data-lift-topbar-popover', 'true');
     host.style.cssText = 'position:fixed;z-index:2147483647;display:none;';
     var shadow = host.attachShadow({ mode: 'open' });
     var style = document.createElement('style');
-    style.textContent = ':host{font-family:system-ui,sans-serif}.panel{width:280px;max-height:360px;overflow:auto;background:#1e1e24;color:#f3f4f6;border:1px solid rgba(255,255,255,0.14);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,0.4);padding:10px;font-size:12px}.hdr{font-weight:600;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}.row{display:flex;align-items:center;gap:6px;padding:4px 2px;cursor:pointer}.tag{font-size:10px;opacity:0.75;border:1px solid rgba(255,255,255,0.2);border-radius:4px;padding:1px 4px}.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.muted{opacity:0.7;padding:6px 0}';
+    style.textContent = ':host{font-family:system-ui,-apple-system,sans-serif}.panel{width:330px;max-height:440px;display:flex;flex-direction:column;background:#171a23;color:#e6e9f2;border:1px solid #2a3040;border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,0.45);font-size:12px;overflow:hidden}.hdr{padding:9px 11px;border-bottom:1px solid #2a3040;background:#1e222e}.hdr-top{display:flex;justify-content:space-between;align-items:center;font-weight:600;margin-bottom:5px}.track{height:5px;background:#262c3d;border-radius:999px;overflow:hidden}.fill{height:100%;width:0%;background:#3dd68c;transition:width .18s ease}.body{padding:6px 10px;overflow-y:auto;max-height:330px}.sec-hdr{font-size:10px;font-weight:700;text-transform:uppercase;color:#9aa3b2;padding:6px 0 3px;border-bottom:1px solid rgba(255,255,255,0.06);margin-top:4px}.row{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 0}.row-left{display:flex;align-items:center;gap:5px;min-width:0;flex:1}.tag{font-size:10px;opacity:0.8;border:1px solid rgba(255,255,255,0.18);border-radius:4px;padding:0 4px;flex-shrink:0}.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.seg{display:inline-flex;border:1px solid #353d54;border-radius:5px;overflow:hidden;flex-shrink:0}.seg-btn{border:none;background:transparent;color:#9aa4b8;font-size:10px;padding:2px 6px;cursor:pointer}.seg-btn.active-auto{background:#f5b942;color:#0f1117;font-weight:700}.seg-btn.active-manual{background:#3dd68c;color:#0f1117;font-weight:700}.seg-btn.active-on{background:#6d8cff;color:#fff;font-weight:700}.seg-btn.active-off{background:#ff6b8b;color:#0f1117;font-weight:700}.ftr{display:flex;justify-content:space-between;gap:6px;padding:7px 10px;border-top:1px solid #2a3040;background:#1e222e}.ftr:empty{display:none}.ftr-btn{border:1px solid #39425c;background:transparent;color:#cbd5e8;border-radius:6px;padding:3px 8px;font-size:11px;cursor:pointer}.ftr-btn.primary{background:#6d8cff;border-color:#6d8cff;color:#fff;font-weight:600}.muted{opacity:0.75;padding:8px 0}';
     var panel = document.createElement('div');
     panel.className = 'panel';
     panel.setAttribute('data-lift-shadow-root', 'true');
     var hdr = document.createElement('div');
     hdr.className = 'hdr';
-    hdr.textContent = 'Antigravity Lift';
+    var hdrTop = document.createElement('div');
+    hdrTop.className = 'hdr-top';
+    var titleSpan = document.createElement('span');
+    titleSpan.textContent = 'Antigravity Lift · Context 預算';
+    budgetTextEl = document.createElement('span');
+    budgetTextEl.textContent = '0 / 20,000';
+    hdrTop.appendChild(titleSpan);
+    hdrTop.appendChild(budgetTextEl);
+    var track = document.createElement('div');
+    track.className = 'track';
+    budgetFillEl = document.createElement('div');
+    budgetFillEl.className = 'fill';
+    track.appendChild(budgetFillEl);
+    hdr.appendChild(hdrTop);
+    hdr.appendChild(track);
     bodyEl = document.createElement('div');
+    bodyEl.className = 'body';
+    footerEl = document.createElement('div');
+    footerEl.className = 'ftr';
     panel.appendChild(hdr);
     panel.appendChild(bodyEl);
+    panel.appendChild(footerEl);
     shadow.appendChild(style);
     shadow.appendChild(panel);
     document.body.appendChild(host);
+  }
+
+  function checkBlankChatAutoOpen() {
+    if (!window.__liftTopbarAutoOpen || !btn || !host) return;
+    var ta = document.querySelector('textarea');
+    if (!ta || ta.value) return;
+    var key = String(location.href || '') + '::' + String(document.title || '');
+    if (key === lastAutoOpenedKey) return;
+    var hasMessages = Boolean(
+      document.querySelector('[data-message-id], .chat-message, .conversation-turn, [data-testid*="message"]')
+    );
+    if (!hasMessages) {
+      lastAutoOpenedKey = key;
+      openPopover();
+    }
+  }
+
+  function tryMount() {
+    if (!document.body) return false;
+    var existingBtn = document.querySelector('[data-lift-topbar-btn]');
+    if (existingBtn) {
+      btn = existingBtn;
+      ensurePopoverHost();
+      return true;
+    }
+    var anchor = findAnchor();
+    if (!anchor || !anchor.parentNode) return false;
+    ensurePopoverHost();
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('data-lift-topbar-btn', 'true');
+    btn.setAttribute('aria-label', 'Antigravity Lift');
+    btn.textContent = 'Lift';
+    btn.style.cssText = 'display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;margin:0 4px;border-radius:6px;border:1px solid rgba(128,128,128,0.35);background:rgba(128,128,128,0.14);color:inherit;font-size:11px;font-weight:600;cursor:pointer;vertical-align:middle;flex-shrink:0;';
+    anchor.parentNode.insertBefore(btn, anchor);
     btn.addEventListener('click', function(ev) {
+      ev.preventDefault();
       ev.stopPropagation();
       if (opened) closePopover();
       else openPopover();
     });
-    document.addEventListener('pointerdown', function(ev) {
-      if (!opened) return;
-      if (ev.target === btn || ev.target === host || (btn && btn.contains(ev.target)) || (host && host.contains(ev.target))) return;
-      closePopover();
-    });
-    document.addEventListener('input', function(ev) {
-      if (opened && ev.target && ev.target.tagName === 'TEXTAREA') closePopover();
-    }, true);
+    checkBlankChatAutoOpen();
     return true;
   }
-  if (!tryMount() && typeof MutationObserver === 'function' && document.body) {
+
+  document.addEventListener('pointerdown', function(ev) {
+    if (!opened) return;
+    if (ev.target === btn || ev.target === host || (btn && btn.contains(ev.target)) || (host && host.contains(ev.target))) return;
+    closePopover();
+  });
+  document.addEventListener('input', function(ev) {
+    if (opened && ev.target && ev.target.tagName === 'TEXTAREA') closePopover();
+  }, true);
+
+  window.__liftTopbarEnsureMount = tryMount;
+  tryMount();
+
+  if (typeof MutationObserver === 'function' && document.body) {
+    var scheduled = false;
     var obs = new MutationObserver(function() {
-      if (tryMount()) obs.disconnect();
+      if (scheduled) return;
+      scheduled = true;
+      setTimeout(function() {
+        scheduled = false;
+        if (!window.__liftTopbarMounted) return;
+        if (!document.querySelector('[data-lift-topbar-btn]')) {
+          tryMount();
+        } else {
+          checkBlankChatAutoOpen();
+        }
+      }, 120);
     });
     obs.observe(document.body, { childList: true, subtree: true });
     window.__liftTopbarObserver = obs;
   }
   window.__liftTopbarUnmount = function() {
+    window.__liftTopbarMounted = false;
     if (window.__liftTopbarObserver) {
       try { window.__liftTopbarObserver.disconnect(); } catch (e) {}
+      window.__liftTopbarObserver = null;
     }
     var b = document.querySelector('[data-lift-topbar-btn]');
     if (b) b.remove();
     var p = document.querySelector('[data-lift-topbar-popover]');
     if (p) p.remove();
-    window.__liftTopbarMounted = false;
   };
-  return 'mounted';
+  return document.querySelector('[data-lift-topbar-btn]') ? 'mounted' : 'observer-waiting';
 })();`;
 }
 
@@ -483,7 +694,7 @@ export class TopbarBridge {
   private ensureReconnectTimer(): void {
     if (!this.autoReconnect || !this.cdpEnabled || this.reconnectTimer) return;
     this.reconnectTimer = setInterval(() => {
-      if (this.status !== 'connected') {
+      if (this.status !== 'connected' || !this.injected) {
         void this.probeOnce().catch(() => {});
       }
     }, this.reconnectIntervalMs);
@@ -505,6 +716,18 @@ export class TopbarBridge {
     return id;
   }
 
+  private closeCurrentSocket(): void {
+    const prev = this.ws;
+    this.ws = null;
+    if (prev) {
+      try {
+        prev.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   private async attachToTarget(wsUrl: string): Promise<boolean> {
     const createWs =
       this.webSocketFactory ??
@@ -513,6 +736,7 @@ export class TopbarBridge {
         : undefined);
     if (!createWs) return false;
 
+    this.closeCurrentSocket();
     const ws = createWs(wsUrl);
     this.ws = ws;
 
@@ -522,9 +746,14 @@ export class TopbarBridge {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (!ok && this.ws === ws) {
+          this.ws = null;
+          this.injected = false;
+        }
         resolvePromise(ok);
       };
       const timer = setTimeout(() => {
+        this.lastError = 'CDP WebSocket attach timed out';
         try {
           ws.close();
         } catch {
@@ -590,6 +819,7 @@ export class TopbarBridge {
       });
 
       ws.addEventListener('error', () => {
+        this.lastError = 'CDP WebSocket connection error';
         finish(false);
       });
 
@@ -637,40 +867,60 @@ export class TopbarBridge {
     }
 
     let lastErr = 'No active CDP port found';
+    let reachablePort: number | undefined;
+
     for (const candidatePort of candidates) {
       const probe = await this.probePort(candidatePort);
       if (!probe.ok) {
         lastErr = probe.error ?? lastErr;
         continue;
       }
-      const targets = probe.targets ?? [];
-      const pageTarget = Array.isArray(targets)
-        ? targets.find(
-            (t) =>
-              t?.type === 'page' &&
-              typeof t.webSocketDebuggerUrl === 'string' &&
-              !String(t.url ?? '').startsWith('devtools://') &&
-              !String(t.url ?? '').startsWith('sidecar://'),
-          ) ??
-          targets.find(
-            (t) => t?.type === 'page' && typeof t.webSocketDebuggerUrl === 'string',
-          )
-        : undefined;
+      reachablePort = candidatePort;
+      const targets = Array.isArray(probe.targets) ? probe.targets : [];
+      const pageTargets = targets
+        .filter(
+          (t) =>
+            t?.type === 'page' &&
+            typeof t.webSocketDebuggerUrl === 'string' &&
+            !String(t.url ?? '').startsWith('devtools://') &&
+            !String(t.url ?? '').startsWith('sidecar://') &&
+            !String(t.url ?? '').startsWith('chrome-extension://'),
+        )
+        .sort((a, b) => {
+          const ua = String(a.url ?? '');
+          const ub = String(b.url ?? '');
+          const aBlank = ua === '' || ua === 'about:blank' ? 1 : 0;
+          const bBlank = ub === '' || ub === 'about:blank' ? 1 : 0;
+          return aBlank - bBlank;
+        });
 
-      if (pageTarget?.webSocketDebuggerUrl) {
-        await this.attachToTarget(pageTarget.webSocketDebuggerUrl);
+      for (const target of pageTargets) {
+        if (!target.webSocketDebuggerUrl) continue;
+        const attached = await this.attachToTarget(target.webSocketDebuggerUrl);
+        if (attached) {
+          this.activePort = candidatePort;
+          this.status = 'connected';
+          this.lastError = undefined;
+          return this.status;
+        }
       }
 
-      this.activePort = candidatePort;
-      this.status = 'connected';
-      this.lastError = undefined;
+      lastErr =
+        pageTargets.length === 0
+          ? 'Waiting for Antigravity main window target'
+          : (this.lastError ?? 'Failed to attach to CDP page target');
+    }
+
+    this.injected = false;
+    this.lastError = lastErr;
+    if (reachablePort !== undefined) {
+      this.activePort = reachablePort;
+      this.status = 'reconnecting';
       return this.status;
     }
 
     this.activePort = undefined;
     this.status = 'unavailable';
-    this.injected = false;
-    this.lastError = lastErr;
     return this.status;
   }
 
