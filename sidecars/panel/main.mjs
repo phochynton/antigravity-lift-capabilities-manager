@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SidecarApp } from 'sidecar_sdk';
-import { dispatchApi, validateLocalRequestAuth } from './backend.mjs';
+import { dispatchApi, initBackgroundServices, validateLocalRequestAuth } from './backend.mjs';
 
 const PANEL_DIR = dirname(fileURLToPath(import.meta.url));
 const LIFT_SESSION_TOKEN = randomBytes(24).toString('hex');
@@ -14,13 +14,16 @@ async function readAsset(filename) {
 
 const app = new SidecarApp();
 
-app.page('/', async () => {
+async function renderIndexHtml() {
   const html = await readAsset('index.html');
   return html.replace(
     '</head>',
     `  <meta name="lift-token" content="${LIFT_SESSION_TOKEN}" />\n</head>`,
   );
-});
+}
+
+app.page('/', renderIndexHtml);
+app.page('/full', renderIndexHtml);
 app.page('/app.js', async () => readAsset('app.js'));
 app.page('/styles.css', async () => readAsset('styles.css'));
 
@@ -74,13 +77,23 @@ const ROUTES = [
   { path: '/api/migration/rollback', method: 'POST' },
   { path: '/api/cdp/status', method: 'POST' },
   { path: '/api/cdp/guide', method: 'POST' },
+  { path: '/api/cdp/provision', method: 'POST' },
+  { path: '/api/telemetry/conversation', method: 'POST' },
+  { path: '/api/revision', method: 'POST' },
 ];
 
 for (const route of ROUTES) {
   app.api(
     route.path,
     async (data, req) => {
-      const auth = validateLocalRequestAuth(route.path, req?.headers, LIFT_SESSION_TOKEN);
+      const rawData = data && typeof data === 'object' ? data : {};
+      const bodyToken = typeof rawData._liftToken === 'string' ? rawData._liftToken : undefined;
+      const auth = validateLocalRequestAuth(
+        route.path,
+        req?.headers,
+        LIFT_SESSION_TOKEN,
+        bodyToken,
+      );
       if (!auth.ok) {
         return { error: auth.error, status: auth.status ?? 403 };
       }
@@ -88,8 +101,16 @@ for (const route of ROUTES) {
         req?.headers?.['accept-language'] ||
         req?.headers?.['Accept-Language'] ||
         undefined;
-      const payload = data && typeof data === 'object' ? data : {};
-      const res = await dispatchApi(route.path, payload, acceptLanguage);
+      const { _liftToken: _ignoredToken, ...payload } = rawData;
+      const hostConv =
+        typeof app.config?.conversationId === 'string' && app.config.conversationId.trim()
+          ? app.config.conversationId.trim()
+          : undefined;
+      const caller = {
+        source: 'sidecar',
+        ...(hostConv ? { trustedConversationId: hostConv } : {}),
+      };
+      const res = await dispatchApi(route.path, payload, acceptLanguage, caller);
       const updatedFromApply =
         route.path === '/api/update/apply' && res.body?.result?.status === 'updated';
       const updatedFromInit =
@@ -103,4 +124,5 @@ for (const route of ROUTES) {
   );
 }
 
+void initBackgroundServices();
 app.run();

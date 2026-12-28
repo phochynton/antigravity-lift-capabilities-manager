@@ -114,6 +114,7 @@ export interface PluginResource {
   budgetPercent?: number;
   bundledMcpCount?: number;
   blockedByGlobalConfig?: boolean;
+  lsVerified?: boolean;
   associatedSkills?: AssociatedSkillSummary[];
 }
 
@@ -244,6 +245,23 @@ export interface HistoryFolderEntry {
   name: string;
   exists: boolean;
   summary?: CapabilitySummary;
+}
+
+export interface ConversationTelemetry {
+  conversationId: string;
+  source: 'sqlite' | 'transcript' | 'unavailable';
+  estimated: boolean;
+  currentContextTokens: number | null;
+  cumulativeTokens: number | null;
+  cacheHitRate: number | null;
+  turnCount: number;
+}
+
+export interface RuntimeEnvironment {
+  isRemoteSsh: boolean;
+  isWsl: boolean;
+  cdpProvisionSupported: boolean;
+  cdpProbeSupported: boolean;
 }
 
 export interface UpdateCheckResult {

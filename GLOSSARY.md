@@ -25,3 +25,7 @@ This glossary defines the canonical English and Traditional Chinese (Taiwan) ter
 | **New-Chat Draft** | **新對話草稿** | Temporary pre-first-message toggle state (5-minute TTL) automatically bound to `rootConversationId` on `SessionStart` for blank new chats. |
 | **Lift MCP Router** | **Lift MCP 路由代理** | Fail-closed stdio MCP proxy (`lift-router`) exposing `lift_open_switcher`, `lift_mcp_discover`, and `lift_mcp_call` isolated by host `_meta`. |
 | **Settings** | **設定** | Panel configuration tab for UI language (`auto` / `zh-TW` / `zh-CN` / `en`), opt-in Electron CDP topbar settings, and weekly/manual GitHub self-update checks. |
+| **Quick Switcher (`AUX_PANE`)** | **快速切換面板（窄版）** | Compact right-pane Sidecar view (`/`) focused on active-conversation toggles and Static vs. Live Context Budget. |
+| **Admin Console (`SIDEBAR`)** | **完整管理主控台（寬版）** | Full-width Sidebar view (`/full`) for managing Projects, Skills, Plugins, MCPs, Commands, Sync/Bundles/Profiles, and Settings. |
+| **Live Conversation Telemetry** | **即時對話用量** | Strictly read-only current-conversation token and cache-hit metrics read from local SQLite / `transcript.jsonl` (badged `(估算)` when estimated). |
+| **Standalone Web (`lift serve`)** | **獨立網頁模式 (`lift serve`)** | Authenticated local HTTP + SSE dashboard server for headless VMs, SSH port forwarding, or Tailscale/mobile browsers. |

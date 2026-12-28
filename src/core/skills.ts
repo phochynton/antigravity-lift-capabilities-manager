@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { assertSafeDirectoryTree, assertSafeWriteDestination } from './guard.js';
 import type {
   ResourceScope,
   SkillEntry,
@@ -664,13 +665,29 @@ export async function installSkillFromLocal(opts: {
   const safeName = validateSkillName(rawName);
   const destDir = join(opts.targetRoot, safeName);
 
-  await mkdir(opts.targetRoot, { recursive: true });
-  if (resolve(destDir) !== sourceResolved) {
-    await cp(sourceResolved, destDir, {
+  assertSafeWriteDestination(destDir, [opts.targetRoot]);
+
+  const tmpBase = await mkdtemp(join(tmpdir(), 'lift-skill-stage-'));
+  const stageDir = join(tmpBase, safeName);
+  try {
+    await cp(sourceResolved, stageDir, {
       recursive: true,
       force: true,
+      verbatimSymlinks: true,
       filter: (src) => basename(src) !== '.git',
     });
+    assertSafeDirectoryTree(stageDir, destDir, [opts.targetRoot]);
+
+    await mkdir(opts.targetRoot, { recursive: true });
+    if (resolve(destDir) !== sourceResolved) {
+      assertSafeWriteDestination(destDir, [opts.targetRoot]);
+      await cp(stageDir, destDir, {
+        recursive: true,
+        force: true,
+      });
+    }
+  } finally {
+    await rm(tmpBase, { recursive: true, force: true }).catch(() => {});
   }
 
   return {
@@ -817,6 +834,7 @@ export async function installSkillFromGitHub(opts: {
       }
     }
 
+    await rm(join(cloneDir, '.git'), { recursive: true, force: true });
     const skillSourceDir = parsed.subpath ? join(cloneDir, parsed.subpath) : cloneDir;
     return await installSkillFromLocal({
       sourceDir: skillSourceDir,

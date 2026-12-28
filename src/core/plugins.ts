@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
-import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { assertSafeDirectoryTree, assertSafeWriteDestination } from './guard.js';
 import type { PluginEntry } from './types.js';
 
 export const DEFAULT_PLUGINS_ROOT = '/opt/antigravity/plugins';
@@ -210,15 +212,58 @@ function validatePluginName(name: string): string {
   return trimmed;
 }
 
+function getErrorCode(err: unknown): string {
+  return typeof err === 'object' && err !== null && 'code' in err
+    ? String((err as { code?: unknown }).code ?? '')
+    : '';
+}
+
+function isWindowsLockError(err: unknown): boolean {
+  const code = getErrorCode(err);
+  return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+}
+
+function isInsideDir(targetPath: string, parentDir: string): boolean {
+  const norm = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
+  const t = norm(targetPath);
+  const p = norm(parentDir);
+  return t === p || t.startsWith(`${p}/`) || t.startsWith(`${p}\\`);
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  await new Promise((r) => setTimeout(r, ms));
+}
+
 async function movePluginDir(src: string, dest: string): Promise<void> {
   await mkdir(dirname(dest), { recursive: true });
+  if (await isDirectory(dest)) {
+    await rm(dest, { recursive: true, force: true });
+  }
+  const retryDelays = [0, 80, 200];
+  let lastErr: unknown;
+  for (const delay of retryDelays) {
+    if (delay > 0) await sleepMs(delay);
+    try {
+      await rename(src, dest);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const code = getErrorCode(err);
+      if (code === 'EXDEV') break;
+      if (!isWindowsLockError(err)) throw err;
+    }
+  }
+  const code = getErrorCode(lastErr);
+  if (code !== 'EXDEV' && !isWindowsLockError(lastErr)) {
+    throw lastErr;
+  }
+  await cp(src, dest, { recursive: true, force: true });
   try {
-    await rename(src, dest);
-  } catch (err) {
-    const code = typeof err === 'object' && err !== null && 'code' in err ? (err as { code?: string }).code : '';
-    if (code !== 'EXDEV') throw err;
-    await cp(src, dest, { recursive: true, force: true });
-    await rm(src, { recursive: true, force: true });
+    await rm(src, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  } catch (rmErr) {
+    // Roll back the copied destination so we never leave a duplicate plugin
+    await rm(dest, { recursive: true, force: true }).catch(() => {});
+    throw rmErr;
   }
 }
 
@@ -268,6 +313,8 @@ export async function togglePlugin(opts: {
   liftHome: string;
   enable: boolean;
   defaultTargetRoot: string;
+  geminiHome?: string;
+  moveDirFn?: (src: string, dest: string) => Promise<void>;
 }): Promise<void> {
   const safeName = validatePluginName(opts.name);
   const resolvedPath = resolve(opts.pluginPath);
@@ -275,6 +322,7 @@ export async function togglePlugin(opts: {
     throw new Error('Cannot disable read-only system plugin');
   }
 
+  const moveFn = opts.moveDirFn ?? movePluginDir;
   const stashRoot = join(opts.liftHome, 'disabled', 'plugins');
   const stashPath = join(stashRoot, safeName);
   const originFile = join(stashRoot, `.${safeName}.origin.json`);
@@ -286,12 +334,34 @@ export async function togglePlugin(opts: {
     }
     await mkdir(stashRoot, { recursive: true });
     await writeFile(originFile, `${JSON.stringify({ path: resolvedPath }, null, 2)}\n`, 'utf8');
-    await movePluginDir(resolvedPath, stashPath);
+    try {
+      await moveFn(resolvedPath, stashPath);
+    } catch (err) {
+      await rm(originFile, { force: true }).catch(() => {});
+      const globalPluginsDir = opts.geminiHome
+        ? join(opts.geminiHome, 'config', 'plugins')
+        : undefined;
+      if (
+        isWindowsLockError(err) &&
+        opts.geminiHome &&
+        globalPluginsDir &&
+        isInsideDir(resolvedPath, globalPluginsDir)
+      ) {
+        await setPluginEnabledInGlobalConfig(opts.geminiHome, safeName, false);
+        return;
+      }
+      throw err;
+    }
     return;
   }
 
   if (!(await isDirectory(stashPath))) {
-    if (await isDirectory(resolvedPath)) return;
+    if (await isDirectory(resolvedPath)) {
+      if (opts.geminiHome) {
+        await unblockPluginInGlobalConfig(opts.geminiHome, safeName);
+      }
+      return;
+    }
     throw new Error(`Disabled plugin "${safeName}" not found in ${stashPath}`);
   }
 
@@ -305,8 +375,11 @@ export async function togglePlugin(opts: {
     // Fallback to defaultTargetRoot
   }
 
-  await movePluginDir(stashPath, restorePath);
+  await moveFn(stashPath, restorePath);
   await rm(originFile, { force: true }).catch(() => {});
+  if (opts.geminiHome) {
+    await unblockPluginInGlobalConfig(opts.geminiHome, safeName).catch(() => {});
+  }
 }
 
 function runGitClone(url: string, dest: string): Promise<void> {
@@ -353,25 +426,44 @@ export async function installPluginFromSource(opts: {
   source: string;
   targetRoot: string;
   name?: string;
+  allowPluginHooks?: boolean;
 }): Promise<InstalledPlugin> {
   const parsed = parsePluginSource(opts.source);
   const safeName = validatePluginName(opts.name ?? parsed.defaultName);
   const destDir = join(opts.targetRoot, safeName);
+  const guardOpts = {
+    allowPluginHooks: Boolean(opts.allowPluginHooks),
+    pluginTargetRoot: destDir,
+  };
 
-  await mkdir(opts.targetRoot, { recursive: true });
-  await rm(destDir, { recursive: true, force: true });
+  assertSafeWriteDestination(destDir, [opts.targetRoot], guardOpts);
 
-  if (parsed.kind === 'github') {
-    await runGitClone(parsed.url, destDir);
-  } else {
-    if (!(await isDirectory(parsed.path))) {
-      throw new Error(`Plugin source directory not found: ${parsed.path}`);
+  const tmpBase = await mkdtemp(join(tmpdir(), 'lift-plugin-stage-'));
+  const stageDir = join(tmpBase, safeName);
+  try {
+    if (parsed.kind === 'github') {
+      await runGitClone(parsed.url, stageDir);
+      await rm(join(stageDir, '.git'), { recursive: true, force: true });
+    } else {
+      if (!(await isDirectory(parsed.path))) {
+        throw new Error(`Plugin source directory not found: ${parsed.path}`);
+      }
+      await cp(parsed.path, stageDir, {
+        recursive: true,
+        force: true,
+        verbatimSymlinks: true,
+        filter: (src) => basename(src) !== '.git' && basename(src) !== 'node_modules',
+      });
     }
-    await cp(parsed.path, destDir, {
-      recursive: true,
-      force: true,
-      filter: (src) => basename(src) !== '.git' && basename(src) !== 'node_modules',
-    });
+
+    assertSafeDirectoryTree(stageDir, destDir, [opts.targetRoot], guardOpts);
+
+    await mkdir(opts.targetRoot, { recursive: true });
+    assertSafeWriteDestination(destDir, [opts.targetRoot], guardOpts);
+    await rm(destDir, { recursive: true, force: true });
+    await movePluginDir(stageDir, destDir);
+  } finally {
+    await rm(tmpBase, { recursive: true, force: true }).catch(() => {});
   }
 
   const [meta, skills] = await Promise.all([
@@ -489,6 +581,70 @@ export async function readGlobalConfigDisabledPlugins(
   return disabled;
 }
 
+async function writeJsonAtomic(filePath: string, content: string): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true });
+  const tmpPath = join(
+    dirname(filePath),
+    `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  );
+  try {
+    await writeFile(tmpPath, content, 'utf8');
+    await rename(tmpPath, filePath);
+  } catch (err) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    if (isWindowsLockError(err)) {
+      await writeFile(filePath, content, 'utf8');
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function setPluginEnabledInGlobalConfig(
+  geminiHome: string,
+  pluginName: string,
+  enabled: boolean,
+): Promise<{ updated: boolean; configPath: string }> {
+  const safeName = validatePluginName(pluginName);
+  const configPath = join(geminiHome, 'config', 'config.json');
+  let rawExisting: string | null = null;
+  let parsed: Record<string, unknown> = {};
+  try {
+    rawExisting = await readFile(configPath, 'utf8');
+    parsed = JSON.parse(rawExisting) as Record<string, unknown>;
+  } catch (err) {
+    if (!isEnoent(err)) {
+      throw err;
+    }
+  }
+
+  const pluginsObj =
+    parsed.plugins && typeof parsed.plugins === 'object' && !Array.isArray(parsed.plugins)
+      ? (parsed.plugins as Record<string, unknown>)
+      : {};
+  const existingEntry =
+    pluginsObj[safeName] && typeof pluginsObj[safeName] === 'object' && !Array.isArray(pluginsObj[safeName])
+      ? (pluginsObj[safeName] as Record<string, unknown>)
+      : {};
+
+  if (existingEntry.enabled === enabled) {
+    return { updated: false, configPath };
+  }
+
+  if (rawExisting !== null) {
+    await writeFile(`${configPath}.bak`, rawExisting, 'utf8');
+  }
+  const nextConfig = {
+    ...parsed,
+    plugins: {
+      ...pluginsObj,
+      [safeName]: { ...existingEntry, enabled },
+    },
+  };
+  await writeJsonAtomic(configPath, `${JSON.stringify(nextConfig, null, 2)}\n`);
+  return { updated: true, configPath };
+}
+
 export async function unblockPluginInGlobalConfig(
   geminiHome: string,
   pluginName: string,
@@ -516,26 +672,7 @@ export async function unblockPluginInGlobalConfig(
     return { unblocked: false, configPath };
   }
 
-  await writeFile(`${configPath}.bak`, await readFile(configPath, 'utf8'), 'utf8');
-  const nextEntry = { ...(entry as Record<string, unknown>), enabled: true };
-  const nextConfig = {
-    ...parsed,
-    plugins: {
-      ...pluginsRecord,
-      [safeName]: nextEntry,
-    },
-  };
-  const tmpPath = join(
-    dirname(configPath),
-    `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-  );
-  try {
-    await writeFile(tmpPath, `${JSON.stringify(nextConfig, null, 2)}\n`, 'utf8');
-    await rename(tmpPath, configPath);
-  } catch (err) {
-    await rm(tmpPath, { force: true }).catch(() => {});
-    throw err;
-  }
-  return { unblocked: true, configPath };
+  const res = await setPluginEnabledInGlobalConfig(geminiHome, safeName, true);
+  return { unblocked: res.updated, configPath: res.configPath };
 }
 

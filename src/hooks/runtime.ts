@@ -11,6 +11,7 @@ import {
   type TogglePolicyState,
 } from '../core/policy.js';
 import { parseMcpToolCall } from '../core/tool-naming.js';
+import { validateConversationId } from '../core/environment.js';
 
 export interface HookPayload {
   hookEventName?: string;
@@ -64,8 +65,10 @@ export function resolveRootConversationId(
     env.ANTIGRAVITY_CONVERSATION_ID,
   ];
   for (const val of candidates) {
-    if (typeof val === 'string' && val.trim().length > 0) {
-      return val.trim();
+    if (typeof val !== 'string') continue;
+    const valid = validateConversationId(val.trim());
+    if (valid) {
+      return valid;
     }
   }
   const cwd = payload.cwd || process.cwd();
@@ -203,11 +206,16 @@ export function handlePreToolUse(
   if (targets.length > 0) {
     const disabledSkillDirs = inventory.skills
       .filter((s) => effective.skills[s.id] === 'off' && s.path)
-      .map((s) => ({
-        name: s.name,
-        dirNorm: normalizePathForMatch(dirname(s.path)),
-        fileNorm: normalizePathForMatch(s.path),
-      }));
+      .map((s) => {
+        const fileNorm = normalizePathForMatch(s.path);
+        const lastSlash = fileNorm.lastIndexOf('/');
+        const dirNorm = lastSlash > 0 ? fileNorm.slice(0, lastSlash) : dirname(fileNorm);
+        return {
+          name: s.name,
+          dirNorm,
+          fileNorm,
+        };
+      });
 
     for (const rawTarget of targets) {
       const targetNorm = normalizePathForMatch(rawTarget);

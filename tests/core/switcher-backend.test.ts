@@ -37,7 +37,7 @@ describe('Task 5: Switcher/Migration/CDP Backend API & Route Parity', () => {
     expect(mainRoutes).toContain('/api/cdp/guide');
   });
 
-  it('enforces ephemeral X-Lift-Token and loopback Origin on protected routes', () => {
+  it('enforces ephemeral X-Lift-Token and loopback/webview Origin on protected routes while supporting Sidecar body token fallback', () => {
     expect(validateLocalRequestAuth('/api/switcher/state', {}, 'secret-123').ok).toBe(false);
     expect(
       validateLocalRequestAuth(
@@ -46,6 +46,15 @@ describe('Task 5: Switcher/Migration/CDP Backend API & Route Parity', () => {
         'secret-123',
       ).ok,
     ).toBe(false);
+    // Sandboxed iframe Origin: null WITHOUT valid token must fail closed
+    expect(
+      validateLocalRequestAuth(
+        '/api/cdp/provision',
+        { origin: 'null' },
+        'secret-123',
+      ).ok,
+    ).toBe(false);
+    // Loopback + header token succeeds
     expect(
       validateLocalRequestAuth(
         '/api/switcher/state',
@@ -53,7 +62,56 @@ describe('Task 5: Switcher/Migration/CDP Backend API & Route Parity', () => {
         'secret-123',
       ).ok,
     ).toBe(true);
+    // Electron/VS Code Webview origin + body fallback token (when window.sidecar.fetch strips custom headers) succeeds
+    expect(
+      validateLocalRequestAuth(
+        '/api/cdp/provision',
+        { origin: 'vscode-webview://1a2b3c4d' },
+        'secret-123',
+        'secret-123',
+      ).ok,
+    ).toBe(true);
+    expect(
+      validateLocalRequestAuth(
+        '/api/cdp/provision',
+        { origin: 'null' },
+        'secret-123',
+        'secret-123',
+      ).ok,
+    ).toBe(true);
     expect(validateLocalRequestAuth('/api/init', {}, 'secret-123').ok).toBe(true);
+  });
+
+  it('populates real disk capability items on /api/switcher/state when inventory is omitted (CDP Topbar RPC)', async () => {
+    const root = setupEnv();
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    const skillDir = join(root, '.gemini', 'config', 'skills', 'demo-skill');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      join(skillDir, 'SKILL.md'),
+      '---\nname: demo-skill\ndescription: Demo topbar skill\n---\n# Demo\n',
+      'utf8',
+    );
+    const mcpCfgDir = join(root, '.gemini', 'config');
+    mkdirSync(mcpCfgDir, { recursive: true });
+    writeFileSync(
+      join(mcpCfgDir, 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { demoMcp: { command: 'node', args: ['s.js'] } } }),
+      'utf8',
+    );
+
+    const stateRes = await dispatchApi('/api/switcher/state', {});
+    expect(stateRes.status).toBe(200);
+    const body = stateRes.body as {
+      skills?: Array<{ id: string; name: string; state: string }>;
+      mcps?: Array<{ id: string; name: string; state: string }>;
+      budgetCap?: number;
+    };
+    expect(Array.isArray(body.skills)).toBe(true);
+    expect(body.skills?.some((s) => s.name === 'demo-skill' && s.id === 'global:demo-skill')).toBe(true);
+    expect(Array.isArray(body.mcps)).toBe(true);
+    expect(body.mcps?.some((m) => m.name === 'demoMcp' && m.id === 'demoMcp')).toBe(true);
+    expect(body.budgetCap).toBe(20000);
   });
 
   it('toggles conversation state, promotes to project default, resets, and returns CDP guide with security warning', async () => {
@@ -64,22 +122,33 @@ describe('Task 5: Switcher/Migration/CDP Backend API & Route Parity', () => {
       mcps: [{ id: 'github', defaultState: 'on' }],
     };
 
-    const t1 = await dispatchApi('/api/switcher/toggle', {
-      projectId: 'proj-1',
-      conversationId: 'conv-1',
-      kind: 'mcp',
-      id: 'github',
-      value: 'off',
-      inventory: inv,
-    });
+    const trustedCaller = { source: 'sidecar' as const, trustedConversationId: 'conv-1' };
+    const t1 = await dispatchApi(
+      '/api/switcher/toggle',
+      {
+        projectId: 'proj-1',
+        conversationId: 'conv-1',
+        kind: 'mcp',
+        id: 'github',
+        value: 'off',
+        inventory: inv,
+      },
+      undefined,
+      trustedCaller,
+    );
     expect(t1.status).toBe(200);
     expect((t1.body as { isDirty: boolean }).isDirty).toBe(true);
 
-    const applied = await dispatchApi('/api/switcher/apply-default', {
-      projectId: 'proj-1',
-      conversationId: 'conv-1',
-      inventory: inv,
-    });
+    const applied = await dispatchApi(
+      '/api/switcher/apply-default',
+      {
+        projectId: 'proj-1',
+        conversationId: 'conv-1',
+        inventory: inv,
+      },
+      undefined,
+      trustedCaller,
+    );
     expect(applied.status).toBe(200);
     expect((applied.body as { isDirty: boolean }).isDirty).toBe(false);
 

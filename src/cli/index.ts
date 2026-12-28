@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command, CommanderError } from 'commander';
 import {
@@ -11,6 +11,7 @@ import {
   snapshotProjectAgentsToProfile,
   syncAgentsDirectory,
 } from '../core/agents-sync.js';
+import { buildContextBudget } from '../core/budget.js';
 import {
   exportProjectToBundle,
   getBundlePath,
@@ -23,14 +24,23 @@ import {
   findLegacyProjectMcpConfigs,
   migrateLegacyProjectMcpsToLocalMcps,
   readMcpConfig,
+  readMergedMcpConfigWithSource,
   toggleMcpServer,
   upsertMcpServer,
 } from '../core/mcp.js';
-import { DEFAULT_PLUGINS_ROOT, scanPlugins } from '../core/plugins.js';
+import { isPluginHooksConfirmationError } from '../core/guard.js';
 import {
+  DEFAULT_PLUGINS_ROOT,
+  installPluginFromSource,
+  scanPlugins,
+} from '../core/plugins.js';
+import {
+  getSkillStashRoot,
   installSkillFromGitHub,
   installSkillFromLocal,
   listSkills,
+  parseSkillFrontmatter,
+  setSkillInvocationMode,
   toggleSkill,
   toSkillEntry,
   validateSkillName,
@@ -39,11 +49,13 @@ import {
 import {
   addManagedMcpForProject,
   getLiftHome,
+  getManagedMcpsForProject,
   loadProfile,
   registerProject,
   removeManagedMcpForProject,
   saveProfile,
 } from '../core/state.js';
+import { readConversationTelemetry } from '../core/telemetry.js';
 import type {
   BundleManifest,
   McpEntry,
@@ -55,6 +67,7 @@ import {
   runTui as defaultRunTui,
   type TuiOptions,
 } from './tui.js';
+import { startLiftServe } from './serve.js';
 
 export interface CliContext {
   cwd: string;
@@ -202,13 +215,69 @@ export async function runCli(
     .option('-p, --project <dir>', 'Project directory')
     .option('--additive', 'Keep extra project skills and MCPs not in bundle.json', false)
     .option('--allow-missing-env', 'Allow syncing MCPs when required env vars are missing', false)
+    .option('--dry-run', 'Preview sync changes without modifying files', false)
+    .option('--apply', 'Apply sync changes (default in CLI unless --dry-run is set)', false)
     .action(
       async (opts: {
         project?: string;
         additive?: boolean;
         allowMissingEnv?: boolean;
+        dryRun?: boolean;
+        apply?: boolean;
       }) => {
         const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
+        if (opts.dryRun) {
+          const [bundle, skills, rawPlugins, mcps] = await Promise.all([
+            readBundle(projectDir),
+            listSkills({ projectDir, geminiHome: ctx.geminiHome }),
+            scanPlugins(ctx.pluginsRoot),
+            readMcpConfig(ctx.mcpConfigPath),
+          ]);
+          const plugins = rawPlugins.filter((p) => p.name !== 'local-mcps');
+          const installedSkillKeys = new Set(skills.map((s) => `${s.scope}:${s.name}`));
+          const declaredProjectSkills = new Set(
+            bundle.skills.filter((s) => s.scope === 'project').map((s) => s.name),
+          );
+          const skillsToInstall = bundle.skills
+            .filter((s) => !installedSkillKeys.has(`${s.scope}:${s.name}`))
+            .map((s) => s.name);
+          const skillsToStash = opts.additive
+            ? []
+            : skills
+                .filter((s) => s.scope === 'project' && !declaredProjectSkills.has(s.name))
+                .map((s) => s.name);
+          const installedPluginNames = new Set(plugins.map((p) => p.name));
+          const missingPlugins = bundle.plugins
+            .filter((p) => p.required !== false && !installedPluginNames.has(p.name))
+            .map((p) => p.name);
+          const installedMcpNames = new Set(Object.keys(mcps));
+          const declaredMcpNames = new Set(bundle.mcps.map((m) => m.name));
+          const resolvedMcpPath = resolve(ctx.mcpConfigPath);
+          const resolvedProjectPath = resolve(projectDir);
+          const isProjectLocalMcpConfig =
+            resolvedMcpPath === resolvedProjectPath ||
+            resolvedMcpPath.startsWith(resolvedProjectPath + sep);
+          const managedMcps = new Set(await getManagedMcpsForProject(ctx.liftHome, projectDir));
+          const mcpsToInstall = bundle.mcps
+            .filter((m) => !installedMcpNames.has(m.name))
+            .map((m) => m.name);
+          const mcpsToStash = opts.additive
+            ? []
+            : Array.from(installedMcpNames).filter(
+                (n) => !declaredMcpNames.has(n) && (isProjectLocalMcpConfig || managedMcps.has(n)),
+              );
+
+          ctx.writeOut(
+            `Sync dry-run preview for ${projectDir} (no files modified):\n` +
+              `  Skills to install (${skillsToInstall.length}): ${skillsToInstall.join(', ') || 'none'}\n` +
+              `  Skills to stash (${skillsToStash.length}): ${skillsToStash.join(', ') || 'none'}\n` +
+              `  Missing required plugins (${missingPlugins.length}): ${missingPlugins.join(', ') || 'none'}\n` +
+              `  MCPs to install (${mcpsToInstall.length}): ${mcpsToInstall.join(', ') || 'none'}\n` +
+              `  MCPs to stash (${mcpsToStash.length}): ${mcpsToStash.join(', ') || 'none'}\n`,
+          );
+          return;
+        }
+
         await registerProject(ctx.liftHome, projectDir);
         const report = await syncProject({
           projectDir,
@@ -239,6 +308,249 @@ export async function runCli(
     );
 
   program
+    .command('budget')
+    .description('Show static standby Context Budget and optional conversation telemetry')
+    .option('-p, --project <dir>', 'Project directory')
+    .option('--conversation <id>', 'Conversation ID for live telemetry')
+    .option('--json', 'Output JSON', false)
+    .action(async (opts: { project?: string; conversation?: string; json?: boolean }) => {
+      const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
+      const localMcpConfig = join(projectDir, '.agents', 'plugins', 'local-mcps', 'mcp_config.json');
+      const [skills, mergedMcps] = await Promise.all([
+        listSkills({ projectDir, geminiHome: ctx.geminiHome }),
+        readMergedMcpConfigWithSource([ctx.mcpConfigPath, localMcpConfig]),
+      ]);
+      const mcpInputs = Object.entries(mergedMcps).map(([name, entry]) => ({
+        name,
+        scope: (entry.configPath === localMcpConfig ? 'project' : 'global') as ResourceScope,
+        enabled: true,
+      }));
+      const budget = buildContextBudget({
+        skills: skills.map((s) => ({
+          name: s.name,
+          description: s.description,
+          scope: s.scope,
+          invocationMode: s.invocationMode ?? 'auto',
+          enabled: true,
+        })),
+        mcps: mcpInputs,
+      });
+
+      let telemetry = null;
+      if (opts.conversation) {
+        try {
+          telemetry = await readConversationTelemetry({
+            conversationId: opts.conversation,
+            geminiHome: ctx.geminiHome,
+            appDataDir: ctx.env.ANTIGRAVITY_DATA_DIR?.trim() || join(ctx.geminiHome, 'antigravity'),
+          });
+        } catch {
+          telemetry = null;
+        }
+      }
+
+      if (opts.json) {
+        ctx.writeOut(`${JSON.stringify({ project: projectDir, budget, telemetry }, null, 2)}\n`);
+        return;
+      }
+
+      const lines = [
+        `### Context Budget (${projectDir})`,
+        `Static Standby: ~${budget.totalTokens} / ${budget.windowTokens} tokens (${budget.windowPercent}%)`,
+      ];
+      for (const item of budget.breakdown) {
+        lines.push(`  - [${item.kind}] ${item.name} (${item.scope}): ~${item.tokens} tokens`);
+      }
+      if (telemetry && telemetry.source !== 'unavailable') {
+        lines.push(
+          `Live Telemetry (${telemetry.conversationId}): current=${telemetry.currentContextTokens ?? 'n/a'} tokens, cumulative=${telemetry.cumulativeTokens ?? 'n/a'} tokens, turns=${telemetry.turnCount}`,
+        );
+      }
+      ctx.writeOut(`${lines.join('\n')}\n`);
+    });
+
+  program
+    .command('skills')
+    .description('List active and disabled skills with invocation modes')
+    .option('-p, --project <dir>', 'Project directory')
+    .option('--json', 'Output JSON', false)
+    .action(async (opts: { project?: string; json?: boolean }) => {
+      const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
+      const active = await listSkills({ projectDir, geminiHome: ctx.geminiHome });
+
+      const disabledRoots: Array<{ dir: string; scope: ResourceScope }> = [
+        { dir: getSkillStashRoot(ctx.liftHome, 'project', projectDir, ctx.geminiHome), scope: 'project' },
+        { dir: getSkillStashRoot(ctx.liftHome, 'global', undefined, ctx.geminiHome), scope: 'global' },
+      ];
+      const disabled: Array<{ name: string; scope: ResourceScope; enabled: boolean; invocationMode: string }> = [];
+      for (const root of disabledRoots) {
+        try {
+          const entries = await readdir(root.dir, { withFileTypes: true });
+          for (const entry of entries) {
+            if (!entry.isDirectory() || entry.name === 'global' || entry.name === 'projects') continue;
+            let mode = 'auto';
+            try {
+              const md = await readFile(join(root.dir, entry.name, 'SKILL.md'), 'utf8');
+              const fm = parseSkillFrontmatter(md);
+              mode = fm.disableModelInvocation ? 'manual' : 'auto';
+            } catch {
+              // ignore
+            }
+            disabled.push({ name: entry.name, scope: root.scope, enabled: false, invocationMode: mode });
+          }
+        } catch {
+          // ignore missing stash dir
+        }
+      }
+
+      const items = [
+        ...active.map((s) => ({
+          name: s.name,
+          scope: s.scope,
+          enabled: true,
+          invocationMode: s.invocationMode ?? 'auto',
+        })),
+        ...disabled,
+      ];
+
+      if (opts.json) {
+        ctx.writeOut(`${JSON.stringify(items, null, 2)}\n`);
+        return;
+      }
+
+      ctx.writeOut(`Skills (${active.length}/${items.length} enabled):\n`);
+      for (const item of items) {
+        ctx.writeOut(
+          `  ${item.enabled ? '[ON ]' : '[OFF]'} ${item.name} (${item.scope}, ${item.invocationMode})\n`,
+        );
+      }
+    });
+
+  program
+    .command('skill')
+    .description('Toggle a skill on/off or switch invocation mode (requires --global or --project)')
+    .argument('<name>', 'Skill name')
+    .argument('<action>', 'Action: auto | manual | on | off')
+    .option('--global', 'Target Global scope (~/.gemini/config/)', false)
+    .option('--project [dir]', 'Target Project scope (defaults to current working directory)')
+    .action(
+      async (
+        name: string,
+        action: string,
+        opts: { global?: boolean; project?: boolean | string },
+      ) => {
+        const normalizedAction = action.toLowerCase();
+        if (!['auto', 'manual', 'on', 'off'].includes(normalizedAction)) {
+          ctx.writeErr(`error: Invalid skill action "${action}". Expected auto, manual, on, or off.\n`);
+          exitCode = 1;
+          return;
+        }
+        const hasGlobal = Boolean(opts.global);
+        const hasProject = Boolean(opts.project);
+        if (hasGlobal && hasProject) {
+          ctx.writeErr('error: Specify either --global or --project, not both.\n');
+          exitCode = 1;
+          return;
+        }
+        if (!hasGlobal && !hasProject) {
+          ctx.writeErr(
+            `error: Refused to mutate skill "${name}" without explicit scope. Pass --global or --project.\n`,
+          );
+          exitCode = 1;
+          return;
+        }
+
+        const safeName = validateSkillName(name);
+        const scope: ResourceScope = hasGlobal ? 'global' : 'project';
+        const projectDir =
+          typeof opts.project === 'string'
+            ? resolvePathWithTilde(ctx.cwd, opts.project)
+            : ctx.cwd;
+        const activeRoot =
+          scope === 'project'
+            ? join(projectDir, '.agents', 'skills')
+            : join(ctx.geminiHome, 'config', 'skills');
+
+        if (normalizedAction === 'on' || normalizedAction === 'off') {
+          await toggleSkill({
+            name: safeName,
+            activeRoot,
+            liftHome: ctx.liftHome,
+            enable: normalizedAction === 'on',
+            scope,
+            projectDir: scope === 'project' ? projectDir : undefined,
+            geminiHome: ctx.geminiHome,
+            overwriteStash: true,
+          });
+          ctx.writeOut(`Skill "${safeName}" (${scope}) turned ${normalizedAction}.\n`);
+          return;
+        }
+
+        const skillPath = join(activeRoot, safeName);
+        if (!(await fileExists(join(skillPath, 'SKILL.md')))) {
+          ctx.writeErr(`error: Skill "${safeName}" not found in ${scope} scope (${skillPath}).\n`);
+          exitCode = 1;
+          return;
+        }
+        await setSkillInvocationMode({
+          skillPath,
+          mode: normalizedAction as 'auto' | 'manual',
+          writable: true,
+        });
+        ctx.writeOut(`Skill "${safeName}" (${scope}) mode set to ${normalizedAction}.\n`);
+      },
+    );
+
+  program
+    .command('mcp')
+    .description('Toggle an MCP server on/off (requires --global or --project)')
+    .argument('<name>', 'MCP server name')
+    .argument('<action>', 'Action: on | off')
+    .option('--global', 'Target Global scope (~/.gemini/config/mcp_config.json)', false)
+    .option('--project [dir]', 'Target Project scope (.agents/plugins/local-mcps/mcp_config.json)')
+    .action(
+      async (
+        name: string,
+        action: string,
+        opts: { global?: boolean; project?: boolean | string },
+      ) => {
+        const normalizedAction = action.toLowerCase();
+        if (normalizedAction !== 'on' && normalizedAction !== 'off') {
+          ctx.writeErr(`error: Invalid MCP action "${action}". Expected on or off.\n`);
+          exitCode = 1;
+          return;
+        }
+        const hasGlobal = Boolean(opts.global);
+        const hasProject = Boolean(opts.project);
+        if (hasGlobal && hasProject) {
+          ctx.writeErr('error: Specify either --global or --project, not both.\n');
+          exitCode = 1;
+          return;
+        }
+        if (!hasGlobal && !hasProject) {
+          ctx.writeErr(
+            `error: Refused to mutate MCP "${name}" without explicit scope. Pass --global or --project.\n`,
+          );
+          exitCode = 1;
+          return;
+        }
+
+        const scope: ResourceScope = hasGlobal ? 'global' : 'project';
+        const projectDir =
+          typeof opts.project === 'string'
+            ? resolvePathWithTilde(ctx.cwd, opts.project)
+            : ctx.cwd;
+        const targetConfigPath =
+          scope === 'global'
+            ? ctx.mcpConfigPath
+            : join(projectDir, '.agents', 'plugins', 'local-mcps', 'mcp_config.json');
+
+        await toggleMcpServer(targetConfigPath, ctx.liftHome, name, normalizedAction === 'on');
+        ctx.writeOut(`MCP "${name}" (${scope}) turned ${normalizedAction}.\n`);
+      },
+    );
+
+  program
     .command('add')
     .description('Add a skill, mcp, or plugin to the environment and bundle.json')
     .argument('<kind>', 'Resource kind: skill | mcp | plugin')
@@ -252,6 +564,7 @@ export async function runCli(
     .option('--url <url>', 'MCP remote URL')
     .option('--env-keys <keys...>', 'Required MCP environment variable keys')
     .option('--required', 'Mark plugin as required', true)
+    .option('--allow-hooks', 'Allow installing plugins that include hook scripts or hooks.json', false)
     .action(
       async (
         kind: string,
@@ -266,6 +579,7 @@ export async function runCli(
           url?: string;
           envKeys?: string[];
           required?: boolean;
+          allowHooks?: boolean;
         },
       ) => {
         const projectDir = resolvePathWithTilde(ctx.cwd, opts.project ?? '.');
@@ -347,13 +661,34 @@ export async function runCli(
         }
 
         if (kind === 'plugin') {
+          const isRemoteOrLocalSource =
+            isLocalPathSource(target) ||
+            /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(target) ||
+            /^https?:\/\//i.test(target) ||
+            /^git@/i.test(target);
+          let pluginName = target;
+          if (isRemoteOrLocalSource) {
+            const source = isLocalPathSource(target)
+              ? resolvePathWithTilde(ctx.cwd, target)
+              : target;
+            const targetRoot =
+              scope === 'project'
+                ? join(projectDir, '.agents', 'plugins')
+                : join(ctx.geminiHome, 'config', 'plugins');
+            const installed = await installPluginFromSource({
+              source,
+              targetRoot,
+              allowPluginHooks: Boolean(opts.allowHooks),
+            });
+            pluginName = installed.name;
+          }
           const bundle = await readOrEmptyBundle(projectDir);
           bundle.plugins = [
-            ...bundle.plugins.filter((p) => p.name !== target),
-            { name: target, required: opts.required ?? true },
+            ...bundle.plugins.filter((p) => p.name !== pluginName),
+            { name: pluginName, required: opts.required ?? true },
           ];
           await writeBundle(projectDir, bundle);
-          ctx.writeOut(`Added plugin "${target}" to bundle\n`);
+          ctx.writeOut(`Added plugin "${pluginName}" to bundle\n`);
           return;
         }
 
@@ -653,6 +988,41 @@ export async function runCli(
       }
     });
 
+  program
+    .command('serve')
+    .description('Start authenticated standalone Web Dashboard server with SSE live refresh')
+    .option('--port <port>', 'Port to listen on', '4173')
+    .option('--host <host>', 'Host address to bind', '127.0.0.1')
+    .option('--allowed-host <host...>', 'Additional allowed Host header hostnames')
+    .action(
+      async (opts: { port?: string; host?: string; allowedHost?: string[] }) => {
+        const parsedPort = Number.parseInt(opts.port ?? '4173', 10);
+        if (!Number.isFinite(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+          throw new Error(`Invalid port: ${opts.port}`);
+        }
+        const handle = await startLiftServe({
+          host: opts.host ?? '127.0.0.1',
+          port: parsedPort,
+          allowedHosts: opts.allowedHost ?? [],
+          onWarning: (msg) => ctx.writeErr(`${msg}\n`),
+        });
+        ctx.writeOut(
+          `Lift Web Dashboard listening on ${handle.url}\n` +
+            `Open: ${handle.url}/?token=${handle.bootstrapToken}\n`,
+        );
+
+        await new Promise<void>((resolveStop) => {
+          const shutdown = () => {
+            process.off('SIGINT', shutdown);
+            process.off('SIGTERM', shutdown);
+            handle.close().finally(resolveStop);
+          };
+          process.on('SIGINT', shutdown);
+          process.on('SIGTERM', shutdown);
+        });
+      },
+    );
+
   if (argv.length <= 2) {
     if (ctx.isTTY) {
       await ctx.runTui({
@@ -677,6 +1047,12 @@ export async function runCli(
         return 0;
       }
       return err.exitCode || 1;
+    }
+    if (isPluginHooksConfirmationError(err)) {
+      ctx.writeErr(
+        `error: ${err.message}\nHint: Re-run with --allow-hooks to allow installing plugins with hooks.\n`,
+      );
+      return 1;
     }
     ctx.writeErr(`error: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;

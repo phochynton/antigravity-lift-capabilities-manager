@@ -294,6 +294,17 @@ function parseMcpToolCall(toolCallName, args, knownServers = []) {
   return null;
 }
 
+// src/core/environment.ts
+var STANDARD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+var REMOTE_CONTROL_ID_RE = /^rc~([A-Za-z0-9_-]{1,64})~([A-Za-z0-9_-]{1,120})$/;
+function validateConversationId(id) {
+  if (typeof id !== "string") return null;
+  if (STANDARD_ID_RE.test(id) || REMOTE_CONTROL_ID_RE.test(id)) {
+    return id;
+  }
+  return null;
+}
+
 // src/hooks/runtime.ts
 function resolveRootConversationId(payload, env = process.env) {
   const candidates = [
@@ -304,8 +315,10 @@ function resolveRootConversationId(payload, env = process.env) {
     env.ANTIGRAVITY_CONVERSATION_ID
   ];
   for (const val of candidates) {
-    if (typeof val === "string" && val.trim().length > 0) {
-      return val.trim();
+    if (typeof val !== "string") continue;
+    const valid = validateConversationId(val.trim());
+    if (valid) {
+      return valid;
     }
   }
   const cwd = payload.cwd || process.cwd();
@@ -414,11 +427,16 @@ function handlePreToolUse(payload, opts) {
   }
   const targets = extractToolTargetStrings(toolName, payload.toolCall?.args);
   if (targets.length > 0) {
-    const disabledSkillDirs = inventory.skills.filter((s) => effective.skills[s.id] === "off" && s.path).map((s) => ({
-      name: s.name,
-      dirNorm: normalizePathForMatch(dirname2(s.path)),
-      fileNorm: normalizePathForMatch(s.path)
-    }));
+    const disabledSkillDirs = inventory.skills.filter((s) => effective.skills[s.id] === "off" && s.path).map((s) => {
+      const fileNorm = normalizePathForMatch(s.path);
+      const lastSlash = fileNorm.lastIndexOf("/");
+      const dirNorm = lastSlash > 0 ? fileNorm.slice(0, lastSlash) : dirname2(fileNorm);
+      return {
+        name: s.name,
+        dirNorm,
+        fileNorm
+      };
+    });
     for (const rawTarget of targets) {
       const targetNorm = normalizePathForMatch(rawTarget);
       for (const skill of disabledSkillDirs) {

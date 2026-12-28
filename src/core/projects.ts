@@ -3,6 +3,7 @@ import { readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parseWorkspaceUri } from './environment.js';
 
 export function normalizePath(targetPath: string): string {
   const trimmed = targetPath.trim();
@@ -165,6 +166,9 @@ export function uriToLocalPath(rawUri: string): string | null {
   if (!trimmed) return null;
   if (!trimmed.includes('://')) {
     return trimmed;
+  }
+  if (trimmed.startsWith('vscode-remote://') || trimmed.startsWith('antigravity://')) {
+    return parseWorkspaceUri(trimmed).localPath ?? null;
   }
   if (!trimmed.startsWith('file://')) {
     return null;

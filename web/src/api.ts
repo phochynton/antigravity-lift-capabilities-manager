@@ -1,7 +1,9 @@
 import type { SupportedLocale } from './i18n';
+import { sanitizeMutationPayload } from './routing';
 import type {
   BundleManifest,
   CapabilitySummary,
+  ConversationTelemetry,
   FolderConflictItem,
   GlobalConflictItem,
   HistoryFolderEntry,
@@ -11,6 +13,7 @@ import type {
   ProjectInfo,
   ResourceScope,
   ResourcesResponse,
+  RuntimeEnvironment,
   SyncReport,
   UpdateCheckResult,
 } from './types';
@@ -20,8 +23,18 @@ type SidecarGlobal = {
     fetch?: (url: string, init?: RequestInit) => Promise<Response | Record<string, unknown>>;
     getWorkspaceUris?: () => Promise<string[]> | string[];
     onWorkspaceChange?: (listener: (uris: string[]) => void) => (() => void) | void;
+    getConversationId?: () => Promise<string | undefined> | string | undefined;
+    conversationId?: string;
+    context?: {
+      conversationId?: string;
+    };
     agent?: {
       sendMessage?: (message: string) => Promise<unknown> | void;
+      getConversationId?: () => Promise<string | undefined> | string | undefined;
+      conversationId?: string;
+    };
+    ui?: {
+      toggleAuxPane?: (opts: { tabType: string; uri: string }) => Promise<unknown> | void;
     };
   };
 };
@@ -39,10 +52,11 @@ async function postApi<T>(
   const token = readSessionToken();
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (token) headers['x-lift-token'] = token;
+  const wireBody = sidecarFetch && token ? { ...body, _liftToken: token } : body;
   const init: RequestInit = {
     method: 'POST',
     headers,
-    body: JSON.stringify(body),
+    body: JSON.stringify(wireBody),
   };
   const res = sidecarFetch ? await sidecarFetch(path, init) : await fetch(`.${path}`, init);
 
@@ -138,6 +152,8 @@ export async function fetchInitState(): Promise<{
   hostAppearance?: HostAppearance;
   version?: string;
   autoUpdateResult?: UpdateCheckResult | null;
+  runtimeEnvironment?: RuntimeEnvironment;
+  hostConversationId?: string;
 }> {
   const ctx = await getHostWorkspaceContext();
   return postApi('/api/init', ctx);
@@ -239,6 +255,42 @@ export async function updateSettings(
   patch: Partial<LiftSettings>,
 ): Promise<{ settings: LiftSettings; locale: SupportedLocale }> {
   return postApi('/api/settings/update', patch as Record<string, unknown>);
+}
+
+export async function fetchCdpStatus(): Promise<{
+  ok: boolean;
+  enabled: boolean;
+  port: number;
+  activePort?: number;
+  autoOpenOnNewChat: boolean;
+  status: 'disabled' | 'connected' | 'unavailable' | 'reconnecting';
+  injected?: boolean;
+  lastError?: string;
+}> {
+  return postApi('/api/cdp/status', {});
+}
+
+export async function fetchCdpGuide(): Promise<{
+  ok: boolean;
+  port: number;
+  flag: string;
+  launchCommand: string;
+  securityWarning: string;
+}> {
+  return postApi('/api/cdp/guide', {});
+}
+
+export async function provisionCdpShortcut(enable: boolean): Promise<{
+  ok: boolean;
+  action: 'enable' | 'disable';
+  updatedTargets: string[];
+  requiresRestart: boolean;
+  message: string;
+  settings: LiftSettings;
+  status: 'disabled' | 'connected' | 'unavailable' | 'reconnecting';
+  activePort?: number;
+}> {
+  return postApi('/api/cdp/provision', { enable });
 }
 
 export async function fetchHistoryFolders(): Promise<{ folders: HistoryFolderEntry[] }> {
@@ -414,7 +466,8 @@ export async function installPlugin(params: {
   scope: ResourceScope;
   project: string | null;
   name?: string;
-}): Promise<{ ok: boolean }> {
+  allowPluginHooks?: boolean;
+}): Promise<{ ok: boolean; needsConfirmHooks?: boolean; hookFiles?: string[] }> {
   return postApi('/api/plugins/install', params);
 }
 
@@ -492,4 +545,140 @@ export async function sendToAgentChat(message: string): Promise<void> {
     throw new Error('window.sidecar.agent.sendMessage is only available inside Antigravity side pane');
   }
   await send(message);
+}
+
+export function isSidecarHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return typeof (window as unknown as SidecarGlobal).sidecar?.fetch === 'function';
+  } catch {
+    return false;
+  }
+}
+
+export async function getSidecarConversationId(): Promise<string | undefined> {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const sidecar = (window as unknown as SidecarGlobal).sidecar;
+    if (!sidecar) return undefined;
+    if (typeof sidecar.getConversationId === 'function') {
+      const id = await sidecar.getConversationId();
+      if (typeof id === 'string' && id.trim()) return id.trim();
+    }
+    if (typeof sidecar.agent?.getConversationId === 'function') {
+      const id = await sidecar.agent.getConversationId();
+      if (typeof id === 'string' && id.trim()) return id.trim();
+    }
+    const candidates = [
+      sidecar.conversationId,
+      sidecar.context?.conversationId,
+      sidecar.agent?.conversationId,
+    ];
+    for (const c of candidates) {
+      if (typeof c === 'string' && c.trim()) return c.trim();
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function fsPathToFileUri(filePath: string): string {
+  const trimmed = filePath.trim();
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed)) {
+    return trimmed;
+  }
+  const normalized = trimmed.replace(/\\/g, '/');
+  if (/^[A-Za-z]:\//.test(normalized)) {
+    return `file:///${encodeURI(normalized)}`;
+  }
+  const withLeadingSlash = normalized.startsWith('/') ? normalized : `/${normalized}`;
+  return `file://${encodeURI(withLeadingSlash)}`;
+}
+
+export async function openFileInHost(filePath: string): Promise<boolean> {
+  if (typeof window === 'undefined' || !filePath.trim()) return false;
+  try {
+    const toggleAuxPane = (window as unknown as SidecarGlobal).sidecar?.ui?.toggleAuxPane;
+    if (typeof toggleAuxPane !== 'function') return false;
+    const uri = fsPathToFileUri(filePath);
+    await toggleAuxPane({ tabType: 'fileView', uri });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchConversationTelemetry(
+  params: { conversationId?: string } = {},
+): Promise<{ ok: boolean; telemetry: ConversationTelemetry }> {
+  const raw = await postApi<
+    { ok?: boolean; telemetry?: ConversationTelemetry } & Partial<ConversationTelemetry>
+  >('/api/telemetry/conversation', params);
+  const telemetry: ConversationTelemetry = raw.telemetry ?? {
+    conversationId: raw.conversationId ?? params.conversationId ?? '',
+    source: raw.source ?? 'unavailable',
+    estimated: Boolean(raw.estimated),
+    currentContextTokens:
+      typeof raw.currentContextTokens === 'number' ? raw.currentContextTokens : null,
+    cumulativeTokens: typeof raw.cumulativeTokens === 'number' ? raw.cumulativeTokens : null,
+    cacheHitRate: typeof raw.cacheHitRate === 'number' ? raw.cacheHitRate : null,
+    turnCount: typeof raw.turnCount === 'number' ? raw.turnCount : 0,
+  };
+  return { ok: raw.ok !== false, telemetry };
+}
+
+export async function fetchRevision(
+  params: { revision?: string; project?: string | null } = {},
+): Promise<{ ok: boolean; revision: string; unchanged: boolean }> {
+  const res = await postApi<{ ok?: boolean; revision: string; unchanged: boolean }>(
+    '/api/revision',
+    params,
+  );
+  return {
+    ok: res.ok !== false,
+    revision: res.revision,
+    unchanged: Boolean(res.unchanged),
+  };
+}
+
+export interface SwitcherEffectivePolicy {
+  skills: Record<string, 'auto' | 'manual' | 'off'>;
+  plugins: Record<string, 'on' | 'off'>;
+  mcps: Record<string, 'on' | 'off'>;
+  isDirty: boolean;
+}
+
+export async function fetchSwitcherState(params: {
+  projectId?: string;
+  project?: string | null;
+  conversationId?: string;
+  inventory?: Record<string, unknown>;
+} = {}): Promise<{
+  ok: boolean;
+  projectId: string;
+  conversationId: string | null;
+  effective: SwitcherEffectivePolicy;
+  isDirty: boolean;
+  autoOpenOnNewChat?: boolean;
+}> {
+  return postApi('/api/switcher/state', params);
+}
+
+export async function toggleSwitcherItem(params: {
+  projectId?: string;
+  project?: string | null;
+  kind: 'skill' | 'plugin' | 'mcp';
+  id: string;
+  value: string;
+  inventory?: Record<string, unknown>;
+  conversationId?: string;
+}): Promise<{
+  ok: boolean;
+  projectId: string;
+  conversationId: string | null;
+  effective: SwitcherEffectivePolicy;
+  isDirty: boolean;
+}> {
+  return postApi('/api/switcher/toggle', sanitizeMutationPayload(params));
 }
